@@ -17,4 +17,6 @@ flags=(-std=c11 -Wall -Wextra -Werror -O2)
 /tmp/nr_band_guess_test
 "$cc" "${flags[@]}" -o /tmp/nr_csf_window_test "$root/networksurvey/src/test/cpp/nr_csf_window_test.c"
 /tmp/nr_csf_window_test
+"$cc" "${flags[@]}" -o /tmp/signal_hex_test "$root/networksurvey/src/test/cpp/signal_hex_test.c"
+/tmp/signal_hex_test
 echo "host C tests passed"

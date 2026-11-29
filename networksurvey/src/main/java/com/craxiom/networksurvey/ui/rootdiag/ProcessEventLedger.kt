@@ -20,6 +20,8 @@ internal class ProcessEventLedger {
     private val access = linkedMapOf<String, Access>()
     private val nas = linkedMapOf<String, NasProc>()
     private var prach: Prach? = null
+    private var recovery: Recovery? = null
+    private var redirection: Redirection? = null
     private val calls = linkedMapOf<String, CallProc>()
     private var imsReg: ImsReg? = null
     private var lastNasKey = ""
@@ -33,6 +35,8 @@ internal class ProcessEventLedger {
         access.clear()
         nas.clear()
         prach = null
+        recovery = null
+        redirection = null
         calls.clear()
         imsReg = null
         lastNasKey = ""
@@ -49,12 +53,15 @@ internal class ProcessEventLedger {
             "rrc" -> {
                 out += handover(data, messageId, timeMs)
                 out += access(data, messageId, timeMs)
+                out += recovery(data, messageId, timeMs)
+                out += redirected(data, messageId, timeMs)
                 nestedNas(data)?.let { out += nas(it, messageId, timeMs) }
             }
             "nas" -> out += nas(data, messageId, timeMs)
             "nr_rach" -> out += prach(data, messageId, timeMs)
             "cell_change" -> out += cellChange(data, messageId, timeMs)
             "sip" -> out += sip(data, messageId, timeMs)
+            "nas_pdu", "nas_qos", "nas_release" -> out += session(data, messageId)
         }
         return out
     }
@@ -65,6 +72,8 @@ internal class ProcessEventLedger {
         nas.entries.removeAll { (_, proc) -> !proc.followComplete && now - proc.openedAt > NAS_WINDOW }
         nas.entries.removeAll { (_, proc) -> proc.followComplete && now - proc.openedAt > NAS_WINDOW }
         if (prach != null && now - prach!!.openedAt > PRACH_WINDOW) prach = null
+        if (recovery != null && !recovery!!.done && now - recovery!!.openedAt > RECOVERY_WINDOW) recovery = null
+        if (redirection != null && !redirection!!.done && now - redirection!!.openedAt > REDIRECTION_WINDOW) redirection = null
         calls.entries.removeAll { (_, proc) -> proc.ended || (!proc.established && now - proc.openedAt > CALL_SETUP_WINDOW) }
         if (imsReg != null && !imsReg!!.done && now - imsReg!!.openedAt > NAS_WINDOW) imsReg = null
     }
@@ -234,6 +243,134 @@ internal class ProcessEventLedger {
         return emptyList()
     }
 
+    private fun recovery(data: JSONObject, messageId: Long, timeMs: Long): List<ProcessEvent> {
+        val msg = data.optString("msg")
+        val rat = data.optString("rat")
+        val dir = direction(data)
+        if (dir == "UL" && msg in REESTABLISH_REQUEST) {
+            val cause = data.optString("reestablishment_cause")
+            val opened = Recovery(nextProc++, rat, timeMs, messageId)
+            recovery = opened
+            return listOfNotNull(
+                opened.event(
+                    "rrc_reestablishment_request", "request",
+                    cause.ifBlank { "rrcReestablishmentRequest" },
+                    "reestablishment_request_is_not_rlf_cause", listOf(messageId),
+                ),
+            )
+        }
+        if (dir == "DL" && msg in REESTABLISH_RESPONSE) {
+            val current = recovery
+            if (current == null) {
+                val opened = Recovery(nextProc++, rat, timeMs, null)
+                opened.stage = "response"
+                recovery = opened
+                return listOfNotNull(
+                    opened.event(
+                        "rrc_reestablishment_in_progress", "in_progress", msg,
+                        "result_without_request", listOf(messageId),
+                    ),
+                )
+            }
+            if (current.done || current.stage != "request") return emptyList()
+            current.stage = "response"
+            current.responseId = messageId
+            return listOfNotNull(
+                current.event(
+                    "rrc_reestablishment_in_progress", "in_progress", msg,
+                    "reestablishment_response_is_not_success", listOfNotNull(current.requestId, messageId),
+                ),
+            )
+        }
+        if (dir == "UL" && msg in REESTABLISH_COMPLETE) {
+            val current = recovery
+            if (current == null) {
+                val opened = Recovery(nextProc++, rat, timeMs, null)
+                opened.stage = "complete"
+                opened.done = true
+                return listOfNotNull(
+                    opened.event(
+                        "rrc_reestablishment_success", "success", msg,
+                        "result_without_request", listOf(messageId),
+                    ),
+                )
+            }
+            if (current.done || current.stage != "response") return emptyList()
+            current.stage = "complete"
+            current.done = true
+            recovery = null
+            return listOfNotNull(
+                current.event(
+                    "rrc_reestablishment_success", "success", msg,
+                    "reestablishment_complete_is_not_rlf_cause",
+                    listOfNotNull(current.requestId, current.responseId, messageId),
+                ),
+            )
+        }
+        if (dir == "DL" && msg in REESTABLISH_REJECT) {
+            val current = recovery
+            if (current == null) {
+                val opened = Recovery(nextProc++, rat, timeMs, null)
+                opened.done = true
+                return listOfNotNull(
+                    opened.event(
+                        "rrc_reestablishment_failure", "failure", msg,
+                        "result_without_request", listOf(messageId),
+                    ),
+                )
+            }
+            if (current.done) return emptyList()
+            current.done = true
+            recovery = null
+            return listOfNotNull(
+                current.event(
+                    "rrc_reestablishment_failure", "failure", msg,
+                    "not_a_success_rate", listOfNotNull(current.requestId, messageId),
+                ),
+            )
+        }
+        return emptyList()
+    }
+
+    private fun redirected(data: JSONObject, messageId: Long, timeMs: Long): List<ProcessEvent> {
+        val msg = data.optString("msg")
+        val rat = data.optString("rat")
+        val dir = direction(data)
+        if (dir == "DL" && msg in RELEASE && data.optBoolean("redirected_carrier_present")) {
+            val opened = Redirection(nextProc++, rat, timeMs, messageId)
+            redirection = opened
+            return listOfNotNull(
+                opened.event(
+                    "redirection_request", "request", "redirected_carrier",
+                    "redirection_release_is_not_target_access", listOf(messageId),
+                ),
+            )
+        }
+        val current = redirection ?: return emptyList()
+        if (current.done || rat.isBlank() || rat == current.sourceRat) return emptyList()
+        if (dir == "DL" && msg in ACCESS_SETUP) {
+            current.targetRat = rat
+            current.setupId = messageId
+            return listOfNotNull(
+                current.event(
+                    "redirection_in_progress", "in_progress", "target_rrc_setup",
+                    "target_setup_may_be_redirect", listOf(current.requestId, messageId),
+                ),
+            )
+        }
+        if (dir == "UL" && msg in ACCESS_COMPLETE && current.targetRat == rat) {
+            current.done = true
+            redirection = null
+            return listOfNotNull(
+                current.event(
+                    "redirection_success", "success", "target_rrc_setup_complete",
+                    "target_setup_may_be_redirect", listOfNotNull(current.requestId, current.setupId, messageId),
+                ),
+            )
+        }
+        return emptyList()
+    }
+
     private fun nestedNas(data: JSONObject): JSONObject? {
         val nas = data.optJSONObject("dedicatedNAS") ?: return null
         if (nas.optInt("nas_security_header", 0) != 0) return null
@@ -275,6 +412,24 @@ internal class ProcessEventLedger {
                 nasFollowComplete("registration", rat, messageId, "registration_complete", "registration_complete")
             pd == "5GMM" && mt == 0x44 && dir == "DL" ->
                 nasFailure("registration", rat, messageId, "registration_failure", "registration_reject", cause)
+            pd == "5GMM" && mt == 0x4C && dir == "UL" ->
+                nasRequest("service", rat, timeMs, messageId, "service_request", "service_request", cause, data)
+            pd == "5GMM" && mt == 0x4D && dir == "DL" ->
+                nasFailure("service", rat, messageId, "service_failure", "service_reject", cause)
+            pd == "5GMM" && mt == 0x4E && dir == "DL" ->
+                nasSuccess("service", rat, messageId, "service_accept", "service_accept")
+            pd == "5GMM" && ((mt == 0x45 && dir == "UL") || (mt == 0x47 && dir == "DL")) ->
+                nasRequest("detach", rat, timeMs, messageId, "detach_request", "deregistration_request", cause, data)
+            pd == "5GMM" && ((mt == 0x46 && dir == "DL") || (mt == 0x48 && dir == "UL")) ->
+                nasSuccess("detach", rat, messageId, "detach_accept", "deregistration_accept")
+            pd == "EMM" && mt in setOf(0x4C, 0x4D) && dir == "UL" ->
+                nasRequest("service", rat, timeMs, messageId, "service_request", "service_request", cause, data)
+            pd == "EMM" && mt == 0x4E && dir == "DL" ->
+                nasFailure("service", rat, messageId, "service_failure", "service_reject", cause)
+            pd == "EMM" && mt == 0x45 ->
+                nasRequest("detach", rat, timeMs, messageId, "detach_request", "detach_request", cause, data)
+            pd == "EMM" && mt == 0x46 ->
+                nasSuccess("detach", rat, messageId, "detach_accept", "detach_accept")
             else -> emptyList()
         }
     }
@@ -301,6 +456,17 @@ internal class ProcessEventLedger {
         }
         proc.stage = stage
         return listOfNotNull(proc.event(title, phase, evidence, claim, listOf(proc.requestId, messageId), cause))
+    }
+
+    private fun nasSuccess(family: String, rat: String, messageId: Long, title: String, evidence: String): List<ProcessEvent> {
+        val proc = nas[nasKey(family, rat)]
+        if (proc?.done == true) return emptyList()
+        nas.remove(nasKey(family, rat))
+        val opened = proc ?: NasProc(nextProc++, family, rat, 0, 0)
+        opened.done = true
+        val ids = listOfNotNull(proc?.requestId?.takeIf { it > 0 }, messageId)
+        val claim = if (proc == null) "result_without_request" else "not_a_success_rate"
+        return listOfNotNull(opened.event(title, "success", evidence, claim, ids, null))
     }
 
     private fun nasAttachComplete(rat: String, messageId: Long): List<ProcessEvent> {
@@ -381,6 +547,36 @@ internal class ProcessEventLedger {
         val opened = if (proc != null && !proc.done) proc else NasProc(nextProc++, family, rat, 0, messageId)
         opened.done = true
         return listOfNotNull(opened.event(title, "failure", evidence, claim, ids, cause))
+    }
+
+    private fun session(data: JSONObject, messageId: Long): List<ProcessEvent> {
+        val type = data.optString("type")
+        val rat = data.optString("rat").ifBlank { "LTE" }
+        val psi = data.optInt("psi", -1)
+        val ebi = data.optInt("ebi", -1)
+        val pduSession = rat == "NR" && psi > 0
+        val family = if (pduSession) "pdu_session" else "erab"
+        val detail = if (psi > 0) "PSI $psi" else "EBI $ebi"
+        val shape = when (type) {
+            "nas_pdu" -> when {
+                pduSession && data.optBoolean("modified") ->
+                    SessionShape("pdu_session_modified", "success", "modification_command")
+                pduSession -> SessionShape("pdu_session_established", "success", "establishment_accept")
+                else -> SessionShape("bearer_activation_request", "in_progress", "activate_default_bearer_request")
+            }
+            "nas_qos" -> if (pduSession) SessionShape("qos_flow_update", "in_progress", "qos_flow_update")
+                else SessionShape("dedicated_bearer_request", "in_progress", "activate_dedicated_bearer_request")
+            "nas_release" -> if (pduSession) SessionShape("pdu_session_release", "release", "release_command")
+                else SessionShape("bearer_release", "release", "deactivate_bearer_request")
+            else -> return emptyList()
+        }
+        val claim = if (shape.phase == "release") "not_a_success_rate" else "observed_bearer_change_is_not_session_kpi"
+        return listOf(
+            makeEvent(
+                nextProc++, family, shape.phase, rat, shape.evidence, shape.title, claim,
+                listOf(messageId), detail = detail,
+            ),
+        )
     }
 
     private fun prach(data: JSONObject, messageId: Long, timeMs: Long): List<ProcessEvent> {
@@ -583,6 +779,40 @@ internal class ProcessEventLedger {
             makeEvent(id, "prach", phase, "NR", evidence, title, claim, ids.distinct())
     }
 
+    private class Recovery(
+        val id: Int,
+        val rat: String,
+        val openedAt: Long,
+        val requestId: Long?,
+        var responseId: Long? = null,
+        var stage: String = "request",
+        var done: Boolean = false,
+        val seen: MutableSet<String> = mutableSetOf(),
+    ) {
+        fun event(title: String, phase: String, evidence: String, claim: String, ids: List<Long>): ProcessEvent? {
+            if (!seen.add(title)) return null
+            return makeEvent(id, "rlf", phase, rat, evidence, title, claim, ids.distinct())
+        }
+    }
+
+    private class Redirection(
+        val id: Int,
+        val sourceRat: String,
+        val openedAt: Long,
+        val requestId: Long,
+        var targetRat: String = "",
+        var setupId: Long? = null,
+        var done: Boolean = false,
+        val seen: MutableSet<String> = mutableSetOf(),
+    ) {
+        fun event(title: String, phase: String, evidence: String, claim: String, ids: List<Long>): ProcessEvent? {
+            if (!seen.add(title)) return null
+            return makeEvent(id, "redirection", phase, targetRat.ifBlank { sourceRat }, evidence, title, claim, ids.distinct())
+        }
+    }
+
+    private data class SessionShape(val title: String, val phase: String, val evidence: String)
+
     private class CallProc(
         val id: Int,
         val key: String,
@@ -622,18 +852,26 @@ internal class ProcessEventLedger {
         const val ACCESS_WINDOW = 15_000L
         const val NAS_WINDOW = 60_000L
         const val PRACH_WINDOW = 3_000L
+        const val RECOVERY_WINDOW = 15_000L
+        const val REDIRECTION_WINDOW = 30_000L
         const val CALL_SETUP_WINDOW = 180_000L
         const val NAS_DEDUPE_MS = 800L
         val MOBILITY_COMMANDS = setOf("mobilityFromNRCommand", "mobilityFromEUTRACommand")
         val RECONFIG = setOf("rrcReconfiguration", "rrcConnectionReconfiguration")
         val RECONFIG_COMPLETE = setOf("rrcReconfigurationComplete", "rrcConnectionReconfigurationComplete")
         val REESTABLISH_REQUEST = setOf("rrcReestablishmentRequest", "rrcConnectionReestablishmentRequest")
+        val REESTABLISH_RESPONSE = setOf("rrcReestablishment", "rrcConnectionReestablishment")
+        val REESTABLISH_COMPLETE = setOf("rrcReestablishmentComplete", "rrcConnectionReestablishmentComplete")
+        val REESTABLISH_REJECT = setOf(
+            "rrcReestablishmentReject", "rrcConnectionReestablishmentReject", "rrcReject", "rrcConnectionReject",
+        )
         val ACCESS_REQUEST = setOf("rrcSetupRequest", "rrcConnectionRequest", "rrcResumeRequest", "rrcResumeRequest1")
         val ACCESS_SETUP = setOf("rrcSetup", "rrcConnectionSetup", "rrcResume", "rrcConnectionResume")
         val ACCESS_COMPLETE = setOf(
             "rrcSetupComplete", "rrcConnectionSetupComplete", "rrcResumeComplete", "rrcConnectionResumeComplete",
         )
         val ACCESS_REJECT = setOf("rrcReject", "rrcConnectionReject")
+        val RELEASE = setOf("rrcRelease", "rrcConnectionRelease")
         val TITLES = mapOf(
             "handover_request" to "切换请求",
             "handover_in_progress" to "切换进行中",
@@ -642,6 +880,13 @@ internal class ProcessEventLedger {
             "prach_request" to "PRACH 请求",
             "prach_in_progress" to "PRACH 进行中",
             "prach_success" to "PRACH 成功（Msg2）",
+            "rrc_reestablishment_request" to "RRC 重建请求",
+            "rrc_reestablishment_in_progress" to "RRC 重建进行中",
+            "rrc_reestablishment_success" to "RRC 重建成功",
+            "rrc_reestablishment_failure" to "RRC 重建失败",
+            "redirection_request" to "重定向请求",
+            "redirection_in_progress" to "目标网络接入中",
+            "redirection_success" to "目标网络接入完成",
             "access_request" to "RRC 接入请求",
             "access_in_progress" to "RRC 接入进行中",
             "access_success" to "RRC 接入成功",
@@ -658,6 +903,18 @@ internal class ProcessEventLedger {
             "registration_accept" to "5GS 注册接受",
             "registration_complete" to "5GS 注册完成",
             "registration_failure" to "5GS 注册失败",
+            "service_request" to "Service Request",
+            "service_accept" to "Service Accept",
+            "service_failure" to "Service Reject",
+            "detach_request" to "Detach 请求",
+            "detach_accept" to "Detach 接受",
+            "pdu_session_established" to "PDU 会话建立",
+            "pdu_session_modified" to "PDU 会话修改",
+            "qos_flow_update" to "QoS Flow 更新",
+            "pdu_session_release" to "PDU 会话释放",
+            "bearer_activation_request" to "默认承载激活请求",
+            "dedicated_bearer_request" to "专用承载激活请求",
+            "bearer_release" to "承载释放",
             "call_attempt" to "呼叫尝试",
             "call_progress" to "呼叫进展",
             "call_alerting" to "呼叫振铃",
@@ -699,13 +956,13 @@ internal class ProcessEventLedger {
 
         fun expectedNasDir(pd: String, mt: Int): String = when (pd) {
             "5GMM" -> when (mt) {
-                0x41, 0x43 -> "UL"
-                0x42, 0x44 -> "DL"
+                0x41, 0x43, 0x45, 0x48, 0x4C -> "UL"
+                0x42, 0x44, 0x46, 0x47, 0x4D, 0x4E -> "DL"
                 else -> ""
             }
             else -> when (mt) {
-                0x41, 0x43, 0x48, 0x4A -> "UL"
-                0x42, 0x44, 0x49, 0x4B -> "DL"
+                0x41, 0x43, 0x48, 0x4A, 0x4C, 0x4D -> "UL"
+                0x42, 0x44, 0x49, 0x4B, 0x4E -> "DL"
                 else -> ""
             }
         }

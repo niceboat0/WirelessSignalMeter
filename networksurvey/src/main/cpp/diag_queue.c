@@ -117,6 +117,7 @@ int diag_code_priority(uint16_t code) {
     case 0xB16D: case 0xB16E:                          /* LTE GM Tx / PUSCH power */
     case 0xB173: case 0xB139:                          /* LTE PDSCH / UL scheduling */
     case 0xB126:                                       /* LTE demapper rank */
+    case 0xB193:                                       /* LTE serving/neighbour burst */
     case 0xB063: case 0xB064:                          /* LTE MAC transport blocks */
     case 0xB087: case 0xB097: case 0xB0A4: case 0xB0B4:/* LTE layer-2 byte counters */
         return DIAG_PRIO_LOW;
@@ -127,13 +128,18 @@ int diag_code_priority(uint16_t code) {
 
 /* High-rate state snapshots. An unread frame is superseded by a newer one;
    this keeps live measurements responsive without dropping the signalling
-   lane. Per-TB (B887/B883) and power (B884) stay on the sample queue. */
+   lane. Only codes whose payload is a *cumulative counter* or an aggregate
+   snapshot belong here: a replacement is then lossless because the next parsed
+   frame still yields the delta.
+   0xB193 does not qualify. One frame carries several earfcn subpackets with up
+   to 8 cells each, so keying the slot by code alone would let a newer burst
+   hide a different cell set. It stays on the sample lane instead, where a full
+   queue is counted as a drop rather than a silent supersede. */
 int diag_code_coalesce(uint16_t code) {
     switch (code) {
     case 0xB888:
     case 0xB842: case 0xB860: case 0xB84D:
     case 0xB868: case 0xB881:
-    case 0xB193:                 /* LTE serving/neighbour measurement burst (~75/s) */
     case 0xB119: case 0xB123:    /* optional LL1 diagnostic probes */
     case 0xB14D: case 0xB13C:    /* aggregate LTE CQI / PUCCH power snapshots */
         return 1;

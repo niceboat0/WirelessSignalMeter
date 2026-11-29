@@ -13,8 +13,11 @@ import com.craxiom.networksurvey.db.SurveyTaskStore
 import com.craxiom.networksurvey.listeners.ICellularSurveyRecordListener
 import com.craxiom.networksurvey.model.CellularRecordWrapper
 import com.craxiom.networksurvey.model.MapPointRecord
+import com.craxiom.networksurvey.model.NetworkTechnologyInfo
 import com.craxiom.networksurvey.model.ObservedCell
 import com.craxiom.networksurvey.model.ObservedCellEvents
+import com.craxiom.networksurvey.model.ObservedServiceEvents
+import com.craxiom.networksurvey.model.ObservedServiceState
 import com.craxiom.networksurvey.services.NetworkSurveyService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,7 +76,23 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
     private var gpsListener: LocationListener? = null
     @Volatile private var foregroundFix: Location? = null
     @Volatile private var tasks: SurveyTaskStore? = null
-    private data class Capture(val cell: ObservedCell, val point: MapPointRecord?, val generation: Long, val mission: String?)
+    private sealed interface Capture {
+        val generation: Long
+        val mission: String?
+
+        data class Cell(
+            val cell: ObservedCell,
+            val point: MapPointRecord?,
+            override val generation: Long,
+            override val mission: String?,
+        ) : Capture
+
+        data class Service(
+            val state: ObservedServiceState,
+            override val generation: Long,
+            override val mission: String?,
+        ) : Capture
+    }
 
     fun attach(service: NetworkSurveyService) {
         if (connection === service) return
@@ -107,21 +126,31 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
             tasks = store
             val lastSaved = mutableMapOf<String, MapPointRecord>()
             var cellEvents = ObservedCellEvents()
+            var serviceEvents = ObservedServiceEvents()
             var savedGeneration: Long? = null
-            for ((cell, point, generation, mission) in samples) {
-                if (savedGeneration != generation) {
+            for (sample in samples) {
+                if (savedGeneration != sample.generation) {
                     lastSaved.clear()
                     cellEvents = ObservedCellEvents()
-                    savedGeneration = generation
+                    serviceEvents = ObservedServiceEvents()
+                    savedGeneration = sample.generation
                 }
                 try {
-                    withContext(Dispatchers.IO) {
-                        store.bindMission(cell.taskId, mission)
-                        cellEvents.accept(cell).forEach(store::append)
+                    when (sample) {
+                        is Capture.Cell -> withContext(Dispatchers.IO) {
+                            store.bindMission(sample.cell.taskId, sample.mission)
+                            cellEvents.accept(sample.cell).forEach(store::append)
+                        }
+                        is Capture.Service -> withContext(Dispatchers.IO) {
+                            store.bindMission(sample.state.taskId, sample.mission)
+                            serviceEvents.accept(sample.state).forEach(store::append)
+                        }
                     }
                 } catch (error: android.database.SQLException) {
                     Timber.w(error, "Could not save survey event")
                 }
+                val cell = (sample as? Capture.Cell)?.cell ?: continue
+                val point = sample.point
                 if (point == null) continue
                 val source = "${point.taskId}:${point.subscriptionId}:${point.simSlot}:${point.plmnDisplay}"
                 val previous = lastSaved[source]
@@ -135,7 +164,7 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                     if (distance[0] < 3f) continue
                 }
                 try {
-                    if (MapTrack.save(app, point, generation)) {
+                    if (MapTrack.save(app, point, sample.generation)) {
                         lastSaved[source] = point
                     }
                 } catch (error: android.database.SQLException) {
@@ -193,7 +222,25 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                     netType = station.networkType
                     remark = "自动打点"
                 }
-                samples.trySend(Capture(cell, point, generation, mission))
+                samples.trySend(Capture.Cell(cell, point, generation, mission))
+            }
+
+            override fun onNetworkType(technologyInfo: NetworkTechnologyInfo, subscriptionId: Int) {
+                val generation = MapTrack.currentGeneration
+                if (!MapTrack.isEnabled(app)) return
+                val task = try { tasks?.observationTask() } catch (error: android.database.SQLException) {
+                    Timber.w(error, "Could not start survey task")
+                    null
+                } ?: return
+                val now = SystemClock.elapsedRealtimeNanos()
+                val slot = SubscriptionManager.getSlotIndex(subscriptionId).takeIf { it >= 0 }
+                val state = ObservedServiceState(
+                    task.id, subscriptionId, slot, System.currentTimeMillis(), now / 1_000_000,
+                    SurveyTaskStore.CLOCK_ID, technologyInfo.registrationLost, technologyInfo.dataDisplay,
+                    technologyInfo.voiceDisplay, technologyInfo.registeredPlmn?.takeIf { it.isNotBlank() },
+                )
+                val mission = service.missionIdForRecords.takeIf { service.isMissionSessionActive }
+                samples.trySend(Capture.Service(state, generation, mission))
             }
         }
         listener = recordListener

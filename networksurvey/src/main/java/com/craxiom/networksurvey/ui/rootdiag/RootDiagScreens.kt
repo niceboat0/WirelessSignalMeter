@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
@@ -210,6 +211,19 @@ internal fun DiagRecord.title(): String = data.optString("display_msg").ifBlank 
     }
 }
 
+/**
+ * The message as it went over the air, for the copy action (#56): RRC/NAS PDUs as
+ * contiguous lowercase hex, and a modem SIP message as its full text. Null when the
+ * collector did not capture the original bytes (logcat SIP, measurements, events).
+ */
+internal fun DiagRecord.rawStream(): String? {
+    rawPdu?.let { return it.hex() }
+    if (type == "sip" && source == "0x156E") {
+        return data.optString("decoded_tree_private").takeIf(String::isNotBlank)
+    }
+    return null
+}
+
 internal fun DiagRecord.isEstimated(): Boolean = data.optInt("tentative") == 1 || data.optInt("guess") == 1
 
 
@@ -254,6 +268,13 @@ private fun processEventTitle(key: String): String = stringResource(when (key) {
     "prach_request" -> R.string.diag_pe_prach_request
     "prach_in_progress" -> R.string.diag_pe_prach_in_progress
     "prach_success" -> R.string.diag_pe_prach_success
+    "rrc_reestablishment_request" -> R.string.diag_pe_rrc_reestablishment_request
+    "rrc_reestablishment_in_progress" -> R.string.diag_pe_rrc_reestablishment_in_progress
+    "rrc_reestablishment_success" -> R.string.diag_pe_rrc_reestablishment_success
+    "rrc_reestablishment_failure" -> R.string.diag_pe_rrc_reestablishment_failure
+    "redirection_request" -> R.string.diag_pe_redirection_request
+    "redirection_in_progress" -> R.string.diag_pe_redirection_in_progress
+    "redirection_success" -> R.string.diag_pe_redirection_success
     "access_request" -> R.string.diag_pe_access_request
     "access_in_progress" -> R.string.diag_pe_access_in_progress
     "access_success" -> R.string.diag_pe_access_success
@@ -270,6 +291,18 @@ private fun processEventTitle(key: String): String = stringResource(when (key) {
     "registration_accept" -> R.string.diag_pe_registration_accept
     "registration_complete" -> R.string.diag_pe_registration_complete
     "registration_failure" -> R.string.diag_pe_registration_failure
+    "service_request" -> R.string.diag_pe_service_request
+    "service_accept" -> R.string.diag_pe_service_accept
+    "service_failure" -> R.string.diag_pe_service_failure
+    "detach_request" -> R.string.diag_pe_detach_request
+    "detach_accept" -> R.string.diag_pe_detach_accept
+    "pdu_session_established" -> R.string.diag_pe_pdu_session_established
+    "pdu_session_modified" -> R.string.diag_pe_pdu_session_modified
+    "qos_flow_update" -> R.string.diag_pe_qos_flow_update
+    "pdu_session_release" -> R.string.diag_pe_pdu_session_release
+    "bearer_activation_request" -> R.string.diag_pe_bearer_activation_request
+    "dedicated_bearer_request" -> R.string.diag_pe_dedicated_bearer_request
+    "bearer_release" -> R.string.diag_pe_bearer_release
     "call_attempt" -> R.string.diag_pe_call_attempt
     "call_progress" -> R.string.diag_pe_call_progress
     "call_alerting" -> R.string.diag_pe_call_alerting
@@ -305,6 +338,11 @@ private fun processNonClaim(key: String): String = stringResource(when (key) {
     "handover_success_is_one_procedure" -> R.string.diag_nc_handover_success_is_one_procedure
     "reestablishment_while_handover_open" -> R.string.diag_nc_reestablishment_while_handover_open
     "reestablishment_handover_failure" -> R.string.diag_nc_reestablishment_handover_failure
+    "reestablishment_request_is_not_rlf_cause" -> R.string.diag_nc_reestablishment_request_is_not_rlf_cause
+    "reestablishment_response_is_not_success" -> R.string.diag_nc_reestablishment_response_is_not_success
+    "reestablishment_complete_is_not_rlf_cause" -> R.string.diag_nc_reestablishment_complete_is_not_rlf_cause
+    "redirection_release_is_not_target_access" -> R.string.diag_nc_redirection_release_is_not_target_access
+    "observed_bearer_change_is_not_session_kpi" -> R.string.diag_nc_observed_bearer_change_is_not_session_kpi
     "msg2_is_not_contention_resolution" -> R.string.diag_nc_msg2_is_not_contention_resolution
     "missing_ta_is_not_prach_failure" -> R.string.diag_nc_missing_ta_is_not_prach_failure
     "setup_is_not_access_success" -> R.string.diag_nc_setup_is_not_access_success
@@ -349,13 +387,16 @@ private val DiagRecord.isWorkbenchEvent: Boolean
 private fun DiagRecord.matchesEvent(filter: EventFilter): Boolean {
     val family = data.optString("family")
     val legacy = type != "process_event"
+    val grouped = family in setOf(
+        "handover", "redirection", "prach", "rrc_access", "attach", "tau", "registration", "call", "ims_register",
+    )
     return when (filter) {
         EventFilter.All -> true
-        EventFilter.Handover -> family == "handover"
+        EventFilter.Handover -> family == "handover" || family == "redirection"
         EventFilter.Access -> family == "prach" || family == "rrc_access"
         EventFilter.Registration -> family in setOf("attach", "tau", "registration", "ims_register")
         EventFilter.Call -> family == "call"
-        EventFilter.Other -> legacy
+        EventFilter.Other -> legacy || !grouped
     }
 }
 
@@ -503,6 +544,10 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     val status by viewModel.signal.collectAsStateWithLifecycle()
     val records by viewModel.signaling.collectAsStateWithLifecycle()
     val qmdl by viewModel.qmdl.collectAsStateWithLifecycle()
+    DisposableEffect(Unit) {
+        com.craxiom.networksurvey.util.FramePerformanceDiagnostics.tag("signaling")
+        onDispose { com.craxiom.networksurvey.util.FramePerformanceDiagnostics.tag("") }
+    }
     var workbench by rememberSaveable { mutableStateOf(Workbench.Signaling) }
     var filter by rememberSaveable { mutableStateOf(ProtocolFilter.All) }
     var eventFilter by rememberSaveable { mutableStateOf(EventFilter.All) }
@@ -1095,6 +1140,25 @@ private fun MessageDetailsScreen(record: DiagRecord, onClose: () -> Unit,
         } else tree
     }
     val copied = stringResource(R.string.value_copied_to_clipboard)
+    val rawStream = remember(record) { record.rawStream() }
+    var confirmRawCopy by remember { mutableStateOf(false) }
+    val copyRaw = {
+        rawStream?.let { copyTextToClipboard(context, record.title(), it, copied, sensitive = true) }
+        Unit
+    }
+    AppDialog(
+        show = confirmRawCopy,
+        title = stringResource(R.string.diag_copy_raw),
+        onDismissRequest = { confirmRawCopy = false },
+        confirmText = stringResource(R.string.diag_copy),
+        dismissText = stringResource(android.R.string.cancel),
+        onConfirm = {
+            confirmRawCopy = false
+            copyRaw()
+        },
+    ) {
+        Text(stringResource(R.string.diag_copy_raw_private_warning))
+    }
     val protocol = stringResource(record.protocol.label)
     val heading = record.signalingHeading(protocol)
     val info = record.signalingInfo(protocol)
@@ -1130,6 +1194,21 @@ private fun MessageDetailsScreen(record: DiagRecord, onClose: () -> Unit,
                                 if (record.isEstimated()) DiagEstimate()
                                 if (warning.isNotBlank()) Text(warning, color = MaterialTheme.colorScheme.error,
                                     style = MaterialTheme.typography.labelMedium)
+                                if (rawStream != null) {
+                                    TextButton(onClick = {
+                                        // The raw stream cannot be masked; ask first unless private fields are already shown.
+                                        if (showPrivateFields) copyRaw() else confirmRawCopy = true
+                                    }) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null)
+                                        Text(
+                                            stringResource(
+                                                if (record.rawPdu?.truncated == true) R.string.diag_copy_raw_truncated
+                                                else R.string.diag_copy_raw,
+                                            ),
+                                            modifier = Modifier.padding(start = 6.dp),
+                                        )
+                                    }
+                                }
                                 if (hasPrivateFields) {
                                     TextButton(onClick = {
                                         val next = !showPrivateFields

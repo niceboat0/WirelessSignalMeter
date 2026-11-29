@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -1338,11 +1337,16 @@ internal fun NeighborMeasurementsCard(
             Column {
                 NeighborColumns(rat, showBeam)
                 SignalTableDivider()
-                Column(
-                    Modifier.fillMaxWidth().height(tableHeight)
-                        .verticalScroll(rememberScrollState(), enabled = ordered.size > visibleRows),
+                /* Only a few rows fit in the fixed-height window, but the 0xB97F
+                 * decode can report dozens of cells; composing them all (each
+                 * with auto-sized text) made every 400 ms publish re-layout the
+                 * whole table. A bounded lazy list composes just the visible rows. */
+                LazyColumn(
+                    Modifier.fillMaxWidth().height(tableHeight),
+                    userScrollEnabled = ordered.size > visibleRows,
                 ) {
-                    ordered.forEachIndexed { index, neighbor ->
+                    items(ordered.size, key = { index -> ordered[index].matchKey.lazyListKey }) { index ->
+                        val neighbor = ordered[index]
                         Box(Modifier.fillMaxWidth().height(heightOf(neighbor))) {
                             NeighborMeasurement(neighbor, matchFor(neighbor), palettes, showBeam)
                             if (index + 1 < ordered.size) {
@@ -1387,22 +1391,19 @@ private fun NeighborMeasurement(
         fontFamily = if (style == InterfaceStyle.COMPACT) FontFamily.Monospace else null,
         letterSpacing = 0.sp,
     )
-    val readingSize = remember(valueStyle.fontSize) {
-        TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = valueStyle.fontSize, stepSize = 0.5.sp)
-    }
     Column(Modifier.fillMaxWidth().padding(horizontal = style.cardPadding / 2f, vertical = style.parameterRowPadding / 2f),
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (showBeam) Text(neighbor.beam?.toString().signalDisplayValue(), Modifier.weight(neighborBeamWeight),
-                style = valueStyle, maxLines = 1, autoSize = readingSize)
+                style = valueStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(neighbor.pci.toString(), Modifier.weight(neighborColumnWeights[0]),
-                style = valueStyle, color = colors.primary, maxLines = 1, autoSize = readingSize)
+                style = valueStyle, color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(neighbor.channel.toString(), Modifier.weight(neighborColumnWeights[1]),
-                style = valueStyle, maxLines = 1, overflow = TextOverflow.Ellipsis, autoSize = readingSize)
+                style = valueStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             listOf(neighbor.rsrp, neighbor.rsrq).forEachIndexed { index, reading ->
                 Column(Modifier.weight(neighborColumnWeights[index + 2]), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(reading?.text.signalDisplayValue(), style = valueStyle, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, autoSize = readingSize)
+                        overflow = TextOverflow.Ellipsis)
                     ColoredSignalBar(reading?.value, palettes[index], Modifier.fillMaxWidth())
                 }
             }

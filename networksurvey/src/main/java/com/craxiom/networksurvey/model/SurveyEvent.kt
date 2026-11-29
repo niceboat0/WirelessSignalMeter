@@ -51,6 +51,19 @@ internal data class ObservedCell(
     val plmn: String?,
 )
 
+internal data class ObservedServiceState(
+    val taskId: String,
+    val subscriptionId: Int,
+    val simSlot: Int?,
+    val time: Long,
+    val elapsedMs: Long,
+    val clockId: String,
+    val registrationLost: Boolean,
+    val dataRat: String,
+    val voiceBearer: String,
+    val plmn: String?,
+)
+
 /** Public API observations cannot distinguish handover from idle reselection. */
 internal class ObservedCellEvents {
     private val previous = mutableMapOf<Int, ObservedCell>()
@@ -74,5 +87,48 @@ internal class ObservedCellEvents {
             if (ratChanged) "制式变化（观测）" else "服务小区变化（观测）",
             "${label(old)} → ${label(cell)}", cell.subscriptionId, cell.simSlot, cell.rat, cell.pci, cell.arfcn,
         ))
+    }
+}
+
+/** ServiceState labels are observations; registration loss is not inferred from missing scan rows. */
+internal class ObservedServiceEvents {
+    private val previous = mutableMapOf<Int, ObservedServiceState>()
+
+    fun accept(state: ObservedServiceState): List<SurveyEvent> {
+        if (state.subscriptionId < 0) return emptyList()
+        val old = previous.put(state.subscriptionId, state) ?: return emptyList()
+        if (old.taskId != state.taskId || old.clockId != state.clockId ||
+            state.elapsedMs - old.elapsedMs !in 0..30_000) return emptyList()
+
+        fun label(value: ObservedServiceState) =
+            if (value.registrationLost) "无服务"
+            else listOfNotNull(value.plmn, value.dataRat, value.voiceBearer)
+                .filter { it.isNotBlank() && it != "—" && it != "N/A" }
+                .distinct()
+                .joinToString(" · ")
+
+        fun event(kind: String, title: String, from: ObservedServiceState, to: ObservedServiceState) = SurveyEvent(
+            java.util.UUID.randomUUID().toString(), state.taskId, state.time, state.elapsedMs, state.clockId,
+            "android", kind, title, "${label(from)} → ${label(to)}", state.subscriptionId, state.simSlot,
+            state.dataRat.takeUnless { it.isBlank() || it == "—" || it == "N/A" },
+        )
+
+        val out = mutableListOf<SurveyEvent>()
+        if (!old.registrationLost && state.registrationLost) {
+            out += event("service_lost", "蜂窝服务丢失（观测）", old, state)
+            return out
+        }
+        if (old.registrationLost && !state.registrationLost) {
+            out += event("service_recovered", "蜂窝服务恢复（观测）", old, state)
+            return out
+        }
+        if (old.registrationLost || state.registrationLost) return emptyList()
+        if (old.dataRat != state.dataRat) {
+            out += event("data_service_change", "数据服务变化（观测）", old, state)
+        }
+        if (old.voiceBearer != state.voiceBearer) {
+            out += event("voice_service_change", "语音承载变化（观测）", old, state)
+        }
+        return out
     }
 }

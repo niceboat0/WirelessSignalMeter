@@ -68,4 +68,50 @@ class ObservedCellEventsTest {
         assertTrue(task.ownsDiagnostic(500_050, 500_100, 20_000, "clock"))
         assertFalse(task.ownsDiagnostic(500_050, 500_100, 20_000, "another_process"))
     }
+
+    private fun service(
+        ms: Long = 1_000,
+        lost: Boolean = false,
+        data: String = "LTE",
+        voice: String = "VoLTE",
+        sub: Int = 1,
+    ) = ObservedServiceState("task", sub, sub - 1, 1_795_000_000_000L + ms, ms, "clock",
+        lost, data, voice, "460-01")
+
+    @Test fun serviceLossAndRecoveryAreExplicitObservations() {
+        val tracker = ObservedServiceEvents()
+        assertTrue(tracker.accept(service()).isEmpty())
+
+        val lost = tracker.accept(service(ms = 2_000, lost = true, data = "N/A", voice = "None")).single()
+        assertEquals("service_lost", lost.kind)
+        assertTrue(lost.title.contains("观测"))
+
+        val recovered = tracker.accept(service(ms = 3_000, data = "NR", voice = "VoNR")).single()
+        assertEquals("service_recovered", recovered.kind)
+        assertTrue(recovered.detail.contains("无服务"))
+        assertTrue(recovered.detail.contains("NR"))
+    }
+
+    @Test fun serviceTrackerSeparatesDataAndVoiceChanges() {
+        val tracker = ObservedServiceEvents()
+        tracker.accept(service())
+        val events = tracker.accept(service(ms = 2_000, data = "NR", voice = "VoNR"))
+        assertEquals(listOf("data_service_change", "voice_service_change"), events.map { it.kind })
+    }
+
+    @Test fun serviceTrackerDoesNotMixSubscriptionsTasksClocksOrLongGaps() {
+        for (next in listOf(service(sub = 2), service().copy(taskId = "next"),
+            service().copy(clockId = "restart"), service(ms = 31_001))) {
+            val tracker = ObservedServiceEvents()
+            tracker.accept(service())
+            assertTrue(tracker.accept(next.copy(registrationLost = true)).isEmpty())
+        }
+    }
+
+    @Test fun serviceTrackerDoesNotTreatMissingLabelsAsRecovery() {
+        val tracker = ObservedServiceEvents()
+        tracker.accept(service())
+        tracker.accept(service(ms = 2_000, lost = true, data = "N/A", voice = "None"))
+        assertTrue(tracker.accept(service(ms = 3_000, lost = true, data = "N/A", voice = "None")).isEmpty())
+    }
 }

@@ -24,9 +24,9 @@ $utilities = @(
 [IO.File]::WriteAllText((Join-Path $target 'diag_epoch_worker_under_test.inc'),
     (Block 'static void nr_statistics_reset(' 'static void voice_update('))
 [IO.File]::WriteAllText((Join-Path $target 'string.h'),
-    "#include <stddef.h>`nvoid *memset(void *, int, size_t);`nvoid *memcpy(void *, const void *, size_t);`n")
+    "#include <stddef.h>`nvoid *memset(void *, int, size_t);`nvoid *memcpy(void *, const void *, size_t);`nint strcmp(const char *, const char *);`n")
 $def = Join-Path $target 'msvcrt.def'
-[IO.File]::WriteAllText($def, "LIBRARY msvcrt.dll`nEXPORTS`n_snprintf`n_vsnprintf`nmemset`nmemcpy`n")
+[IO.File]::WriteAllText($def, "LIBRARY msvcrt.dll`nEXPORTS`n_snprintf`n_vsnprintf`nmemset`nmemcpy`nstrcmp`n")
 $lib = Join-Path $target 'msvcrt.lib'
 & "$bin/llvm-dlltool.exe" -m i386:x86-64 -d $def -l $lib
 if ($LASTEXITCODE) { throw 'CRT import generation failed' }
@@ -57,7 +57,7 @@ public static class DiagQueueHostTests {
 "@
 $result = [DiagQueueHostTests]::test_diag_queue()
 if ($result) { throw "DIAG queue test failed at line $result" }
-Write-Output 'PASS DIAG queue: FIFO, overflow, wraparound, priority isolation, epoch timestamps and drop accounting'
+Write-Output 'PASS DIAG queue: FIFO, overflow, wraparound, priority isolation, epoch timestamps, drop accounting and event framing'
 $result = [DiagQueueHostTests]::test_diag_epoch_worker()
 if ($result) { throw "DIAG epoch worker test failed at line $result" }
 Write-Output 'PASS production DIAG worker: cross-cell filtering, same-cell retention, untimed/equal packets, wrapped backlog, worker reset and A-B-A cumulative baseline reset'

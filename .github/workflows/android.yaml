@@ -62,6 +62,8 @@ jobs:
           ./diag_queue_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -o nr_csf_window_test networksurvey/src/test/cpp/nr_csf_window_test.c
           ./nr_csf_window_test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -o signal_hex_test networksurvey/src/test/cpp/signal_hex_test.c
+          ./signal_hex_test
 
   test:
     if: "! startsWith(github.event.head_commit.message, 'Bump version to')"

@@ -141,14 +141,43 @@ object AppLogger {
                 exit.reason == ApplicationExitInfo.REASON_ANR ||
                 exit.reason == ApplicationExitInfo.REASON_INITIALIZATION_FAILURE
             ) {
-                write("E", FAILURE_TAG, JSONObject().put("type", "app_process_exit")
-                    .put("t", exit.timestamp).put("reason", exit.reason).put("status", exit.status).toString(), null)
+                write("E", FAILURE_TAG, previousExitJson(exit).toString(), null)
                 w("PreviousExit", "time=${exit.timestamp} process=${exit.processName} " +
                     "reason=${exit.reason} status=${exit.status} description=${exit.description}")
             }
         } catch (e: Exception) {
             Log.w("AppLogger", "Could not read previous process exit", e)
         }
+    }
+
+    /**
+     * Bare exit reasons ("reason":4) cannot be acted on. Keep the exception
+     * class and the frame list (no messages, matching [crashDiagnostic]) plus a
+     * short trace excerpt so the next crash names its cause.
+     */
+    internal fun previousExitJson(exit: ApplicationExitInfo): JSONObject {
+        val trace = runCatching {
+            exit.traceInputStream?.bufferedReader()?.useLines { it.toList() }.orEmpty()
+        }.getOrDefault(emptyList())
+        val summary = exitSummary(exit.description, trace)
+        return JSONObject().put("type", "app_process_exit")
+            .put("t", exit.timestamp)
+            .put("reason", exit.reason)
+            .put("status", exit.status)
+            .put("process", exit.processName.orEmpty())
+            .apply { summary.errorClass?.let { put("class", it) } }
+            .apply { if (summary.frames.isNotEmpty()) put("frames", JSONArray(summary.frames)) }
+    }
+
+    /** Exception class (no message) and stack frames from an exit description. */
+    internal data class ExitSummary(val errorClass: String?, val frames: List<String>)
+
+    internal fun exitSummary(description: String?, traceLines: List<String>): ExitSummary {
+        val errorClass = description?.trim()?.substringBefore(':')?.trim()
+            ?.takeIf { it.length in 5..120 && (it.contains("Exception") || it.contains("Error") || it.startsWith("java.")) }
+        val frames = traceLines.asSequence().map(String::trim)
+            .filter { it.startsWith("at ") }.take(8).map { it.take(160) }.toList()
+        return ExitSummary(errorClass, frames)
     }
 
     /** 读取当前日志文件内容（供上传），不存在返回 null。 */

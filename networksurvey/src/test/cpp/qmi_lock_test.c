@@ -190,6 +190,25 @@ __declspec(dllexport) int test_qmi_lock(void) {
     CHECK(qp_find_tlv(out, n, QP_TLV_SSP_LTE_BANDS, &v, &len) == 0);
     CHECK(qp_find_tlv(out, n, QP_TLV_SSP_EXT_LTE_SET, &v, &len) == 1 && len == 32);
 
+    /* LTE preference verification: the extended 0x23 mask wins over 0x15, and
+       an unapplied legacy lock must be detectable (SM-S9370 keeps every band). */
+    uint8_t legacy_seen[8] = {0};
+    legacy_seen[0] = 0x05;
+    uint8_t ext_seen[32] = {0};
+    uint8_t effective[32];
+    qp_lte_effective_mask(legacy_seen, ext_seen, 0, effective);
+    CHECK(effective[0] == 0x05 && effective[1] == 0 && effective[31] == 0);
+    ext_seen[0] = 0x04;
+    qp_lte_effective_mask(legacy_seen, ext_seen, 1, effective);
+    CHECK(effective[0] == 0x04);
+    uint8_t wanted[32] = {0};
+    wanted[0] = 0x05;
+    CHECK(qp_mask_equals(wanted, ext_seen, 32) == 0);              /* B1 missing */
+    CHECK(qp_mask_equals(wanted, legacy_seen, 32) == 0);           /* extra bands kept */
+    uint8_t full[32];
+    memset(full, 0xff, sizeof full);
+    CHECK(qp_mask_equals(full, full, 32) == 1);
+
     /* GET 0x0034 synthetic reply: 4-byte 0x2B mode + 64-byte 0x2C SA + 0x2D NSA. */
     uint8_t ssp_resp[256];
     size_t sr = qp_req_hdr(ssp_resp, 20, QMI_NAS_GET_SSP);

@@ -1,5 +1,6 @@
 #include "../../main/cpp/diag_queue.c"
 #include "../../main/cpp/diag_recovery.h"
+#include "../../main/cpp/diag_event.h"
 #include <string.h>
 #ifndef DIAG_QUEUE_HOST_DLL
 #include <stdio.h>
@@ -53,7 +54,9 @@ static int run_queue_tests(void) {
     CHECK(diag_code_coalesce(0xB888) && diag_code_lane(0xB888) == DIAG_LANE_COALESCE);
     CHECK(diag_code_coalesce(0xB842) && diag_code_coalesce(0xB860));
     CHECK(diag_code_coalesce(0xB84D) && diag_code_coalesce(0xB868) && diag_code_coalesce(0xB881));
-    CHECK(diag_code_coalesce(0xB193) && diag_code_lane(0xB193) == DIAG_LANE_COALESCE);
+    /* 0xB193 carries several earfcn subpackets with up to 8 cells each, so a
+       per-code collapse could hide a different cell set: it stays a sample. */
+    CHECK(!diag_code_coalesce(0xB193) && diag_code_lane(0xB193) == DIAG_LANE_LOW);
     CHECK(diag_code_coalesce(0xB119) && diag_code_coalesce(0xB123));
     CHECK(diag_code_coalesce(0xB14D) && diag_code_coalesce(0xB13C));
     CHECK(!diag_code_coalesce(0xB887) && diag_code_lane(0xB887) == DIAG_LANE_LOW);
@@ -84,7 +87,7 @@ static int run_queue_tests(void) {
     CHECK(diag_code_priority(0xB8D8) == DIAG_PRIO_HIGH);   /* nr_snr source */
     CHECK(diag_code_priority(0xB80B) == DIAG_PRIO_HIGH);   /* NR NAS */
     CHECK(diag_code_priority(0xB0C0) == DIAG_PRIO_HIGH);   /* LTE RRC */
-    CHECK(diag_code_lane(0xB193) == DIAG_LANE_COALESCE);   /* LTE serving/neighbor */
+    CHECK(diag_code_lane(0xB193) == DIAG_LANE_LOW);        /* LTE serving/neighbor burst */
     CHECK(diag_code_priority(0xB179) == DIAG_PRIO_HIGH);   /* LTE neighbor */
     CHECK(diag_code_priority(0xB184) == DIAG_PRIO_HIGH);   /* LTE CA config */
     CHECK(diag_code_priority(0xB0ED) == DIAG_PRIO_HIGH);   /* LTE NAS */
@@ -97,6 +100,36 @@ static int run_queue_tests(void) {
     CHECK(!diag_recovery_due(DIAG_RECOVERY_FIRST_MS + DIAG_RECOVERY_RETRY_MS - 1, 1));
     CHECK(diag_recovery_due(DIAG_RECOVERY_FIRST_MS + DIAG_RECOVERY_RETRY_MS, 1));
     CHECK(!diag_recovery_due(100000, DIAG_RECOVERY_MAX_ATTEMPTS));
+
+    /* DIAG event framing: u16 item length, shortened time/literal payload, then full time/extended length. */
+    uint8_t events[] = {
+        0x05, 0x00, 0x47, 0xA6, 0x34, 0x12, 0x7E,
+        0x0F, 0x00, 0x75, 0x6C, 1, 2, 3, 4, 5, 6, 7, 8, 4, 0xAA, 0xBB, 0xCC, 0xDD,
+    };
+    int event_pos = 0;
+    struct diag_event_view event;
+    CHECK(diag_event_next(events, sizeof events, &event_pos, &event) == 1);
+    CHECK(event.id == 1607 && event.time_bytes == 2 && event.time_raw == 0x1234);
+    CHECK(event.payload_len == 1 && event.payload[0] == 0x7E);
+    CHECK(strcmp(diag_event_name(event.id), "LTE_RRC_OUT_OF_SERVICE") == 0);
+    CHECK(strcmp(diag_event_rat(event.id), "LTE") == 0);
+    CHECK(strcmp(diag_event_name(418), "CM_SYSTEM_MODE") == 0);
+    CHECK(strcmp(diag_event_rat(418), "RADIO") == 0);
+    struct diag_event_view first_event = event;
+    CHECK(diag_event_next(events, sizeof events, &event_pos, &event) == 1);
+    CHECK(event.id == 3189 && event.time_bytes == 8 && event.payload_len == 4);
+    CHECK(event.payload[0] == 0xAA && event.payload[3] == 0xDD);
+    CHECK(strcmp(diag_event_rat(event.id), "NR") == 0);
+    CHECK(diag_event_next(events, sizeof events, &event_pos, &event) == 0);
+    CHECK(event_pos == (int)sizeof events && first_event.id != event.id);
+    event_pos = (int)sizeof events - 1;
+    CHECK(diag_event_next(events, sizeof events, &event_pos, &event) == -1);
+    uint8_t actual_event[] = {0x0B, 0x00, 0xA1, 0x21, 0x54, 0x24, 0xE8, 0x11,
+                              0xF0, 0xA9, 0x13, 0x01, 0x05};
+    event_pos = 0;
+    CHECK(diag_event_next(actual_event, sizeof actual_event, &event_pos, &event) == 1);
+    CHECK(event.id == 417 && event.time_bytes == 8 && event.payload_len == 1);
+    CHECK(event.payload[0] == 5 && event_pos == (int)sizeof actual_event);
 
     /* split-queue behaviour: a counter flood on the low priority queue must
        never evict a high-priority record, and the high queue drains first. */

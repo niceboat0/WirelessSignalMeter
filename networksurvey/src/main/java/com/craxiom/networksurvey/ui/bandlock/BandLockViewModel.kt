@@ -321,6 +321,9 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
     private fun qmiResultMessage(outcome: QmiLockOutcome): String? = when {
         outcome.accepted -> null
         outcome.verdict == "unavailable" -> app.getString(R.string.lock_qmi_unavailable)
+        /* The modem accepted both the legacy and the extended LTE write but kept
+           its previous mask, so the lock is not in effect. */
+        outcome.output.contains("lte_not_applied") -> app.getString(R.string.lock_qmi_lte_not_applied)
         outcome.verdict == "rejected" -> outcome.errorCode?.let { code ->
             if (code == 3) app.getString(R.string.lock_qmi_error_internal)
             else app.getString(R.string.lock_qmi_rejected_code, code)

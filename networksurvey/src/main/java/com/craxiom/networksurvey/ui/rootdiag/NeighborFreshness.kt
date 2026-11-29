@@ -31,6 +31,10 @@ internal data class NeighborKey(val rat: String, val pci: Int, val channel: Int)
 internal val NeighborReading.matchKey: NeighborKey
     get() = NeighborKey(rat, pci, channel)
 
+/** Lazy list keys must survive Android's saveable-state Bundle. */
+internal val NeighborKey.lazyListKey: String
+    get() = "$rat:$pci:$channel"
+
 internal fun NeighborReading.isServingNeighbor(serving: JSONObject?): Boolean {
     val servingPci = serving?.optInt("pci", -1) ?: -1
     val servingChannel = serving?.optInt("arfcn", -1) ?: -1

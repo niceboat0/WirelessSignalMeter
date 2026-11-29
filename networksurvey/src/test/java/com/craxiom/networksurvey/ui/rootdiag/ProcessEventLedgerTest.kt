@@ -3,6 +3,7 @@ package com.craxiom.networksurvey.ui.rootdiag
 import android.app.Application
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -81,6 +82,127 @@ class ProcessEventLedgerTest {
     fun reestablishmentWithoutHandoverIsNotADropOrHandover() {
         val events = feed(rrc("rrcReestablishmentRequest", "UL-CCCH"))
         assertTrue(events.none { it.family == "handover" || it.titleKey == "call_drop" })
+    }
+
+    @Test
+    fun standaloneReestablishmentTracksRequestResponseAndCompletion() {
+        val request = feed(rrc("rrcReestablishmentRequest", "UL-CCCH") {
+            put("reestablishment_cause", "otherFailure")
+        })
+        val opened = request.single { it.family == "rlf" }
+        assertEquals("request", opened.phase)
+        assertEquals("otherFailure", opened.evidence)
+        assertEquals("reestablishment_request_is_not_rlf_cause", opened.nonClaim)
+
+        val response = feed(rrc("rrcReestablishment", "DL-CCCH"))
+        val progress = response.single { it.family == "rlf" }
+        assertEquals("in_progress", progress.phase)
+        assertEquals(opened.procId, progress.procId)
+
+        val complete = feed(rrc("rrcReestablishmentComplete", "UL-DCCH"))
+        val success = complete.single { it.family == "rlf" }
+        assertEquals("success", success.phase)
+        assertEquals(opened.procId, success.procId)
+        assertEquals(3, success.messageIds.size)
+    }
+
+    @Test
+    fun standaloneReestablishmentRejectIsExplicitFailure() {
+        feed(rrc("rrcConnectionReestablishmentRequest", "UL-CCCH", "LTE"))
+        val reject = feed(rrc("rrcConnectionReestablishmentReject", "DL-CCCH", "LTE"))
+        val failure = reject.single { it.family == "rlf" }
+        assertEquals("failure", failure.phase)
+        assertEquals("rrcConnectionReestablishmentReject", failure.evidence)
+    }
+
+    @Test
+    fun reestablishmentTimeoutRemainsUnknownAndLateCompleteIsNotAttached() {
+        val opened = feed(rrc("rrcReestablishmentRequest", "UL-CCCH")).single { it.family == "rlf" }
+        time += 16_000
+        val late = feed(rrc("rrcReestablishmentComplete", "UL-DCCH")).single { it.family == "rlf" }
+        assertNotEquals(opened.procId, late.procId)
+        assertEquals("result_without_request", late.nonClaim)
+        assertEquals(1, late.messageIds.size)
+    }
+
+    @Test
+    fun reestablishmentResponseWithoutRequestIsLinkedButNotCalledSuccess() {
+        val response = feed(rrc("rrcReestablishment", "DL-CCCH"))
+        val progress = response.single { it.family == "rlf" }
+        assertEquals("in_progress", progress.phase)
+        assertEquals("result_without_request", progress.nonClaim)
+    }
+
+    @Test
+    fun redirectionRequiresTargetNetworkAccessEvidence() {
+        val request = feed(rrc("rrcRelease", "DL-DCCH", "NR") {
+            put("redirected_carrier_present", true)
+        }).single { it.family == "redirection" }
+        assertEquals("request", request.phase)
+        assertEquals("redirection_release_is_not_target_access", request.nonClaim)
+
+        val setup = feed(rrc("rrcConnectionSetup", "DL-CCCH", "LTE")).single { it.family == "redirection" }
+        assertEquals("in_progress", setup.phase)
+        assertEquals(request.procId, setup.procId)
+
+        val complete = feed(rrc("rrcConnectionSetupComplete", "UL-DCCH", "LTE")).single { it.family == "redirection" }
+        assertEquals("success", complete.phase)
+        assertEquals(request.procId, complete.procId)
+        assertEquals(3, complete.messageIds.size)
+    }
+
+    @Test
+    fun redirectionDoesNotAttachSameRatOrCompleteWithoutRelease() {
+        feed(rrc("rrcRelease", "DL-DCCH", "NR") { put("redirected_carrier_present", true) })
+        assertTrue(feed(rrc("rrcReconfigurationComplete", "UL-DCCH", "NR")).none { it.family == "redirection" })
+        assertTrue(feed(rrc("rrcConnectionSetupComplete", "UL-DCCH", "LTE")).none { it.family == "redirection" })
+
+        val fresh = ProcessEventLedger()
+        val event = fresh.accept(rrc("rrcConnectionSetupComplete", "UL-DCCH", "LTE"), nextId++, time)
+        assertTrue(event.none { it.family == "redirection" })
+    }
+
+    @Test
+    fun fiveGServiceRequestTracksAcceptAndReject() {
+        feed(nas("NR", "UL", "5GMM 0x4C")).single { it.family == "service" }
+        val accepted = feed(nas("NR", "DL", "5GMM 0x4E")).single { it.family == "service" }
+        assertEquals("success", accepted.phase)
+        assertEquals("service_accept", accepted.titleKey)
+
+        val second = ProcessEventLedger()
+        second.accept(nas("NR", "UL", "5GMM 0x4C"), nextId++, time)
+        time += 100
+        val rejected = second.accept(nas("NR", "DL", "5GMM 0x4D") { put("cause", 22) },
+            nextId++, time).single { it.family == "service" }
+        assertEquals("failure", rejected.phase)
+        assertEquals(22, rejected.cause)
+    }
+
+    @Test
+    fun detachRequestTracksExplicitAccept() {
+        val request = feed(nas("NR", "UL", "5GMM 0x45")).single { it.family == "detach" }
+        assertEquals("request", request.phase)
+        val accept = feed(nas("NR", "DL", "5GMM 0x46")).single { it.family == "detach" }
+        assertEquals("success", accept.phase)
+        assertEquals(request.procId, accept.procId)
+    }
+
+    @Test
+    fun sessionAndBearerRecordsRemainLinkedObservations() {
+        val established = feed(session("nas_pdu", "NR", "psi", 1)).single()
+        assertEquals("pdu_session_established", established.titleKey)
+        assertEquals("PSI 1", established.detail)
+
+        val modified = feed(session("nas_pdu", "NR", "psi", 1) { put("modified", true) }).single()
+        assertEquals("pdu_session_modified", modified.titleKey)
+
+        val released = feed(session("nas_release", "NR", "psi", 1)).single()
+        assertEquals("pdu_session_release", released.titleKey)
+        assertEquals("release", released.phase)
+
+        val bearer = feed(session("nas_qos", "LTE", "ebi", 7) { put("qci", 1) }).single()
+        assertEquals("dedicated_bearer_request", bearer.titleKey)
+        assertEquals("observed_bearer_change_is_not_session_kpi", bearer.nonClaim)
     }
 
     @Test
@@ -290,4 +412,12 @@ class ProcessEventLedgerTest {
         if (cseq.isNotBlank()) put("cseq", cseq)
         if (callId.isNotBlank()) put("call_id", callId)
     }.apply(extra)
+
+    private fun session(
+        type: String,
+        rat: String,
+        key: String,
+        value: Int,
+        extra: JSONObject.() -> Unit = {},
+    ) = JSONObject().put("type", type).put("rat", rat).put(key, value).apply(extra)
 }

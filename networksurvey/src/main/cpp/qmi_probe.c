@@ -323,6 +323,28 @@ static void readback_ssp(int sd, uint32_t txn) {
     print_ssp_state("readback", msg, (size_t)qreply);
 }
 
+/* Read back the LTE preference so a write can be verified instead of assumed.
+ * Returns 1 on success; the extended mask (0x23) wins when the modem has one. */
+static int readback_lte(int sd, uint32_t txn, uint8_t legacy[8], uint8_t ext[32], int *have_ext) {
+    static uint8_t msg[QMI_MAX];
+    int qn = (int)qp_nas_ssp_get(msg, txn);
+    int qreply = 0;
+    if (nas_exchange(sd, msg, qn, &qreply)) return 0;
+    uint16_t err = 0;
+    if (qp_read_result(msg, (size_t)qreply, &err) != QP_SUCCESS) return 0;
+    const uint8_t *v = NULL;
+    uint16_t len = 0;
+    memset(legacy, 0, 8);
+    memset(ext, 0, 32);
+    *have_ext = 0;
+    if (qp_find_tlv(msg, (size_t)qreply, QP_TLV_SSP_LTE_BANDS, &v, &len) && len == 8) memcpy(legacy, v, 8);
+    if (qp_find_tlv(msg, (size_t)qreply, QP_TLV_SSP_EXT_LTE_GET, &v, &len) && len == 32) {
+        memcpy(ext, v, 32);
+        *have_ext = 1;
+    }
+    return 1;
+}
+
 static int run_lock_command(int argc, char **argv) {
     const char *cmd = argv[1];
     const int need_dms = !strcmp(cmd, "bands-hw") || !strcmp(cmd, "bands-restore");
@@ -548,6 +570,41 @@ static int run_lock_command(int argc, char **argv) {
     }
     if (result == QP_SUCCESS && !strcmp(cmd, "bands-set")) {
         if (use_nr) apply_nr_domains(sd, 10, cmd, nr_mask, NULL, NULL);
+        /* A legacy 0x15 LTE write is acknowledged but not applied on some
+         * firmware (SM-S9370: request B1+B3, readback still all bands). Verify
+         * the stored mask and retry once with the 32-byte extended TLV 0x24,
+         * which the same firmware does honour. Never send both TLVs together. */
+        if (use_lte) {
+            uint8_t want[32], seen[32], legacy[8], got[32];
+            int have_ext = 0;
+            qp_lte_effective_mask(lte_mask, NULL, 0, want);
+            if (readback_lte(sd, 20, legacy, seen, &have_ext)) {
+                qp_lte_effective_mask(legacy, seen, have_ext, got);
+                if (!qp_mask_equals(want, got, 32)) {
+                    printf("QMI %s lte=legacy_ignored\n", cmd);
+                    static uint8_t ext_msg[QMI_MAX];
+                    uint8_t ext_want[32];
+                    qp_lte_effective_mask(lte_mask, NULL, 0, ext_want);
+                    int qn = (int)qp_nas_ssp_set_ext_lte(ext_msg, 30, ext_want, NULL, -1);
+                    int qreply = 0;
+                    int te = nas_exchange(sd, ext_msg, qn, &qreply);
+                    uint16_t ext_err = 0;
+                    enum qp_result ext_res = te ? QP_MALFORMED
+                        : qp_read_result(ext_msg, (size_t)qreply, &ext_err);
+                    if (ext_res == QP_SUCCESS) printf("QMI %s lte=ext_ok\n", cmd);
+                    else printf("QMI %s lte=ext_%s\n", cmd, verdict_of(ext_res, ext_err));
+                    int applied = 0;
+                    if (ext_res == QP_SUCCESS && readback_lte(sd, 31, legacy, seen, &have_ext)) {
+                        qp_lte_effective_mask(legacy, seen, have_ext, got);
+                        applied = qp_mask_equals(want, got, 32);
+                    }
+                    if (!applied) {
+                        printf("QMI %s lte_not_applied\n", cmd);
+                        result = QP_MALFORMED; /* verdict fail, no qmi_error */
+                    }
+                }
+            }
+        }
         readback_ssp(sd, 20);
     } else if (result == QP_SUCCESS && !strcmp(cmd, "bands-restore")) {
         printf("QMI bands-restore lte=ok\n");

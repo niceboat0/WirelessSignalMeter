@@ -111,6 +111,22 @@ static inline void qp_mask_from_band_list(const uint8_t *value, uint16_t len, ui
     }
 }
 
+/* LTE preference as reported by GET 0x0034: the 32-byte extended mask (0x23)
+ * when the modem reports one, otherwise the legacy 8-byte mask (0x15) in the
+ * low bytes. Some firmware only honours extended writes, so both are compared
+ * on the same 32-byte scale. */
+static inline void qp_lte_effective_mask(const uint8_t legacy[8], const uint8_t ext[32],
+        int have_ext, uint8_t out[32]) {
+    for (int i = 0; i < 32; i++) out[i] = have_ext && ext ? ext[i] : (i < 8 && legacy ? legacy[i] : 0);
+}
+
+/* 1 when the modem's preference is exactly the requested LTE mask. A modem that
+ * keeps bands outside the request has not applied the lock. */
+static inline int qp_mask_equals(const uint8_t *requested, const uint8_t *seen, int bytes) {
+    for (int i = 0; i < bytes; i++) if (requested[i] != seen[i]) return 0;
+    return 1;
+}
+
 /* Format a bit band-1 mask as comma-separated band numbers ("1,3,41") or
  * "none" when empty. Truncates with "..." if cap is tight; always NUL-ended. */
 static inline size_t qp_format_band_list(const uint8_t *mask, int bytes, char *out, size_t cap) {
