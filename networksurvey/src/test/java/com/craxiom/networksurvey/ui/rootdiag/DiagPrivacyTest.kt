@@ -7,11 +7,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class DiagPrivacyTest {
+    @Test
+    fun privateFieldsAreOffByDefault() {
+        val app = RuntimeEnvironment.getApplication()
+        RootDiagPrefs.store(app).edit().clear().commit()
+        assertFalse(RootDiagPrefs.showPrivateFields(app))
+    }
+
+    @Test
+    fun privateTreeFallsBackToTheNormalDecodedTreeWhenEmpty() {
+        val record = DiagRecord(
+            1, 1,
+            JSONObject()
+                .put("type", "rrc")
+                .put("decoded_tree", "ordinary")
+                .put("decoded_tree_private", ""),
+        )
+        assertEquals("ordinary", record.selectedDecodedTree(showPrivateFields = false))
+        assertEquals("ordinary", record.selectedDecodedTree(showPrivateFields = true))
+
+        record.data.put("decoded_tree_private", "private")
+        assertEquals("private", record.selectedDecodedTree(showPrivateFields = true))
+    }
+
     @Test
     fun nrMeasurementReportUsesIndexThenConvertedValue() {
         val quantities = JSONObject()

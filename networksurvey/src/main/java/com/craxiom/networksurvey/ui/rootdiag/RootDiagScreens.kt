@@ -224,6 +224,10 @@ internal fun DiagRecord.rawStream(): String? {
     return null
 }
 
+internal fun DiagRecord.selectedDecodedTree(showPrivateFields: Boolean): String =
+    if (showPrivateFields) data.optString("decoded_tree_private").ifBlank { decodedTree }
+    else decodedTree
+
 internal fun DiagRecord.isEstimated(): Boolean = data.optInt("tentative") == 1 || data.optInt("guess") == 1
 
 
@@ -1128,8 +1132,7 @@ private fun MessageDetailsScreen(record: DiagRecord, onClose: () -> Unit,
             val tree = sipMessageTree(record.data)
             if (tree.isNotBlank()) return@remember tree
         }
-        val selectedTree = if (showPrivateFields) record.data.optString("decoded_tree_private")
-            else record.decodedTree
+        val selectedTree = record.selectedDecodedTree(showPrivateFields)
         if (selectedTree.isNotBlank()) {
             val tree = selectedTree.trimEnd()
             return@remember if (showPrivateFields) wrapPrivateValues(tree) else tree
