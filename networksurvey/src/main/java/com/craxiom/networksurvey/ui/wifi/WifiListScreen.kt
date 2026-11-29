@@ -4,7 +4,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.wifi.ScanResult
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -247,7 +246,7 @@ private fun WifiConnectionCard(connection: WifiConnection?, disabled: Boolean) {
                 SignalMeterWide(connection.rssi)
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     connection.mhz?.let { mhz ->
-                        val channel = ScanResult.convertFrequencyMhzToChannelIfSupported(mhz)
+                        val channel = wifiChannelForMhz(mhz)
                         Text(if (channel > 0) "信道 $channel · $mhz MHz" else "$mhz MHz", style = MaterialTheme.typography.bodySmall)
                     }
                     connection.linkMbps?.let { Text("链路 $it Mbps", style = MaterialTheme.typography.bodySmall) }
@@ -255,4 +254,19 @@ private fun WifiConnectionCard(connection: WifiConnection?, disabled: Boolean) {
             }
         }
     }
+}
+
+/**
+ * 802.11 channel number for a center frequency, or -1. Mirrors
+ * ScanResult.convertFrequencyMhzToChannelIfSupported, which is API 31 and so
+ * unavailable on the API 30 build.
+ */
+internal fun wifiChannelForMhz(mhz: Int): Int = when {
+    mhz == 2484 -> 14
+    mhz in 2412..2472 -> (mhz - 2407) / 5
+    mhz == 5935 -> 2
+    mhz in 5955..7115 -> (mhz - 5950) / 5
+    mhz in 5160..5885 -> (mhz - 5000) / 5
+    mhz in 58320..70200 -> (mhz - 56160) / 2160
+    else -> -1
 }
