@@ -224,6 +224,15 @@ internal fun DiagRecord.rawStream(): String? {
     return null
 }
 
+/**
+ * The decoded tree for the details page. The collector only emits
+ * decoded_tree_private for messages that actually hide something, so with
+ * private fields shown every other message must still use decoded_tree;
+ * otherwise it falls back to the compact summary ("no more decoded fields").
+ */
+internal fun DiagRecord.detailTree(showPrivateFields: Boolean): String =
+    if (showPrivateFields) data.optString("decoded_tree_private").ifBlank { decodedTree } else decodedTree
+
 internal fun DiagRecord.isEstimated(): Boolean = data.optInt("tentative") == 1 || data.optInt("guess") == 1
 
 
@@ -1128,8 +1137,7 @@ private fun MessageDetailsScreen(record: DiagRecord, onClose: () -> Unit,
             val tree = sipMessageTree(record.data)
             if (tree.isNotBlank()) return@remember tree
         }
-        val selectedTree = if (showPrivateFields) record.data.optString("decoded_tree_private")
-            else record.decodedTree
+        val selectedTree = record.detailTree(showPrivateFields)
         if (selectedTree.isNotBlank()) {
             val tree = selectedTree.trimEnd()
             return@remember if (showPrivateFields) wrapPrivateValues(tree) else tree
