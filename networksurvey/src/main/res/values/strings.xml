@@ -1695,5 +1695,4 @@
     <string name="floating_navigation">Floating navigation bar</string>
     <string name="liquid_glass">Liquid glass</string>
     <string name="liquid_glass_needs_floating">Available with floating navigation</string>
-    <string name="liquid_glass_unsupported">Liquid glass is unavailable on this device</string>
 </resources>

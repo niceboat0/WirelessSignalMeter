@@ -194,18 +194,17 @@ fun ColorPaletteScreen(onBack: () -> Unit) {
                             null,
                             floatingNavigation,
                         ) { ThemePref.setFloatingNavigationEnabled(context, it) }
-                        ThemeDivider()
-                        ThemeToggle(
-                            Icons.Rounded.BlurOn,
-                            stringResource(R.string.liquid_glass),
-                            when {
-                                !glassSupported -> stringResource(R.string.liquid_glass_unsupported)
-                                !floatingNavigation -> stringResource(R.string.liquid_glass_needs_floating)
-                                else -> null
-                            },
-                            glassSupported && glassPreference,
-                            enabled = floatingNavigation && glassSupported,
-                        ) { ThemePref.setLiquidGlassEnabled(context, it) }
+                        if (glassSupported) {
+                            ThemeDivider()
+                            ThemeToggle(
+                                Icons.Rounded.BlurOn,
+                                stringResource(R.string.liquid_glass),
+                                stringResource(R.string.liquid_glass_needs_floating)
+                                    .takeIf { !floatingNavigation },
+                                glassPreference,
+                                enabled = floatingNavigation,
+                            ) { ThemePref.setLiquidGlassEnabled(context, it) }
+                        }
                     }
                 }
             }

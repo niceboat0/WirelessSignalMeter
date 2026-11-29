@@ -1315,5 +1315,4 @@
     <string name="floating_navigation">悬浮底栏</string>
     <string name="liquid_glass">液态玻璃</string>
     <string name="liquid_glass_needs_floating">开启悬浮底栏后可用</string>
-    <string name="liquid_glass_unsupported">当前设备不支持液态玻璃</string>
 </resources>
