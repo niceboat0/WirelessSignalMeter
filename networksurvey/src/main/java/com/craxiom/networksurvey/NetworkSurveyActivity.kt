@@ -18,6 +18,7 @@ import android.os.HandlerThread
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -102,6 +103,9 @@ class NetworkSurveyActivity : AppCompatActivity(), StartupDialogActions {
 
         // 主题模式（浅色/深色/跟随系统）由设置页 ThemePref 控制；onCreate 时套用
         ThemePref.apply(this)
+        // targetSdk 30 is not forced edge to edge on Android 15+, so opt in explicitly
+        // (transparent bars, content behind them, short-edge cutout mode) to match main.
+        enableEdgeToEdge()
         setContent {
             MainCompose(
                 appVersion = NsUtils.getAppVersionName(this),

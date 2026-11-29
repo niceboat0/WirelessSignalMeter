@@ -213,8 +213,10 @@ class ColorPaletteFlowTest {
 
     private fun assertSystemBars(activity: ComponentActivity, background: Color, darkIcons: Boolean) {
         val window = activity.window
-        assertEquals(background.toArgb(), window.statusBarColor)
-        assertEquals(background.toArgb(), window.navigationBarColor)
+        // The bars are transparent and the page background is drawn behind them.
+        assertNotEquals(Color.Unspecified, background)
+        assertEquals(android.graphics.Color.TRANSPARENT, window.statusBarColor)
+        assertEquals(android.graphics.Color.TRANSPARENT, window.navigationBarColor)
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         assertEquals(darkIcons, insets.isAppearanceLightStatusBars)
         assertEquals(darkIcons, insets.isAppearanceLightNavigationBars)

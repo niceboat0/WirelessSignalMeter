@@ -13,7 +13,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import com.craxiom.networksurvey.util.ThemePref
@@ -110,9 +109,12 @@ fun NsTheme(
     SideEffect {
         publishViewColors(materialColors)
         if (window != null) {
-            val background = materialColors.background.toArgb()
-            window.statusBarColor = background
-            window.navigationBarColor = background
+            // Draw edge to edge like targetSdk 35+ does on main: with targetSdk 30 the
+            // system would otherwise paint the bars in one fixed color instead of letting
+            // each page's own top bar and background show through.
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
             WindowCompat.getInsetsController(window, window.decorView).apply {
                 isAppearanceLightStatusBars = !dark
                 isAppearanceLightNavigationBars = !dark

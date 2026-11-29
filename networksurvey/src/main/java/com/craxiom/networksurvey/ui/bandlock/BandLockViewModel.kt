@@ -429,7 +429,9 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
                                 execution.outcome.accepted && execution.modeConfirmed == true &&
                                     command.qmi?.restoring == true -> rememberBackend(slot, null)
                             }
-                            updateExecution(command, execution, fromConsole)
+                            // With a DIAG session the finally block still has to close the
+                            // router client and hand the port back; stay busy until it has.
+                            updateExecution(command, execution, fromConsole, keepBusy = diagSessionRequested)
                         } else {
                             rejectWrite(kind, decision)
                         }
@@ -441,7 +443,7 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
                 appendLog(error.message ?: error.javaClass.simpleName)
                 val checking = probe || mutableState.value.availability == LockAvailability.Checking
                 mutableState.value = mutableState.value.copy(
-                    busy = false,
+                    busy = diagSessionRequested,
                     availability = if (checking)
                         LockAvailability.Unavailable else mutableState.value.availability,
                     profile = if (checking)
