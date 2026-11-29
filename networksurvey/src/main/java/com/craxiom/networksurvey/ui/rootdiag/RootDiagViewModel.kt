@@ -110,6 +110,7 @@ internal data class DiagRecord(
     val taskId: String? = if (data.isNull("task_id")) null else data.optString("task_id").takeIf(String::isNotBlank),
     val clockId: String? = if (data.isNull("clock_id")) null else data.optString("clock_id").takeIf(String::isNotBlank),
     val rawPdu: RawPdu? = null,
+    val rawText: String? = null,
 ) {
     val type = data.optString("type")
     val source = data.optString("src")
@@ -597,6 +598,16 @@ class RootDiagViewModel internal constructor(
                 for (entry in samples) writer.appendLine(redactDiagnostic(entry).toString())
                 for (entry in probeSamples) writer.appendLine(redactDiagnostic(entry).toString())
             }
+        }
+    }
+
+    internal suspend fun exportSignalingTranscript(uri: Uri) {
+        val records = signalingState.value
+        if (records.isEmpty()) throw IOException("No signaling records")
+        val transcript = buildSignalingTranscript(records)
+        withContext(Dispatchers.IO) {
+            val output = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("No output stream")
+            output.bufferedWriter(Charsets.UTF_8).use { it.write(transcript) }
         }
     }
 
@@ -1295,6 +1306,7 @@ class RootDiagViewModel internal constructor(
         private suspend fun receive(value: JSONObject) {
             // Lift the raw PDU off first so no journal, task file or export below sees it.
             val rawPdu = RawPdu.take(value)
+            val rawText = (value.remove("raw_text_private") as? String)?.takeIf(String::isNotBlank)
             val now = SystemClock.elapsedRealtime()
             lastLineAt = now
             val receivedTime = System.currentTimeMillis()
@@ -1335,7 +1347,7 @@ class RootDiagViewModel internal constructor(
                 "qmdl" -> receiveQmdl(value)
                 "mr_sample", "neighbor_probe_sample", "unknown_layout", "layout_seen" -> Unit
                 "nr_ca_state" -> receiveCaState(value, now)
-                else -> receiveRadioRecord(value, messageRat, now, task, tasks, rawPdu)
+                else -> receiveRadioRecord(value, messageRat, now, task, tasks, rawPdu, rawText)
             }
         }
 
@@ -1517,9 +1529,10 @@ class RootDiagViewModel internal constructor(
             task: SurveyTask?,
             tasks: SurveyTaskStore?,
             rawPdu: RawPdu? = null,
+            rawText: String? = null,
         ) {
             nrCarriers.accept(value, now)
-            val record = DiagRecord(nextId++, now, value, rawPdu = rawPdu)
+            val record = DiagRecord(nextId++, now, value, rawPdu = rawPdu, rawText = rawText)
             when (record.type) {
                 "nas_release", "nas_pdu", "nas_qos", "nas_mm" -> receiveNas(record, rat)
                 in configurationTypes -> lastConfiguration[record.type] = record
@@ -2660,7 +2673,7 @@ private fun AndroidLteSinrReader.Sample.toDiagnosticJson() = JSONObject().apply 
 private val excludedDiagnosticKeys = setOf(
     "ncgi", "nci", "nci_hex", "cid", "ci", "tac", "call_id", "raw", "access",
     "reason_hdr", "reason", "dnn", "apn", "imsi", "imei", "tmsi", "ue_identity", "ue_identity_value",
-    "uper_hex", "pdu_hex", "decoded_tree", "decoded_tree_private",
+    "uper_hex", "pdu_hex", "raw_text_private", "decoded_tree", "decoded_tree_private",
     "from", "to", "contact", "via", "uri", "ip", "impu", "impi", "msisdn", "phone", "user", "p_asserted",
 )
 

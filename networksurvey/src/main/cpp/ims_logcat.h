@@ -1,5 +1,6 @@
 /* Samsung AP logcat IMS/SIP line parser. No I/O, no process control.
-   Input should already be redacted; the parser also refuses to copy URIs. */
+   The parsed event is built from a redacted line. The optional raw SIP text
+   is extracted separately and must stay in memory rather than diagnostics. */
 #ifndef IMS_LOGCAT_H
 #define IMS_LOGCAT_H
 
@@ -42,6 +43,9 @@ struct lc_event {
 };
 
 void lc_redact_line(const char *in, char *out, size_t cap);
+/* Copy the original SIP message text after the log prefix/direction marker.
+   This intentionally preserves identifiers for the explicit raw-copy action. */
+void lc_extract_sip_text(const char *line, char *out, size_t cap);
 int lc_keep_line(const char *line);
 int lc_is_noisy(const char *line);
 /* Parse one redacted `logcat -v epoch` line. samsung_fmt_seen is 1 after any SIPMSG.

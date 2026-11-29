@@ -85,4 +85,38 @@ class DiagPrivacyTest {
         assertEquals("imsi", paging.getString("ue_identity_type"))
         assertFalse(paging.has("ue_identity_value"))
     }
+
+    @Test
+    fun signalingTranscriptIncludesLogcatSipTextAndRrcPduInTimestampOrder() {
+        val rrc = DiagRecord(
+            id = 1,
+            receivedAt = 100,
+            data = JSONObject()
+                .put("t", 1_000)
+                .put("type", "rrc")
+                .put("src", "0xB821")
+                .put("msg", "rrcReconfiguration")
+                .put("decoded_tree_private", "private-rrc-tree"),
+            rawPdu = RawPdu(byteArrayOf(0x01, 0x02, 0xA5.toByte()), truncated = false),
+        )
+        val sip = DiagRecord(
+            id = 2,
+            receivedAt = 200,
+            data = JSONObject()
+                .put("t", 2_000)
+                .put("type", "sip")
+                .put("src", "logcat")
+                .put("dir", "DL")
+                .put("method", "INVITE"),
+            rawText = "INVITE sip:+13800000000@example.invalid SIP/2.0",
+        )
+
+        assertEquals(sip.rawText, sip.rawStream())
+        val transcript = buildSignalingTranscript(listOf(sip, rrc))
+
+        assertTrue(transcript.indexOf("private-rrc-tree") < transcript.indexOf(sip.rawText!!))
+        assertTrue(transcript.contains("0102a5"))
+        assertTrue(transcript.contains("码流:"))
+        assertTrue(transcript.contains("隐私字段: 已包含"))
+    }
 }

@@ -25,6 +25,9 @@ int main(void) {
     CHECK(lc_keep_line(invite_in));
     CHECK(parse(invite_in, 0, &ev, &fmt) && ev.kind == LC_SIP_SAMSUNG);
     CHECK(fmt == 1 && ev.tx == 0 && !strcmp(ev.method, "INVITE") && ev.cseq == 1000 && !strcmp(ev.cseq_m, "INVITE"));
+    char private_sip[4096];
+    lc_extract_sip_text(invite_in, private_sip, sizeof(private_sip));
+    CHECK(!strcmp(private_sip, "INVITE sip:+13800000000@[2409:8a00::1]:9000 SIP/2.0 [CSeq: 1000 INVITE]"));
 
     const char *ring =
         " 1700000000.700  100  101 I SIPMSG[0,2]: [-->] SIP/2.0 180 Ringing [CSeq: 1000 INVITE]\n";
@@ -86,6 +89,11 @@ int main(void) {
     /* Generic matcher requires SIP/2.0 <digit><digit><digit>, not SIP/2.0/UDP */
     int seen = 0;
     CHECK(!parse(via, 0, &ev, &seen) || ev.kind != LC_SIP_GENERIC || ev.code == 0);
+
+    const char *generic =
+        " 1700000004.000  100  101 I ImsStack: SIP/2.0 200 OK [CSeq: 8 REGISTER]\n";
+    lc_extract_sip_text(generic, private_sip, sizeof(private_sip));
+    CHECK(!strcmp(private_sip, "SIP/2.0 200 OK [CSeq: 8 REGISTER]"));
 
     printf("ims_logcat_test ok\n");
     return 0;

@@ -51,6 +51,30 @@ void lc_redact_line(const char *in, char *out, size_t cap) {
     out[o] = 0;
 }
 
+void lc_extract_sip_text(const char *line, char *out, size_t cap) {
+    if (!line || !out || !cap) return;
+    out[0] = 0;
+    const char *msg = strstr(line, "SIPMSG[");
+    if (msg) {
+        const char *tag_end = strchr(msg, ']');
+        if (!tag_end) return;
+        msg = tag_end + 1;
+        while (*msg == ':' || *msg == ' ') msg++;
+        if (!strncmp(msg, "[-->] ", 6) || !strncmp(msg, "[<--] ", 6)) msg += 6;
+        else return;
+    } else {
+        msg = strstr(line, ": ");
+        if (!msg) return;
+        msg += 2;
+    }
+    size_t n = 0;
+    while (msg[n] && msg[n] != '\r' && msg[n] != '\n' && n + 1 < cap) {
+        out[n] = msg[n];
+        n++;
+    }
+    out[n] = 0;
+}
+
 static const char *k_lc_keys[] = {
     "SIP/2.0", "SIPMSG", "INVITE", "Ims", "IMS", "VoNR", "VoLTE", "Volte", "CallState",
     "GsmConnection", "ImsPhone", "EpsFallback", "EPSFB", "EpsFb", "RegiMgr",

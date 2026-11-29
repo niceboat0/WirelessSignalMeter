@@ -1171,6 +1171,9 @@
     <string name="diag_partial_decode">部分测量字段暂无法解析</string>
     <string name="diag_settings_group">诊断</string>
     <string name="diag_export_title">导出诊断日志</string>
+    <string name="diag_signal_export">导出信令文本</string>
+    <string name="diag_signal_exported">信令文本已导出</string>
+    <string name="diag_signal_export_failed">信令文本导出失败</string>
     <string name="diag_qmdl_start">开始录制</string>
     <string name="diag_qmdl_stop">停止录制</string>
     <string name="diag_qmdl_export">导出原始记录</string>

@@ -1551,6 +1551,9 @@
     <string name="diag_partial_decode">Some report fields could not be decoded</string>
     <string name="diag_settings_group">Diagnostics</string>
     <string name="diag_export_title">Export diagnostic log</string>
+    <string name="diag_signal_export">Export signaling text</string>
+    <string name="diag_signal_exported">Signaling text exported</string>
+    <string name="diag_signal_export_failed">Could not export signaling text</string>
     <string name="diag_qmdl_start">Start recording</string>
     <string name="diag_qmdl_stop">Stop recording</string>
     <string name="diag_qmdl_export">Export raw logs</string>

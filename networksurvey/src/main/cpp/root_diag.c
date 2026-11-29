@@ -5194,7 +5194,20 @@ static void emit_ims_provider(const char *name, const char *status, const char *
     jb_emit(&j);
 }
 
-static void apply_lc_event(const struct lc_event *e) {
+static void emit_sip_with_private(struct jb *j, const char *private_text) {
+    int n = j->n;
+    memcpy(g_signal_json, j->b, (size_t)n);
+    if (private_text && private_text[0]) {
+        n += snprintf(g_signal_json + n, sizeof(g_signal_json) - (size_t)n,
+                      ",\"raw_text_private\":");
+        signal_json_string(&n, private_text);
+    }
+    g_signal_json[n++] = '}';
+    g_signal_json[n] = 0;
+    emit_locked(g_signal_json);
+}
+
+static void apply_lc_event(const struct lc_event *e, const char *private_sip) {
     if (!e) return;
     switch (e->kind) {
     case LC_SIP_SAMSUNG: {
@@ -5204,7 +5217,7 @@ static void apply_lc_event(const struct lc_event *e) {
         else jb_add(&j, ",\"method\":\"%s\"", e->method);
         if (e->cseq >= 0) jb_add(&j, ",\"cseq\":\"%ld %s\"", e->cseq, e->cseq_m);
         if (g_uc.active && g_uc.have_sip && !g_uc.ended) jb_add(&j, ",\"call_n\":%d", g_uc.n);
-        jb_emit(&j);
+        emit_sip_with_private(&j, private_sip);
         uc_sip(e->t_ms, e->tx == 1, e->method, e->code, e->cseq_m, e->cseq);
         g_lc_sip++;
         break;
@@ -5213,7 +5226,7 @@ static void apply_lc_event(const struct lc_event *e) {
         struct jb j; jb_init(&j, "sip");
         jb_add(&j, ",\"src\":\"logcat\",\"tentative\":1");
         if (e->code) jb_add(&j, ",\"status\":%d", e->code); else jb_add(&j, ",\"method\":\"%s\"", e->method);
-        jb_emit(&j);
+        emit_sip_with_private(&j, private_sip);
         g_lc_sip++;
         break;
     }
@@ -5363,9 +5376,11 @@ static void *logcat_thread(void *arg) {
             struct lc_event ev;
             int fmt = g_lc_fmt;
             if (!lc_parse_line(red, fmt, &fmt, &ev)) continue;
+            char private_sip[4096];
+            lc_extract_sip_text(line, private_sip, sizeof(private_sip));
             pthread_mutex_lock(&g_mu);
             if (fmt) g_lc_fmt = 1;
-            apply_lc_event(&ev);
+            apply_lc_event(&ev, private_sip);
             pthread_mutex_unlock(&g_mu);
         }
         fclose(in);

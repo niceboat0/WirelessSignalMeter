@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.widget.Toast
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.ui.common.AppDialog
 import com.craxiom.networksurvey.ui.common.AppMenu
@@ -76,6 +78,7 @@ import com.craxiom.networksurvey.util.CellularUtils
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -217,11 +220,62 @@ internal fun DiagRecord.title(): String = data.optString("display_msg").ifBlank 
  * collector did not capture the original bytes (logcat SIP, measurements, events).
  */
 internal fun DiagRecord.rawStream(): String? {
+    rawText?.let { return it }
     rawPdu?.let { return it.hex() }
-    if (type == "sip" && source == "0x156E") {
+    if (type == "sip" && (source == "0x156E" || source == "logcat")) {
         return data.optString("decoded_tree_private").takeIf(String::isNotBlank)
     }
     return null
+}
+
+internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
+    val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
+    val ordered = records.sortedWith(
+        compareBy<DiagRecord> {
+            it.time.takeIf { timestamp -> timestamp > 0 }
+                ?: it.data.optLong("received_time_ms").takeIf { timestamp -> timestamp > 0 }
+                ?: it.receivedAt
+        }.thenBy { it.id },
+    )
+    return buildString {
+        appendLine("无线无忧信令导出")
+        appendLine("记录数: ${ordered.size}")
+        appendLine("时间顺序: 升序")
+        appendLine("隐私字段: 已包含解析树和原始码流，请勿分享")
+        for ((index, record) in ordered.withIndex()) {
+            if (index > 0) appendLine()
+            appendLine("*".repeat(80))
+            val timestamp = record.time.takeIf { it > 0 }
+                ?: record.data.optLong("received_time_ms").takeIf { it > 0 }
+                ?: record.receivedAt
+            appendLine("${timeFormat.format(Date(timestamp))}  ${record.title()}")
+            appendLine(
+                listOfNotNull(
+                    "type=${record.type}",
+                    "src=${record.source}".takeIf { record.source.isNotBlank() },
+                    "dir=${record.direction}".takeIf { record.direction.isNotBlank() },
+                    "rat=${record.data.optString("rat")}".takeIf { record.data.optString("rat").isNotBlank() },
+                    "task=${record.taskId}".takeIf { record.taskId != null },
+                ).joinToString("  "),
+            )
+            val tree = record.selectedDecodedTree(showPrivateFields = true).trim().ifBlank {
+                record.messageTree(
+                    masked = "已隐藏",
+                    unknownPaging = "暂无分页明细",
+                    noFields = "暂无解析字段",
+                    extension = "扩展字段未展开",
+                    partial = "部分字段未解码",
+                    showPrivateFields = true,
+                )
+            }.ifBlank { "暂无解析字段" }
+            appendLine("解析:")
+            appendLine(tree)
+            appendLine("码流:")
+            appendLine(record.rawStream().orEmpty().ifBlank { "—" })
+        }
+        appendLine()
+        appendLine("*".repeat(80))
+    }
 }
 
 internal fun DiagRecord.selectedDecodedTree(showPrivateFields: Boolean): String =
@@ -561,6 +615,19 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showPrivateFields by remember { mutableStateOf(RootDiagPrefs.showPrivateFields(context)) }
     var menuOpen by remember { mutableStateOf(false) }
+    val exportScope = rememberCoroutineScope()
+    val signalingExporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri != null) exportScope.launch {
+            try {
+                viewModel.exportSignalingTranscript(uri)
+                Toast.makeText(context, R.string.diag_signal_exported, Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+                Toast.makeText(context, R.string.diag_signal_export_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     var followLatest by rememberSaveable { mutableStateOf(true) }
     var openedMessages by remember { mutableStateOf(emptyList<DiagRecord>()) }
     var openedIndex by remember { mutableStateOf(-1) }
@@ -670,6 +737,14 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                             title = stringResource(R.string.diag_clear_short),
                             enabled = records.isNotEmpty(),
                             onClick = { menuOpen = false; viewModel.clearSignaling() },
+                        )
+                        AppMenuItem(
+                            title = stringResource(R.string.diag_signal_export),
+                            enabled = records.isNotEmpty(),
+                            onClick = {
+                                menuOpen = false
+                                signalingExporter.launch("wireless-signaling-${System.currentTimeMillis()}.txt")
+                            },
                         )
                         HorizontalDivider()
                         AppMenuItem(
