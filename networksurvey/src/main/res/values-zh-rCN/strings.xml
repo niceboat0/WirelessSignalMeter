@@ -997,9 +997,6 @@
     <string name="diag_show_paging">显示 Paging</string>
     <string name="diag_hide_paging">隐藏 Paging</string>
     <string name="diag_paging_hidden_count">Paging 已隐藏 %1$d 条</string>
-    <string name="diag_show_private_fields_title">显示隐私诊断字段</string>
-    <string name="diag_show_private_fields_summary_on">信令详情显示隐私字段，长值每16位换行；诊断导出仍会脱敏。</string>
-    <string name="diag_show_private_fields_summary_off">信令详情和诊断导出中的隐私字段保持脱敏。</string>
     <string name="diag_reveal_private_fields">显示隐私字段</string>
     <string name="diag_mask_private_fields">隐藏隐私字段</string>
     <string name="diag_report_summary">测量摘要</string>
@@ -1216,8 +1213,7 @@
     <string name="diag_nas_protected">这条 NAS 消息已加密，详情显示安全报头。</string>
     <string name="map_unavailable">此设备暂时无法加载地图。可重启应用，或在设置中上传日志。</string>
 
-    <string name="diag_bg_notification_title">正在采集 DIAG</string>
-    <string name="diag_bg_notification_text">熄屏或切到其他应用后仍会继续采集。强制停止应用后采集会结束。</string>
+    <string name="diag_bg_notification_listening">正在监听基带数据</string>
     <string name="diag_bg_stop">停止基带监听</string>
     <string name="diag_bg_title">后台采集</string>
     <string name="diag_bg_subtitle">切到后台或熄屏后继续基带监听。这项设置不会开始空口录制。</string>
@@ -1298,12 +1294,6 @@
     <string name="diag_overlay_recording">正在录制原始记录</string>
     <string name="diag_overlay_listening">实时查看</string>
     <string name="diag_overlay_standby">待机</string>
-    <string name="diag_bg_notification_title_task">任务进行中</string>
-    <string name="diag_bg_notification_text_task">测试任务已开始，尚未写入空口文件。基带监听仍在进行。</string>
-    <string name="diag_bg_notification_title_listen">实时查看</string>
-    <string name="diag_bg_notification_text_listen">正在监听基带数据。没有进行中的测试任务，也没有写入空口文件。</string>
-    <string name="diag_bg_notification_text_recording">正在把基带数据写入 QMDL 或 DLF。</string>
-    <string name="diag_bg_notification_text_standby">基带监听已停止，没有在写空口文件。</string>
 
 
     <string name="update_install_permission">请允许此应用安装未知来源应用，返回后再次点击更新。</string>

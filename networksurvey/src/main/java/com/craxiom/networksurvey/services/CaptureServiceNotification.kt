@@ -11,8 +11,6 @@ import com.craxiom.networksurvey.Application
 import com.craxiom.networksurvey.NetworkSurveyActivity
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.constants.NetworkSurveyConstants
-import com.craxiom.networksurvey.ui.rootdiag.diagPresenceDetail
-import com.craxiom.networksurvey.ui.rootdiag.diagPresenceHeadline
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -83,12 +81,14 @@ internal object CaptureServiceNotification {
         NotificationCompat.Builder(context, NetworkSurveyConstants.NOTIFICATION_CHANNEL_ID).apply {
             setSmallIcon(R.drawable.logging_thick_icon)
             setContentTitle(context.getString(
-                if (diag == null) R.string.network_survey_notification_title else diagPresenceHeadline(diag),
+                if (diag == null) R.string.network_survey_notification_title
+                else R.string.diag_bg_notification_listening,
             ))
-            val diagText = diag?.let { context.getString(diagPresenceDetail(it)) }
-            val text = listOfNotNull(diagText, survey?.takeIf { it.isNotBlank() }).joinToString("\n")
-            setContentText(text)
-            setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            val text = survey?.takeIf { diag == null && it.isNotBlank() }
+            if (text != null) {
+                setContentText(text)
+                setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            }
             setContentIntent(PendingIntent.getActivity(
                 context, 0, Intent(context, NetworkSurveyActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
             ))

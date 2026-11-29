@@ -1396,9 +1396,6 @@
     <string name="diag_show_paging">Show Paging</string>
     <string name="diag_hide_paging">Hide Paging</string>
     <string name="diag_paging_hidden_count">Paging hidden: %1$d</string>
-    <string name="diag_show_private_fields_title">Show private diagnostic fields</string>
-    <string name="diag_show_private_fields_summary_on">Show private fields in signaling details, wrapping long values every 16 characters. Diagnostic exports stay redacted.</string>
-    <string name="diag_show_private_fields_summary_off">Private fields stay masked in signaling details and diagnostic exports.</string>
     <string name="diag_reveal_private_fields">Show private fields</string>
     <string name="diag_mask_private_fields">Hide private fields</string>
     <string name="diag_report_summary">Measurements</string>
@@ -1596,8 +1593,7 @@
     <string name="diag_nas_protected">This NAS message is ciphered. The report shows its security header.</string>
     <string name="map_unavailable">Map unavailable on this device. Restart the app or upload logs from Settings.</string>
 
-    <string name="diag_bg_notification_title">DIAG collection running</string>
-    <string name="diag_bg_notification_text">Collection continues after the screen is off or the app is switched away. Force-stop still ends it.</string>
+    <string name="diag_bg_notification_listening">Listening for modem data</string>
     <string name="diag_bg_stop">Stop modem listening</string>
     <string name="diag_bg_title">Background collection</string>
     <string name="diag_bg_subtitle">Keep modem listening on when the app leaves the screen. This setting does not start air-interface recording.</string>
@@ -1678,12 +1674,6 @@
     <string name="diag_overlay_recording">Recording raw log</string>
     <string name="diag_overlay_listening">Live view</string>
     <string name="diag_overlay_standby">Standby</string>
-    <string name="diag_bg_notification_title_task">Task in progress</string>
-    <string name="diag_bg_notification_text_task">A test task is open. No air-interface file is being written. Modem listening is still on.</string>
-    <string name="diag_bg_notification_title_listen">Live view</string>
-    <string name="diag_bg_notification_text_listen">Listening for modem data. No test task is open and no air-interface file is being written.</string>
-    <string name="diag_bg_notification_text_recording">Writing modem data to a QMDL or DLF file.</string>
-    <string name="diag_bg_notification_text_standby">Modem listening is stopped. No air-interface file is being written.</string>
 
 
     <string name="update_install_permission">Allow installation from this app, then tap Update again.</string>

@@ -40,12 +40,12 @@ class CaptureServiceNotificationTest {
 
             CaptureServiceNotification.startDiag(diag, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, "listening")
             assertEquals(shadowOf(survey).lastForegroundNotificationId, shadowOf(diag).lastForegroundNotificationId)
-            assertEquals(diag.getString(R.string.diag_overlay_listening), title())
+            assertEquals(diag.getString(R.string.diag_bg_notification_listening), title())
 
             CaptureServiceNotification.stopSurvey(survey)
             assertTrue(shadowOf(survey).isForegroundStopped)
             assertFalse(shadowOf(diag).isForegroundStopped)
-            assertEquals(diag.getString(R.string.diag_overlay_listening), title())
+            assertEquals(diag.getString(R.string.diag_bg_notification_listening), title())
 
             CaptureServiceNotification.startSurvey(survey, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION, "Recording")
             CaptureServiceNotification.stopDiag(diag)
@@ -60,32 +60,32 @@ class CaptureServiceNotificationTest {
     }
 
     @Test
-    fun notificationUsesTheSamePresenceWordsAsTheOverlay() {
+    fun diagNotificationStaysSingleLineAcrossPresenceStates() {
         val diag = Robolectric.buildService(DiagService::class.java).create().get()
         val manager = diag.getSystemService(NotificationManager::class.java)!!
         fun title() = manager.activeNotifications.single().notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
-        fun text() = manager.activeNotifications.single().notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+        fun text() = manager.activeNotifications.single().notification.extras.getCharSequence(Notification.EXTRA_TEXT)
+        val listening = diag.getString(R.string.diag_bg_notification_listening)
         try {
             CaptureServiceNotification.startDiag(diag, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, "recording")
-            assertEquals(diag.getString(R.string.diag_overlay_recording), title())
-            assertEquals(diag.getString(R.string.diag_bg_notification_text_recording), text())
+            assertEquals(listening, title())
+            assertEquals(null, text())
 
             CaptureServiceNotification.updateDiag(diag, "task")
-            assertEquals(diag.getString(R.string.diag_overlay_task_open), title())
-            assertEquals(diag.getString(R.string.diag_bg_notification_text_task), text())
+            assertEquals(listening, title())
+            assertEquals(null, text())
 
             CaptureServiceNotification.updateDiag(diag, "listening")
-            assertEquals(diag.getString(R.string.diag_overlay_listening), title())
-            assertEquals(diag.getString(R.string.diag_bg_notification_text_listen), text())
+            assertEquals(listening, title())
+            assertEquals(null, text())
 
             CaptureServiceNotification.updateDiag(diag, "standby")
-            assertEquals(diag.getString(R.string.diag_overlay_standby), title())
-            assertEquals(diag.getString(R.string.diag_bg_notification_text_standby), text())
+            assertEquals(listening, title())
+            assertEquals(null, text())
 
             CaptureServiceNotification.updateDiag(diag, "task")
-            assertEquals(diag.getString(R.string.diag_overlay_task_open), title())
-            assertEquals(diag.getString(R.string.diag_bg_notification_title_task), diag.getString(R.string.diag_overlay_task_open))
-            assertEquals(diag.getString(R.string.diag_bg_notification_title_listen), diag.getString(R.string.diag_overlay_listening))
+            assertEquals(listening, title())
+            assertEquals(null, text())
         } finally {
             CaptureServiceNotification.stopDiag(diag)
         }
