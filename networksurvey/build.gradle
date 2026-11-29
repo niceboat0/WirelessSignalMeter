@@ -290,6 +290,8 @@ dependencies {
 
     implementation(libs.miuix.ui)
     implementation(libs.miuix.preference)
+    // minSdk 33 (AGSL). Kept for API 30 via tools:overrideLibrary; only used when isRuntimeShaderSupported().
+    implementation(libs.miuix.blur)
 
     implementation(libs.androidx.localbroadcastmanager)
     implementation(libs.androidx.cardview)
