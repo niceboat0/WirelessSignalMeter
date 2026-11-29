@@ -58,6 +58,7 @@ internal object CollectorRestartPolicy {
             4 -> "diag_lsm_init_failed"
             5 -> "dci_register_failed"
             6 -> "dci_stream_or_mask_failed"
+            7 -> "diag_router_restarted"
             else -> "collector_stopped"
         }
         RootDiagStatus.Stopped -> "stopped"

@@ -26,6 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -1113,15 +1114,17 @@ private fun SignalParameterTable(fields: List<DiagField>, lastRow: (@Composable 
     val interfaceStyle = LocalInterfaceStyle.current
     Column(Modifier.fillMaxWidth()) {
         fields.forEachIndexed { index, field ->
-            if (index > 0) SignalTableDivider()
-            SignalParameterRow(field.label) {
-                val value = field.value.signalDisplayValue()
-                Text(value, textAlign = TextAlign.End,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum", letterSpacing = 0.sp),
-                    fontFamily = if (interfaceStyle == InterfaceStyle.COMPACT) FontFamily.Monospace else null,
-                    fontWeight = FontWeight.Medium,
-                    color = if (value == SIGNAL_UNAVAILABLE) MaterialTheme.colorScheme.onSurfaceVariant
-                    else MaterialTheme.colorScheme.onSurface)
+            key(index, field.label) {
+                if (index > 0) SignalTableDivider()
+                SignalParameterRow(field.label) {
+                    val value = field.value.signalDisplayValue()
+                    Text(value, textAlign = TextAlign.End,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum", letterSpacing = 0.sp),
+                        fontFamily = if (interfaceStyle == InterfaceStyle.COMPACT) FontFamily.Monospace else null,
+                        fontWeight = FontWeight.Medium,
+                        color = if (value == SIGNAL_UNAVAILABLE) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.onSurface)
+                }
             }
         }
         if (lastRow != null) {

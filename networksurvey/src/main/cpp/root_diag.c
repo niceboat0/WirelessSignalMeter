@@ -22,7 +22,10 @@
 #include <dlfcn.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stddef.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/types.h>
 #ifdef __ANDROID__
@@ -102,25 +105,28 @@ static int msbbits(const uint8_t *buf, int len, int start, int n) {
 /* configuration                                                       */
 /* ------------------------------------------------------------------ */
 struct code_info { uint16_t code; const char *name; };
-/* First 15 codes match the DiagCap mask verified on SM-S9370. */
-#define N_LIVE_BASE 15
+/* Start with the six DiagProbe codes plus the periodic NR SINR health code.
+ * Some vendor routers accept a larger mask with 1001 but silently fail to
+ * route it, so the rest stays deferred until the first packet arrives. */
+#define N_LIVE_BASE 7
 static const struct code_info k_default_codes[] = {
     { 0xB0C0, "LTE RRC OTA" },
-    { 0xB0C1, "LTE RRC MIB" },
-    { 0xB0C2, "LTE RRC Serving Cell Info" },
     { 0xB0EC, "LTE NAS EMM Plain OTA Incoming" },
     { 0xB0ED, "LTE NAS EMM Plain OTA Outgoing" },
-    { 0xB17F, "LTE ML1 Serving Cell Meas and Eval" },
     { 0xB193, "LTE ML1 Serving Cell Meas Response" },
+    { 0xB821, "NR RRC OTA" },
+    { 0xB822, "NR RRC MIB Info" },
+    { 0xB8D8, "NR LL1 LOG Serving SNR" },
+    /* Extended live logs. */
+    { 0xB0C1, "LTE RRC MIB" },
+    { 0xB0C2, "LTE RRC Serving Cell Info" },
+    { 0xB17F, "LTE ML1 Serving Cell Meas and Eval" },
     { 0xB195, "LTE ML1 Connected Neighbor Meas" },
     { 0xB80A, "NR NAS 5GMM Plain OTA Incoming" },
     { 0xB80B, "NR NAS 5GMM Plain OTA Outgoing" },
-    { 0xB821, "NR RRC OTA" },
-    { 0xB822, "NR RRC MIB Info" },
     { 0xB823, "NR RRC Serving Cell Info" },
     { 0xB825, "NR RRC Configuration Info" },
     { 0xB97F, "NR ML1 Meas Database Update" },
-    /* Extended live logs. */
     { 0xB0E2, "LTE NAS ESM Plain OTA Incoming" },
     { 0xB0E3, "LTE NAS ESM Plain OTA Outgoing" },
     { 0xB179, "LTE ML1 Intra-frequency Neighbor Meas" },
@@ -147,7 +153,6 @@ static const struct code_info k_default_codes[] = {
     { 0xB801, "NR NAS 5GSM Plain OTA Outgoing" },
     /* 1.3: NR SINR / PDSCH log codes */
     { 0xB975, "NR ML1 Serving Cell Beam Mgmt" },
-    { 0xB8D8, "NR LL1 LOG Serving SNR" },
     { 0xB8DD, "NR LL1 FW Serving FTL" },
     { 0xB96A, "NR ML1 Searcher FW Cell Meas Confirm" },
     { 0xB888, "NR MAC PDSCH Stats" },
@@ -6062,6 +6067,9 @@ struct dci_mask_result { int count, batch_rc, accepted; };
 static struct dci_mask_result g_base_mask, g_details_mask;
 static int g_dci_init_rc = -1, g_dci_init_errno;
 static int g_dci_client_rc = -1, g_dci_support_rc = -1, g_dci_stream_rc = -1, g_dci_stream_per_client;
+static int g_dci_client_id = -1, g_dci_support_mask = -1;
+static int g_diag_lifecycle_rc = -999;
+static int g_diag_router_restart_rc = -999;
 static int g_live_details_before_first_packet;
 static atomic_int g_diag_recovery_attempts = ATOMIC_VAR_INIT(0);
 static atomic_int g_diag_recovery_last_rc = ATOMIC_VAR_INIT(-2);
@@ -6079,8 +6087,12 @@ static void emit_status_locked(const char *state, int rc) {
            atomic_load_explicit(&g_dci_bad_frames, memory_order_relaxed));
     if (g_dci_init_rc >= 0) jb_i(&j, "dci_init_rc", g_dci_init_rc);
     if (g_dci_init_errno) jb_i(&j, "dci_init_errno", g_dci_init_errno);
+    if (g_diag_lifecycle_rc != -999) jb_i(&j, "diag_lifecycle_rc", g_diag_lifecycle_rc);
+    if (g_diag_router_restart_rc != -999) jb_i(&j, "diag_router_restart_rc", g_diag_router_restart_rc);
     if (g_dci_client_rc >= 0) jb_i(&j, "dci_client_rc", g_dci_client_rc);
+    if (g_dci_client_id >= 0) jb_i(&j, "dci_client_id", g_dci_client_id);
     if (g_dci_support_rc >= 0) jb_i(&j, "dci_support_rc", g_dci_support_rc);
+    if (g_dci_support_mask >= 0) jb_i(&j, "dci_support_mask", g_dci_support_mask);
     if (g_dci_stream_rc >= 0) {
         jb_i(&j, "dci_stream_rc", g_dci_stream_rc);
         jb_add(&j, ",\"dci_stream_per_client\":%s", g_dci_stream_per_client ? "true" : "false");
@@ -6236,8 +6248,61 @@ static void dci_enable_events(void) {
     elog("diag_event_stream_config(ENABLE, %d events) -> %d; accepted %d", N_EVENT_CODES, rc, accepted);
 }
 
+/*
+ * A crashed DCI client can leave diag-router's mask state behind even though
+ * a fresh libdiag client still registers successfully. The router's two
+ * lifecycle messages clear that stale state without restarting the device.
+ */
+static int diag_router_lifecycle_reset(void) {
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -errno;
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc != 0 && errno == EINPROGRESS) {
+        struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+        rc = poll(&pfd, 1, 500);
+        if (rc > 0) {
+            int error = 0;
+            socklen_t error_len = sizeof(error);
+            int get_rc = getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_len);
+            if (get_rc == 0 && error == 0) {
+                rc = 0;
+            } else {
+                if (get_rc == 0) errno = error;
+                rc = -1;
+            }
+        } else {
+            if (rc == 0) errno = ETIMEDOUT;
+            rc = -1;
+        }
+    }
+    if (rc != 0) {
+        int saved = errno;
+        close(fd);
+        return -saved;
+    }
+
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+    static const uint8_t clear_masks[] = { 0x28, 0x00, 0x00, 0x00 };
+    static const uint8_t lifecycle[] = { 0x33, 0x00, 0x00, 0x00 };
+    ssize_t cleared = write(fd, clear_masks, sizeof(clear_masks));
+    ssize_t marked = write(fd, lifecycle, sizeof(lifecycle));
+    int saved = errno;
+    close(fd);
+    if (cleared != (ssize_t)sizeof(clear_masks) || marked != (ssize_t)sizeof(lifecycle)) {
+        return -(saved ? saved : EIO);
+    }
+    return 0;
+}
+
 static int dci_start(void) {
     const char *paths[] = { "/vendor/lib64/libdiag.so", "libdiag.so", "/system/vendor/lib64/libdiag.so", NULL };
+    g_diag_lifecycle_rc = diag_router_lifecycle_reset();
+    elog("diag-router lifecycle reset -> %d", g_diag_lifecycle_rc);
     for (int i = 0; paths[i] && !g_lib; i++) {
         g_lib = dlopen(paths[i], RTLD_NOW | RTLD_GLOBAL);
         if (g_lib) elog("dlopen %s ok", paths[i]);
@@ -6268,10 +6333,14 @@ static int dci_start(void) {
     elog("diag_register_dci_client -> %d client=%d", r, cid);
     if (r != DCI_OK) return 5;
     g_client = cid;
+    g_dci_client_id = cid;
     if (p_support) {
         uint16_t support = 0;
         int rc = g_dci_support_rc = p_support(g_proc, &support);
-        if (rc == DCI_OK) elog("dci support list -> %d mask=0x%04x", rc, support);
+        if (rc == DCI_OK) {
+            g_dci_support_mask = support;
+            elog("dci support list -> %d mask=0x%04x", rc, support);
+        }
         else elog("dci support list unavailable -> %d", rc);
     }
     g_dci_stream_per_client = p_stream_proc != NULL;
@@ -6280,7 +6349,6 @@ static int dci_start(void) {
     if (r != DCI_OK) return 6;
     g_enabled_count = N_LIVE_BASE;
     if (!dci_enable_logs(g_codes, N_LIVE_BASE, &g_base_mask)) return 6;
-    dci_enable_events();
     return 0;
 }
 
@@ -6304,20 +6372,74 @@ enum live_mask_action {
 };
 
 static unsigned live_mask_actions(int64_t elapsed_ms, unsigned long packets, unsigned requested) {
-    unsigned ready = packets ? LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_OPTIONAL :
-            elapsed_ms >= 10000 ? LIVE_MASK_ADD_DETAILS : LIVE_MASK_NONE;
+    (void)elapsed_ms;
+    unsigned ready = packets ? LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_OPTIONAL : LIVE_MASK_NONE;
     return ready & ~requested;
 }
 
 static void dci_enable_live_details(void) {
     g_enabled_count = N_DEFAULT;
     dci_enable_logs(g_codes + N_LIVE_BASE, N_DEFAULT - N_LIVE_BASE, &g_details_mask);
+    if (!g_stop) dci_enable_events();
+}
+
+static int run_diag_router_restart_command(const char *service) {
+    pid_t pid = fork();
+    if (pid < 0) return -errno;
+    if (pid == 0) {
+        int null_fd = open("/dev/null", O_WRONLY);
+        if (null_fd >= 0) {
+            dup2(null_fd, STDOUT_FILENO);
+            dup2(null_fd, STDERR_FILENO);
+            close(null_fd);
+        }
+        execl("/system/bin/setprop", "setprop", "ctl.restart", service, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited < 0) return -errno;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -EIO;
+}
+
+static int restart_vendor_diag_router(void) {
+    const char *marker = "/data/local/tmp/.wireless-root-diag.router-restart";
+    struct stat info;
+    if (stat(marker, &info) == 0) {
+        time_t now = time(NULL);
+        if (info.st_mtime > 0 && now >= info.st_mtime && now - info.st_mtime < 45) return 1;
+    }
+    int rc = run_diag_router_restart_command("vendor.diag-router");
+    if (rc != 0) rc = run_diag_router_restart_command("diag-router");
+    if (rc == 0) {
+        int fd = open(marker, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            char stamp[32];
+            int len = snprintf(stamp, sizeof(stamp), "%lld\n", (long long)time(NULL));
+            if (len > 0) write(fd, stamp, (size_t)len);
+            close(fd);
+        }
+    }
+    return rc;
 }
 
 static void dci_resubscribe_base(int attempt) {
+    if (attempt == 1) {
+        g_diag_router_restart_rc = restart_vendor_diag_router();
+        elog("vendor.diag-router restart -> %d", g_diag_router_restart_rc);
+        if (g_diag_router_restart_rc == 0) {
+            pthread_mutex_lock(&g_mu);
+            emit_status_locked("restarting", 7);
+            pthread_mutex_unlock(&g_mu);
+            g_stop = 1;
+            return;
+        }
+    }
     struct dci_mask_result result = {0};
     int accepted = dci_enable_logs(g_codes, N_LIVE_BASE, &result);
-    dci_enable_events();
     int64_t now = mono_ms();
     int64_t silent_ms = atomic_load_explicit(&g_diag_recovery_silent_ms, memory_order_relaxed);
     unsigned long callbacks = atomic_load_explicit(&g_diag_recovery_callbacks, memory_order_relaxed);

@@ -216,7 +216,7 @@ $liveMask = @(
     (Block 'struct code_info {' '#define MAX_CODES '),
     (Block 'static uint16_t k_qmdl_codes[]' '/* Optional live subscription'),
     (Block 'struct dci_mask_result {' "`n"),
-    (Block 'static int dci_enable_logs(' 'static int dci_start('),
+    (Block 'static int dci_enable_logs(' 'static void dci_enable_events('),
     (Block 'enum live_mask_action {' 'static void dci_enable_live_details(')
 ) -join "`n"
 [IO.File]::WriteAllText((Join-Path $target 'diag_live_mask_under_test.inc'), $liveMask)
@@ -247,7 +247,7 @@ if ($result) { throw "Live DIAG priority routing failed at line $result" }
 Write-Output 'PASS live DIAG priority: counters use the low queue, RRC and measurement records use the high queue without recording'
 $result = [QmdlStopTest]::test_diag_live_masks()
 if ($result) { throw "Live DIAG mask test failed at line $result" }
-Write-Output 'PASS DIAG startup: validated 15-code base mask, separate live/QMDL codes, stepwise expansion and per-code fallback'
+Write-Output 'PASS DIAG startup: DiagProbe health mask, separate live/QMDL codes, packet-gated expansion and per-code fallback'
 $result = [QmdlStopTest]::test_qmdl_stop()
 if ($result) { throw "QMDL stop ordering test failed at line $result" }
 Write-Output 'PASS QMDL: valid escaped HDLC frame, flush/close before ACK, asynchronous mask request, repeated stop, recovery on shutdown, short writes, full disk and open errors'

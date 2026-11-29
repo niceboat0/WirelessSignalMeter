@@ -75,6 +75,8 @@ import com.craxiom.networksurvey.util.ThemePref
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
@@ -243,7 +245,6 @@ private fun HomeTabPage(
 
 @Composable
 private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Boolean) {
-    val signal by rootDiag.signal.collectAsStateWithLifecycle()
     var fragment by remember { mutableStateOf<MainCellularFragment?>(null) }
     var simCount by remember { mutableIntStateOf(0) }
     var subscriptionId by remember { mutableStateOf<Int?>(null) }
@@ -251,12 +252,31 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
     val protocol = androidCells?.servingCellProtocol?.observeAsState()?.value
     val nrBandwidthDiagnostic = androidCells?.nrBandwidthDiagnostic?.observeAsState()?.value
     val nrServing = androidCells?.nrServingCell?.observeAsState()?.value
+    fun presentation(): SignalPresentation {
+        val signal = rootDiag.signal.value
+        val now = SystemClock.elapsedRealtime()
+        return SignalPresentation(
+            status = signal.status,
+            liveServing = signal.hasLiveServingCell(protocol?.name, now),
+            liveNrServing = signal.hasLiveServingCell("NR", now),
+        )
+    }
+    val presentationFlow = remember(rootDiag, protocol) {
+        rootDiag.signal.map {
+            val now = SystemClock.elapsedRealtime()
+            SignalPresentation(
+                status = it.status,
+                liveServing = it.hasLiveServingCell(protocol?.name, now),
+                liveNrServing = it.hasLiveServingCell("NR", now),
+            )
+        }.distinctUntilChanged()
+    }
+    val presentation by presentationFlow.collectAsStateWithLifecycle(initialValue = presentation())
     // DIAG has no reliable subscription id, so dual-SIM display stays on Android Telephony.
     // Collection itself is not stopped when more than one SIM is active.
-    val diagLive = signal.status == RootDiagStatus.Running
-    val now = SystemClock.elapsedRealtime()
-    val diagServing = signal.hasLiveServingCell(protocol?.name, now) ||
-        (protocol == CellularProtocol.LTE && nrServing != null && signal.hasLiveServingCell("NR", now))
+    val diagLive = presentation.status == RootDiagStatus.Running
+    val diagServing = presentation.liveServing ||
+        (protocol == CellularProtocol.LTE && nrServing != null && presentation.liveNrServing)
     // A returning HomeScreen can have live DIAG data before the selected SIM fragment is restored.
     val diagCells = androidCells?.takeIf {
         DeviceCapabilities.displayUsesDiag(fragment?.simCount ?: simCount, protocol?.name, diagServing)
@@ -300,7 +320,7 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
                 }
             }
             if (diagCells != null) {
-                RootSignalScreen(signal, rootDiag::chartFor, bottomPadding, diagCells, active)
+                RootSignalContent(rootDiag, bottomPadding, diagCells, active)
             } else if (diagLive && simCount > 1) {
                 Text(
                     stringResource(R.string.diag_dual_sim_unmapped),
@@ -311,4 +331,21 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
             }
         }
     }
+}
+
+private data class SignalPresentation(
+    val status: RootDiagStatus,
+    val liveServing: Boolean,
+    val liveNrServing: Boolean,
+)
+
+@Composable
+private fun RootSignalContent(
+    rootDiag: RootDiagViewModel,
+    bottomPadding: Dp,
+    androidCells: com.craxiom.networksurvey.fragments.model.CellularViewModel,
+    active: Boolean,
+) {
+    val signal by rootDiag.signal.collectAsStateWithLifecycle()
+    RootSignalScreen(signal, rootDiag::chartFor, bottomPadding, androidCells, active)
 }

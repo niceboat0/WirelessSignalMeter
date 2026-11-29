@@ -80,7 +80,7 @@ static int g_client = 7, g_stop, cfg_calls, cfg_reject_batch;
 static int p_logcfg(int client, int enabled, uint16_t *codes, int count) {
     cfg_calls++;
     if (client != 7 || !enabled || !count) return 1008;
-    return cfg_reject_batch && (count > 1 || codes[0] == 0xB195) ? 1008 : DCI_OK;
+    return cfg_reject_batch && (count > 1 || codes[0] == 0xB822) ? 1008 : DCI_OK;
 }
 static void record_subscriptions(const uint16_t *codes, int count, int result) {}
 static void elog(const char *fmt, ...) {}
@@ -111,8 +111,7 @@ __declspec(dllexport) int test_diag_live_without_recording(void) {
 
 __declspec(dllexport) int test_diag_live_masks(void) {
     uint16_t base[] = {
-        0xB0C0, 0xB0C1, 0xB0C2, 0xB0EC, 0xB0ED, 0xB17F, 0xB193, 0xB195,
-        0xB80A, 0xB80B, 0xB821, 0xB822, 0xB823, 0xB825, 0xB97F
+        0xB0C0, 0xB0EC, 0xB0ED, 0xB193, 0xB821, 0xB822, 0xB8D8
     };
     if (N_LIVE_BASE != sizeof(base) / sizeof(base[0]) || N_DEFAULT <= N_LIVE_BASE) return __LINE__;
     for (int i = 0; i < N_DEFAULT; i++) {
@@ -122,7 +121,7 @@ __declspec(dllexport) int test_diag_live_masks(void) {
     }
     const unsigned all = LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_OPTIONAL;
     if (live_mask_actions(9999, 0, 0) != LIVE_MASK_NONE ||
-        live_mask_actions(10000, 0, 0) != LIVE_MASK_ADD_DETAILS ||
+        live_mask_actions(10000, 0, 0) != LIVE_MASK_NONE ||
         live_mask_actions(15000, 0, LIVE_MASK_ADD_DETAILS) != LIVE_MASK_NONE ||
         live_mask_actions(200, 1, 0) != all ||
         live_mask_actions(15000, 1, LIVE_MASK_ADD_DETAILS) != LIVE_MASK_ADD_OPTIONAL ||
