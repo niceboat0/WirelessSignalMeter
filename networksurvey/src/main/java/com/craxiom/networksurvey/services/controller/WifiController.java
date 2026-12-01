@@ -269,7 +269,6 @@ public class WifiController extends AController
             }
 
             surveyService.updateServiceNotification();
-            surveyService.notifyLoggingChangedListeners();
 
             final boolean newLoggingState = wifiLoggingEnabled.get();
 

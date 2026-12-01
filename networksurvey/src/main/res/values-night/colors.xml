@@ -2,14 +2,7 @@
 <resources>
     <!-- 深色主题色板(Night)：色值对齐 Compose ui/theme/Color.kt 的 *Dark 基值，
          修复深色模式下 XML 层(设置页/服务小区详情卡片/进度条)仍为浅色的问题 -->
-    <color name="colorBackground">#090D0E</color>
-    <color name="colorCardDark">#10151C</color>
-    <color name="activeTabColor">#DEE3E6</color>
-    <color name="inactiveTabColor">#8A9296</color>
-    <color name="body_text_1_dark">#deffffff</color>
-    <color name="normalText">#DEE3E6</color>
     <color name="fadedText">#9AA0A6</color>
-    <color name="not_in_view_sat">#66000000</color>
     <color name="md_theme_primary">#20A1C7</color>
     <color name="md_theme_onPrimary">#E1F2FA</color>
     <color name="md_theme_primaryContainer">#004D63</color>
@@ -60,21 +53,12 @@
 
     <!-- 自定义强调色(深色版)：深色下用更亮的青蓝(对标 Compose primaryDark #20A1C7)，
          保证对比度；colorCardDarkTitle 卡片头部带(半透明青蓝)深色下用亮青蓝 -->
-    <color name="colorPrimary">#20A1C7</color>
     <color name="colorAccent">#20A1C7</color>
-    <color name="colorAccentFaded">#3320A1C7</color>
-    <color name="colorCardDarkTitle">#3320A1C7</color>
 
     <!-- Seed 主题色(深色)：供 ThemeColorResolver 动态着色 XML 层控件，与 Compose seed 一致 -->
     <color name="seed_teal_primary_dark">#20A1C7</color>
-    <color name="seed_teal_container_dark">#004D63</color>
     <color name="seed_blue_primary_dark">#8DB8FF</color>
-    <color name="seed_blue_container_dark">#22406E</color>
     <color name="seed_green_primary_dark">#8FD7A4</color>
-    <color name="seed_green_container_dark">#1F5130</color>
     <color name="seed_purple_primary_dark">#D8B6FF</color>
-    <color name="seed_purple_container_dark">#503A70</color>
     <color name="seed_orange_primary_dark">#FFB788</color>
-    <color name="seed_orange_container_dark">#5C3D1B</color>
-    <color name="seed_on_container_dark">#FFFFFF</color>
 </resources>

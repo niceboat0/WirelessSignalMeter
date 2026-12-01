@@ -62,7 +62,7 @@ fun NsTheme(
     }
     val pureBlack = dark && remember(context, version) { ThemePref.isAmoled(context) }
     val neutral = remember(dark) { if (dark) miuixDarkColorScheme() else miuixLightColorScheme() }
-    val accent = if (useWallpaper || seed != ThemePref.SEED_DEFAULT) {
+    val palette = if (useWallpaper || seed != ThemePref.SEED_DEFAULT) {
         val controller = remember(dark, useWallpaper, seed, paletteName, specName) {
             ThemeController(
                 colorSchemeMode = if (dark) ColorSchemeMode.MonetDark else ColorSchemeMode.MonetLight,
@@ -77,29 +77,14 @@ fun NsTheme(
         neutral
     }
 
-    val page = if (pureBlack) Color.Black else neutral.surface
-    val card = if (pureBlack) Color(0xFF171717) else neutral.surfaceContainer
-    val miuixColors = remember(neutral, accent, page, card) {
-        neutral.copy(
+    val page = if (pureBlack) Color.Black else palette.surface
+    val card = if (pureBlack) Color(0xFF171717) else palette.surfaceContainer
+    val miuixColors = remember(palette, page, card) {
+        palette.copy(
             background = card,
             surface = page,
             surfaceVariant = card,
             surfaceContainer = card,
-            primary = accent.primary,
-            onPrimary = accent.onPrimary,
-            primaryVariant = accent.primaryVariant,
-            onPrimaryVariant = accent.onPrimaryVariant,
-            primaryContainer = accent.primary.copy(alpha = 0.13f).compositeOver(card),
-            onPrimaryContainer = accent.primary,
-            tertiaryContainer = accent.primary.copy(alpha = 0.13f).compositeOver(card),
-            onTertiaryContainer = accent.primary,
-            tertiaryContainerVariant = accent.primary.copy(alpha = 0.20f).compositeOver(card),
-            disabledPrimary = accent.disabledPrimary,
-            disabledOnPrimary = accent.disabledOnPrimary,
-            disabledPrimaryButton = accent.disabledPrimaryButton,
-            disabledOnPrimaryButton = accent.disabledOnPrimaryButton,
-            disabledPrimarySlider = accent.disabledPrimarySlider,
-            sliderKeyPointForeground = accent.sliderKeyPointForeground,
         )
     }
     val materialColors = remember(miuixColors, dark, pureBlack) {
@@ -146,9 +131,10 @@ private fun Colors.toMaterialColorScheme(dark: Boolean, pureBlack: Boolean): Col
         onPrimaryContainer = onPrimaryContainer,
         secondary = summary,
         onSecondary = surfaceContainer,
-        secondaryContainer = surfaceContainerHigh,
-        onSecondaryContainer = onSurface,
+        secondaryContainer = secondaryContainer,
+        onSecondaryContainer = onSecondaryContainer,
         tertiary = onTertiaryContainer,
+        onTertiary = tertiaryContainer,
         tertiaryContainer = tertiaryContainer,
         onTertiaryContainer = onTertiaryContainer,
         error = error,
@@ -164,6 +150,7 @@ private fun Colors.toMaterialColorScheme(dark: Boolean, pureBlack: Boolean): Col
         outline = outline,
         outlineVariant = dividerLine,
         scrim = Color.Black,
+        surfaceTint = primary,
         surfaceDim = surface,
         surfaceBright = surfaceContainer,
         surfaceContainerLowest = surface,

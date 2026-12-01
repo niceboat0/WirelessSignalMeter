@@ -18,117 +18,26 @@
         \n\n1. <b>电话</b>：读取当前蜂窝网络连接和网络状态。应用不会拨打或管理电话。
         \n\n2. <b>位置</b>：读取服务小区和邻区信息、显示地图位置，并为测量记录补充位置。
         \n\n3. <b>通知</b>：在后台采集时显示运行状态。</string>
-    <string name="cdr_required_permissions_rationale_title">CDR 所需权限</string>
-    <string name="cdr_required_permissions_rationale">无线无忧使用以下权限进行通话记录（CDR）日志记录：
-        \n\n1. <b>电话</b>：读取蜂窝网络信息和通话状态变化以写入日志。应用不会拨打或管理电话。
-        \n\n2. <b>位置</b>：读取蜂窝网络信息，并为记录补充位置。
-        \n\n3. <b>通知</b>：在后台记录时显示运行状态。</string>
-    <string name="cdr_optional_permissions_rationale_title">CDR 可选权限</string>
-    <string name="cdr_optional_permissions_rationale">除了在另一个对话框中列出的必需权限之外，CDR 日志记录还有一个可选权限。 \n\n1. <b>读取电话号码</b>：此权限用于获取本设备的电话号码，以便将其写入 CDR 日志文件。您可以拒绝此权限，CDR 日志记录功能仍可正常运行，只是不会记录您的电话号码。</string>
-    <string name="request">请求</string>
-    <string name="ignore">无权限继续</string>
-    <string name="view_manual">查看手册</string>
-    <string name="phone_state_help_title">手机状态探测</string>
-    <string name="phone_state_help_dismiss">知道了</string>
-    <string name="phone_state_help_overview">监控设备连接蜂窝网络的方式变化，并将每次变化记录为一个探测事件。</string>
-    <string name="phone_state_help_events_title">捕获的事件</string>
-    <string name="phone_state_help_event_registration_label">网络注册</string>
-    <string name="phone_state_help_event_registration_desc">接入或断开网络</string>
-    <string name="phone_state_help_event_sim_label">SIM 卡状态</string>
-    <string name="phone_state_help_event_sim_desc">SIM 卡插入、移除或更换</string>
-    <string name="phone_state_help_event_handover_label">服务小区变更</string>
-    <string name="phone_state_help_event_handover_desc">在基站之间切换</string>
-    <string name="phone_state_help_event_access_tech_label">接入技术</string>
-    <string name="phone_state_help_event_access_tech_desc">例如 LTE 切换到 NR（5G）</string>
-    <string name="phone_state_help_event_roaming_label">漫游状态</string>
-    <string name="phone_state_help_event_roaming_desc">进入或离开漫游网络</string>
-    <string name="phone_state_help_event_ntn_label">非地面网络</string>
-    <string name="phone_state_help_event_ntn_desc">卫星连接变化（在支持的设备上）</string>
-    <string name="phone_state_help_how_title">工作原理</string>
-    <string name="phone_state_help_how_event_driven_label">事件驱动</string>
-    <string name="phone_state_help_how_event_driven_desc">仅在发生某些变化时记录 — 没有周期性扫描</string>
-    <string name="phone_state_help_how_auto_include_label">随蜂窝网络自动启用</string>
-    <string name="phone_state_help_how_auto_include_desc">启用蜂窝网络日志记录时自动启动（可在设置中配置）</string>
-    <string name="phone_state_help_how_dual_sim_label">双卡支持</string>
-    <string name="phone_state_help_how_dual_sim_desc">监控所有激活的 SIM 卡订阅</string>
-    <string name="cdr_help_title">CDR 信息</string>
     <!-- CDR 帮助对话框 -->
-	<string name="cdr_help_dismiss">知道了</string>
-    <string name="cdr_help_overview">通话详细记录（CDR）会记录手机与蜂窝网络之间的特定交互事件。</string>
-    <string name="cdr_help_events_title">记录的事件</string>
-    <string name="cdr_help_event_calls_label">电话呼叫</string>
-    <string name="cdr_help_event_calls_desc">来电和去电活动</string>
-    <string name="cdr_help_event_sms_label">短信</string>
-    <string name="cdr_help_event_sms_desc">发送和接收的短信（仅限 CDR 版本）</string>
-    <string name="cdr_help_event_tower_label">基站变更</string>
-    <string name="cdr_help_event_tower_desc">服务小区切换和重选</string>
-    <string name="cdr_help_variants_title">应用版本</string>
-    <string name="cdr_help_variant_regular_label">普通版（Play 商店）</string>
-    <string name="cdr_help_variant_regular_desc">不记录短信事件或对方的电话号码，因为 Google Play 限制了短信权限</string>
-    <string name="cdr_help_variant_cdr_label">CDR 版本</string>
-    <string name="cdr_help_variant_cdr_desc">完整的 CDR 支持，包括短信事件和通话电话号码</string>
-    <string name="file_help_title">文件日志记录 &amp; MQTT 流媒体：简化说明</string>
     <!-- 文件/MQTT 帮助对话框 -->
-	<string name="file_mqtt_help_dismiss">知道了</string>
-    <string name="file_mqtt_help_file_title">文件日志记录</string>
-    <string name="file_mqtt_help_file_local_label">本地存储</string>
-    <string name="file_mqtt_help_file_local_desc">将探测数据直接保存到您的设备上</string>
-    <string name="file_mqtt_help_file_toggle_label">探测类型</string>
-    <string name="file_mqtt_help_file_toggle_desc">开关蜂窝网络、Wi-Fi、蓝牙、GNSS 和/或 CDR，以选择要记录的内容</string>
-    <string name="file_mqtt_help_file_format_label">文件格式</string>
-    <string name="file_mqtt_help_file_format_desc">GeoPackage 和/或 CSV，取决于您的设置</string>
-    <string name="file_mqtt_help_key_point_title">要点</string>
-    <string name="file_mqtt_help_key_independent_label">独立运行</string>
-    <string name="file_mqtt_help_key_independent_desc">文件日志记录和 MQTT 流媒体相互独立 — 您可以使用其中任一、两者都使用，或都不使用</string>
     <!-- 任务 ID -->
-	<string name="mission_id_card_title">任务 ID</string>
-    <string name="mission_id_caption_active">本次探测的 ID</string>
-    <string name="mission_id_caption_recent">最近的探测</string>
-    <string name="mission_id_copied">任务 ID 已复制</string>
-    <string name="mission_id_copy_content_description">复制任务 ID</string>
-    <string name="mission_id_new_badge">新</string>
     <!-- 任务 ID 帮助对话框 -->
-	<string name="mission_id_help_title">关于任务 ID</string>
-    <string name="mission_id_help_dismiss">知道了</string>
-    <string name="mission_id_help_what">任务 ID 是一次探测会话的唯一标识。您可以将其视为本次探测的身份证。每次您开始一项全新的探测时，应用都会创建一个新的任务 ID，并将其标记到该会话的每条记录上。</string>
-    <string name="mission_id_help_when_title">变更时机</string>
-    <string name="mission_id_help_when">当您从没有正在运行的探测切换到启动第一个探测时，会创建一个新的任务 ID。在已运行的探测中添加另一种探测类型会保持相同的任务 ID。停止所有探测后再次启动，则会创建一个新的任务 ID。上传到 OpenCelliD 和 BeaconDB 不会创建新的任务 ID。</string>
-    <string name="mission_id_help_why_title">重要性说明</string>
-    <string name="mission_id_help_why">同一次探测中的记录都共享同一个任务 ID。无论是在 NS Analytics 中，还是在您导出的 CSV 和 GeoPackage 文件中，都通过这个 ID 来对本次探测的数据进行分组和筛选。</string>
-    <string name="mission_id_help_how_title">使用方法</string>
-    <string name="mission_id_help_how">复制此处显示的任务 ID，并在 NS Analytics 中使用它来查找和筛选本次探测的数据。</string>
-    <string name="bluetooth_permissions_rationale_title">蓝牙权限</string>
-    <string name="bluetooth_permissions_rationale">执行蓝牙扫描以进行探测需要“查找附近设备”权限。如果拒绝此权限，蓝牙探测将无法工作。</string>
     <string name="background_location_permission_rationale_title">后台位置权限</string>
     <string name="background_location_permission_rationale">无线无忧在测试任务或日志记录于后台运行时，使用后台位置权限为测量记录和轨迹补充位置。
         \n\n如需后台定位，请在下一页的 Android 设置中选择 <b>始终允许</b>。</string>
     <string name="open_settings">打开设置</string>
     <string name="deny_permission">拒绝权限</string>
-    <string name="drawer_menu_description">菜单导航按钮</string>
     <string name="turn_on_wifi">请打开 Wi-Fi</string>
     <string name="settings_not_available">此设备不支持设置界面</string>
     <string name="turn_on_bluetooth">请打开蓝牙</string>
     <string name="grant_bluetooth_scan_permission">蓝牙探测需要“查找附近设备”权限</string>
     <string name="grant_bluetooth_connect_permission">蓝牙探测不需要蓝牙连接权限，但该权限可以获取设备名称。</string>
-    <string name="grant_camera_permission">扫描二维码需要相机权限</string>
     <!-- GSM 标签 -->
 
     <!-- UMTS 标签 -->
-    <string name="short_cid_label">Short CID</string>
     <!-- LTE 及通用标签 -->
-    <string name="sector_id_label">Sector ID</string>
-    <string name="earfcn_band_label">EARFCN/Band</string>
-    <string name="bandwidth_label">Bandwidth</string>
     <!-- NR 标签 -->
-    <string name="frequency_label">Frequency</string>
-    <string name="band_label">Band</string>
     <!-- 仪表盘常量 -->
-    <string name="start_scanning">开始探测</string>
-    <string name="stop_scanning">停止探测</string>
-    <string name="scanning_inactive">探测未激活</string>
-    <string name="scanning_active">探测已激活</string>
-    <string name="dont_show_again">失败时重试</string>
-    <string name="card_title_logging_details">本地文件日志记录控制</string>
     <string name="cellular_title">蜂窝网络</string>
     <string name="home_signal">信号</string>
     <string name="sim_switch">切换 SIM 卡</string>
@@ -140,8 +49,6 @@
     <string name="cellular_trend_start">2 分钟前</string>
     <string name="cellular_trend_latest">最新</string>
     <string name="serving_cell_parameters">小区参数</string>
-    <string name="cellular_status_help">查看制式说明</string>
-    <string name="signal_metrics_help">查看信号指标说明</string>
     <string name="waiting_for_cellular_data">正在获取蜂窝网络信息…</string>
     <string name="cell_site_longitude">基站经度</string>
     <string name="cell_site_latitude">基站纬度</string>
@@ -151,7 +58,6 @@
     <string name="tower_map_layers_action">地图图层与打点</string>
     <string name="tool_tower_map_title">基站地图</string>
     <string name="tool_band_lock_title">锁网</string>
-    <string name="tool_band_lock_description">LTE / NR 锁频段、频点、小区与网络制式</string>
     <string name="lock_ready">Root 与 DIAG 通道可用</string>
     <string name="lock_channel_caps">通道 %1$s · %2$s</string>
     <string name="lock_checking">正在检测 Root 与 DIAG</string>
@@ -172,7 +78,6 @@
     <string name="lock_backend_diag">DIAG 传统</string>
     <string name="lock_diag_only_hint">当前锁定类型仅支持 DIAG 通道（会重启基带）。</string>
     <string name="lock_confirm_cross_backend">上次锁定使用 %1$s，本次将按所选 %2$s 执行。</string>
-    <string name="lock_prefer_diag">优先使用 DIAG</string>
     <string name="lock_qmi_available">QMI NAS 可用</string>
     <string name="lock_qmi_unavailable">本机 QMI NAS 不可达</string>
     <string name="lock_qmi_restore_bands">恢复频段</string>
@@ -222,7 +127,6 @@
     <string name="lock_mode_unconfirmed">锁定配置已确认，但未确认制式切换。请查看执行记录或手动切换制式。</string>
     <string name="lock_and_mode_accepted">锁定和制式切换均获基带确认，请核对实际驻留小区。</string>
     <string name="tool_road_coverage_title">测试任务</string>
-    <string name="tool_road_coverage_description">管理测试任务，回放本机打点与事件。</string>
     <string name="road_import">导入 CSV</string>
     <string name="road_reload">加载本机打点</string>
     <string name="road_export">导出路线</string>
@@ -276,85 +180,16 @@
     <string name="cqt_show_replay">路测回放</string>
     <string name="cqt_show_floor">平面图</string>
     <string name="lock_tab_controls">锁定</string>
+    <string name="lock_connection">锁定通道</string>
+    <string name="lock_target_title">锁定目标</string>
     <string name="lock_tab_advanced">高级</string>
     <string name="road_choose_track">选择路线</string>
     <string name="road_sim">卡 %1$d</string>
-    <string name="tool_tower_map_description">基站与扇区分布、当前小区连线、实时轨迹打点</string>
     <string name="tool_speed_test_title">服务器测速</string>
-    <string name="tool_speed_test_description">从服务器获取节点，测量网络速率</string>
-    <string name="wifi_title">Wi-Fi</string>
-    <string name="bluetooth_title">蓝牙</string>
-    <string name="gnss_title">GNSS</string>
-    <string name="cdr_title">CDR</string>
-    <string name="phone_state_title">手机状态</string>
-    <string name="status_disabled">关闭</string>
-    <string name="status_on">开启</string>
-    <string name="device_status_label">设备状态：</string>
-    <string name="my_location_icon_description">我的位置图标</string>
-    <string name="card_title_cellular_details_initial">服务小区详情</string>
-    <string name="card_title_cellular_details">%1$s 服务小区详情</string>
-    <string name="cellular_icon_description">蜂窝网络图标</string>
-    <string name="card_title_neighbors">邻区</string>
-    <string name="card_title_neighbors_gsm">GSM 邻区</string>
-    <string name="card_title_neighbors_umts">UMTS 邻区</string>
-    <string name="card_title_neighbors_lte">LTE 邻区</string>
-    <string name="card_title_neighbors_nr">NR 邻区</string>
-    <string name="cellular_info_description">蜂窝网络信息图标</string>
-    <string name="gsm_info_description">GSM 术语信息</string>
-    <string name="gsm_cellular_terms_explanation">
-        <b>MCC</b> （移动国家码）: 移动网络的唯一国家标识符。\n\n
-        <b>MNC</b> （移动网络码）: 国家内移动网络的唯一标识符。MCC 和 MNC 共同代表特定的服务提供商（例如 T-Mobile）。\n\n
-        <b>LAC</b> （位置区码）: 一组用于寻呼的基站的标识符。\n\n
-        <b>CID</b> （小区标识）: 特定基站的标识符。MCC、MNC、LAC 和 CID 共同唯一标识全球范围内一个特定的 GSM 小区扇区。.\n\n
-        <b>ARFCN</b> （绝对射频频道号）: 表示 GSM 载波频率的编号。\n\n
-        <b>BSIC</b> （基站识别码）: 物理层小区标识符，帮助移动设备在使用相同频率的小区选择/重选过程中区分两个不同的小区。\n\n
-        <b>RSSI</b> （接收信号强度指示）: 移动设备接收到的下行链路信号功率，单位为 dBm。\n\n
-    </string>
-    <string name="umts_info_description">UMTS 术语信息</string>
-    <string name="umts_cellular_terms_explanation">
-        <b>MCC</b> （移动国家码）: 移动网络的唯一国家标识符。\n\n
-        <b>MNC</b> （移动网络码）: 国家内移动网络的唯一标识符。MCC 和 MNC 共同代表特定的服务提供商（例如 T-Mobile）。\n\n
-        <b>LAC</b> （位置区码）: 一组用于寻呼的基站的标识符。\n\n
-        <b>CID</b> （小区标识）: 特定基站的标识符。MCC、MNC、LAC 和 CID 共同唯一标识全球范围内一个特定的 GSM 小区扇区。.\n\n
-		<b>UARFCN</b>UTRA 绝对射频频道号）：表示 UMTS 载波频率的编号。\n\n
-		<b>PSC</b>（主扰码）：物理层小区标识符，帮助移动设备区分使用相同频率的两个不同小区。\n\n
-        <b>RSSI</b>（接收信号强度指示）：移动设备接收到的下行链路信号功率，单位为 dBm。\n\n
-        <b>RSCP</b>（接收信号码功率）：移动设备接收到的参考信号功率，单位为 dBm。\n\n
-    </string>
-    <string name="lte_info_description">LTE 术语信息</string>
-    <string name="lte_cellular_terms_explanation">
-        <b>MCC</b>（移动国家码）：移动网络的唯一国家标识符。\n\n
-        <b>MNC</b>（移动网络码）：国家内移动网络的唯一标识符。MCC 和 MNC 共同代表特定的服务提供商（例如 T-Mobile）。\n\n
-        <b>TAC</b>（跟踪区码）：一组用于寻呼的基站的标识符。\n\n
-        <b>CID</b>（小区标识）：特定基站的标识符。MCC、MNC 和 CID 共同唯一标识全球范围内一个特定的 LTE 小区扇区。\n\n
-        <b>eNB ID</b>（基站标识符）：基站的标识符，一个基站包含一个或多个小区扇区。该值是 CID 的前 20 位。\n\n
-        <b>Sector ID</b>（扇区 ID）：标识基站内的一个扇区（即面板）。该值是 CID 的后 8 位。\n\n
-        <b>EARFCN</b>（E-UTRA 绝对射频频道号）：表示 LTE 载波频率的编号。\n\n
-        <b>Band</b>（频段）：表示 EARFCN 所属频率范围的频段号。\n\n
-        <b>PCI</b>（物理小区 ID）：物理层小区标识符，帮助移动设备在使用相同频率的小区选择/重选过程中区分两个不同的小区。有效范围 0-503。括号中的数字表示主同步序列（PSS）和辅同步序列（SSS）。\n\n
-        <b>Bandwidth</b>（带宽）：信号的宽度。\n\n
-        <b>TA</b>（时间提前量）：移动设备用于保持其传输与基站同步的时间偏移量。代表与基站之间的射频距离，可大致换算为物理距离。数值越大表示设备离基站越远。\n\n
-        <b>CQI</b>（信道质量指示）：由用户设备（UE）用于通知服务小区（eNodeB）下行链路信道的质量。有效范围 0-15，其中 15 为最佳。\n\n
-        <b>RSRP</b>（参考信号接收功率）：移动设备接收到的参考信号功率，单位为 dBm。有效范围 -44 至 -140。\n\n
-        <b>RSRQ</b>（参考信号接收质量）：衡量接收到的参考信号的质量。有效范围 -3 至 -19.5，其中 -3 为最佳。\n\n
-        <b>SNR</b>（信噪比）：参考信号的信噪比，单位为 dB。完整范围：-20 dB 至 +30 dB，其中 30 为最佳。常见范围约为 5 至 15。\n
-    </string>
-    <string name="nr_info_description">NR 术语信息</string>
-    <string name="nr_cellular_terms_explanation"><b>MCC</b>（移动国家码）：移动网络的唯一国家标识符。\n\n <b>MNC</b>（移动网络码）：国家内移动网络的唯一标识符。MCC 和 MNC 共同代表特定的服务提供商（例如 T-Mobile）。\n\n <b>TAC</b>（跟踪区码）：一组用于寻呼的基站的标识符。\n\n <b>CID</b>（小区标识）：特定基站的标识符。MCC、MNC 和 CID 共同唯一标识全球范围内一个特定的 NR 小区扇区。\n\n <b>NARFCN</b>（新空口绝对射频频道号）：表示 NR 载波频率的编号。\n\n <b>PCI</b>（物理小区 ID）：物理层小区标识符，帮助移动设备在使用相同频率的小区选择/重选过程中区分两个不同的小区。有效范围 0-1007。括号中的数字表示主同步序列（PSS）和辅同步序列（SSS）。\n\n <b>TA</b>（时间提前量）：移动设备用于保持其传输与基站同步的时间偏移量。代表与基站之间的射频距离，可大致换算为物理距离。数值越大表示设备离基站越远。\n\n <b>SS_RSRP</b>（辅同步参考信号接收功率）：移动设备接收到的参考信号功率，单位为 dBm。有效范围 -31 至 -156。\n\n <b>SS_RSRQ</b>（辅同步参考信号接收质量）：衡量接收到的参考信号的质量。有效范围 20 至 -43，其中 20 为最佳。</string>
     <string name="no_gps_device">设备未检测到 GPS！</string>
     <string name="turn_on_gps">请打开 GPS</string>
-    <string name="location_hint_open_settings">GPS 耗时过长？请尝试在&lt;u&gt;设置&lt;/u&gt;中将位置提供程序更改为 GNSS。</string>
     <!-- 位置状态指示器 -->
-	<string name="location_status_fixed">已获取位置</string>
-    <string name="location_status_searching">正在搜索…</string>
-    <string name="location_status_no_gps">无 GPS</string>
-    <string name="location_status_gps_disabled">GPS 已禁用</string>
-    <string name="location_status_missing_permission">缺少权限</string>
-    <string name="location_status_accuracy">精度：%1$s</string>
-    <string name="location_details_format">%1$s   海拔：%2$s</string>
     <!-- 飞行模式提示 -->
-	<string name="airplane_mode_active">飞行模式已开启</string>
-    <string name="airplane_mode_ui_message">您的手机处于飞行模式。请关闭它以查看蜂窝网络探测数据。</string>
     <string name="cellular_logging_start_toast">已开始写入蜂窝网络日志文件</string>
     <string name="cellular_logging_stop_toast">蜂窝网络日志文件已关闭</string>
     <string name="cellular_logging_toggle_failed">切换蜂窝网络日志记录状态失败</string>
@@ -370,53 +205,14 @@
     <string name="cdr_logging_stop_toast">CDR 日志文件已关闭</string>
     <string name="gnss_logging_toggle_failed">切换 GNSS 日志记录状态失败，请检查 GPS 是否已开启？</string>
     <string name="cdr_logging_toggle_failed">切换 CDR 日志记录状态失败</string>
-    <string name="phone_state_logging_start_toast">手机状态日志记录已启用</string>
-    <string name="phone_state_logging_stop_toast">手机状态日志记录已禁用</string>
-    <string name="phone_state_logging_toggle_failed">切换手机状态日志记录失败</string>
-    <string name="phone_state_logging_status_auto">开启（通过蜂窝网络）</string>
-    <string name="phone_state_auto_started_toast">手机状态日志记录也已启动（可在设置中配置）</string>
-    <string name="survey_monitor">探测监视器</string>
     <string name="settings">设置</string>
-    <string name="manual">用户手册</string>
-    <string name="messaging_docs">消息文档</string>
-    <string name="report_issue">报告问题</string>
-    <string name="nav_section_streaming">流媒体与云</string>
-    <string name="nav_section_tools">参考工具</string>
-    <string name="nav_section_help_resources">帮助与资源</string>
     <string name="network_survey_service_description">无线无忧在采集运行期间，可在后台进行测量、记录日志或传输数据。</string>
     <string name="notification_channel_name">无线无忧</string>
     <string name="logging_notification_text">正在写入日志文件</string>
-    <string name="and">和</string>
     <string name="network_survey_notification_title">无线无忧正在采集</string>
     <!-- Wi-Fi 和蓝牙列表通用 -->
-	<string name="scan_status_scanning">正在扫描…</string>
-    <string name="scan_status_paused">界面已暂停</string>
-    <string name="scan_status_permission">缺少权限</string>
     <!-- Wi-Fi 网络列表 -->
-	<string name="wifi_scan_status_disabled">Wi-Fi 已禁用</string>
-    <string name="dbm_value">%1$s dBm</string>
-    <string name="content_description_pause_wifi_network_scan_ui_updates">暂停 Wi-Fi 网络扫描界面更新</string>
     <!-- Wi-Fi 重新设计：列表界面 -->
-	<string name="wifi_mode_flat_bssid">扁平 · BSSID</string>
-    <string name="wifi_mode_group_by_ssid">按 SSID 分组</string>
-    <string name="wifi_list_scan_number">扫描 #%1$d</string>
-    <string name="wifi_list_ap_count">AP 数量：%1$d</string>
-    <plurals name="wifi_ap_count">
-        <item quantity="other">%1$d 个 AP</item>
-    </plurals>
-    <string name="wifi_hidden_ssid_placeholder">&lt;隐藏 SSID&gt;</string>
-    <string name="wifi_hidden_network_a11y">隐藏网络</string>
-    <string name="wifi_sort_pill_label">%1$s ↕</string>
-    <string name="wifi_sort_pill_content_description">排序方式：%1$s。点击更改。</string>
-    <string name="wifi_unknown_vendor">未知厂商</string>
-    <string name="wifi_randomized_mac">随机 MAC</string>
-    <string name="wifi_tag_passpoint">Passpoint</string>
-    <string name="wifi_band_24_ghz">2.4 GHz</string>
-    <string name="wifi_band_5_ghz">5 GHz</string>
-    <string name="wifi_band_6_ghz">6 GHz</string>
-    <string name="wifi_band_with_channel">%1$s · 信道 %2$d</string>
-    <string name="wifi_group_expand">展开分组</string>
-    <string name="wifi_group_collapse">折叠分组</string>
     <string name="wifi_signal_strong">强</string>
     <string name="wifi_signal_good">良好</string>
     <string name="wifi_signal_fair">一般</string>
@@ -424,46 +220,8 @@
     <string name="wifi_signal_very_weak">非常弱</string>
     <string name="wifi_signal_strength_description">信号强度：%1$d dBm，%2$s</string>
     <string name="wifi_no_signal_description">无信号</string>
-    <string name="bssid_copied">BSSID 已复制</string>
-    <string name="bssid_copy_content_description">复制 BSSID</string>
-    <string name="ssid_copied">SSID 已复制</string>
     <!-- Wi-Fi 重新设计：详情界面 -->
-	<string name="wifi_details_title">网络详情</string>
-    <string name="wifi_details_radio">无线电</string>
-    <string name="wifi_details_signal_last_2_min">信号 · 最近 2 分钟</string>
-    <string name="wifi_details_capabilities">能力</string>
-    <string name="wifi_details_channel">信道</string>
-    <string name="wifi_details_frequency">频率</string>
-    <string name="wifi_details_bandwidth">带宽</string>
-    <string name="wifi_details_standard">标准</string>
-    <string name="wifi_details_included_in_survey">包含在探测数据中</string>
-    <string name="wifi_details_excluded_from_survey">已从探测数据中排除</string>
-    <string name="wifi_details_scan_rate_compact">扫描间隔：%1$d 秒</string>
-    <string name="wifi_details_exclude">排除</string>
-    <string name="wifi_details_include">包含</string>
-    <string name="wifi_details_survey_data">探测数据</string>
-    <string name="wifi_settings_content_description">Wi-Fi 设置</string>
-    <string name="wifi_scan_rate_info_content_description">关于 Wi-Fi 扫描间隔</string>
-    <string name="wifi_scan_rate_info_title">Wi-Fi 扫描间隔</string>
-    <string name="wifi_scan_rate_info_body">扫描 Wi-Fi 网络的间隔时间（单位：秒）。较小的数值会降低电池续航，但较大的数值会导致信号强度图形过时。如果您希望获得更接近实时的数值，请将扫描间隔设置为 5 秒或更短。</string>
-    <string name="wifi_radio_info_content_description">关于无线电详情</string>
-    <string name="wifi_radio_info_title">无线电详情</string>
-    <string name="wifi_radio_help_channel">该网络广播的 802.11 信道。当带宽大于 20 MHz 时，网络会跨越多个信道；括号中的数值（例如 40 (38)）是中心信道。</string>
-    <string name="wifi_radio_help_frequency">主信道的精确 RF 频率，单位为 MHz。</string>
-    <string name="wifi_radio_help_bandwidth">信道宽度。更宽的信道可传输更多数据，但会与更多邻道重叠。320 MHz 仅存在于 Wi-Fi 7 中；160 MHz 在 Wi-Fi 6/6E/7 上很常见；20 MHz 是保守默认值。</string>
-    <string name="wifi_radio_help_standard">802.11 协议代际。常见名称：n = Wi-Fi 4，ac = Wi-Fi 5，ax = Wi-Fi 6（6 GHz 频段为 Wi-Fi 6E），be = Wi-Fi 7（6 GHz 频段为 Wi-Fi 7E）。</string>
-    <string name="dialog_button_got_it">知道了</string>
-    <string name="android_9_throttling_information">Android 9 会将 Wi-Fi 扫描限制为每分钟 2 次。如有可能，请升级 Android。</string>
-    <string name="android_10_throttling_information">Android 10 及更高版本会对 Wi-Fi 扫描进行限制。要关闭限制：系统 -&gt; 高级 -&gt; 开发者选项 -&gt; 将“WiFi 扫描限制”设为关闭。</string>
-    <string name="enable_developer_options">要启用开发者选项：设置 -&gt; 关于手机 -&gt; 连续点击版本号 7 次。</string>
     <!-- 蓝牙设备列表 -->
-	<string name="bluetooth_devices_in_scan">设备数量：%1$d</string>
-    <string name="bluetooth_scan_status_not_supported">不支持</string>
-    <string name="bluetooth_scan_status_disabled">蓝牙已禁用</string>
-    <string name="content_description_sort_bluetooth_button">排序蓝牙设备按钮</string>
-    <string name="content_description_pause_bluetooth_scan_ui_updates">暂停蓝牙扫描界面更新</string>
-    <string name="device_name">设备名称：</string>
-    <string name="airtag">AirTag</string>
     <!-- 应用限制常量 -->
     <string name="auto_start_cellular_logging_description">True 表示自动启动蜂窝网络日志记录，否则为 false</string>
     <string name="auto_start_wifi_logging_description">True 表示自动启动 Wi-Fi 日志记录，否则为 false</string>
@@ -515,9 +273,6 @@
     <string name="wifi_scan_interval_description">扫描 Wi-Fi 网络的速率（单位：秒）。较小的数值会降低电池续航。</string>
     <string name="bluetooth_scan_interval_title">蓝牙扫描间隔</string>
     <string name="bluetooth_scan_interval_description">扫描蓝牙设备的速率（单位：秒）。由于 BLE（10 秒）和经典蓝牙（12 秒）扫描时长，最小值为 23 秒。较小的数值会降低电池续航。</string>
-    <plurals name="bluetooth_scan_interval_below_minimum">
-        <item quantity="other">蓝牙扫描间隔必须至少为 %d 秒。数值已调整为最小值。</item>
-    </plurals>
     <string name="gnss_scan_interval_title">GNSS 扫描间隔</string>
     <string name="gnss_scan_interval_description">扫描 GNSS 卫星的速率（单位：秒）。较小的数值会降低电池续航。</string>
     <string name="device_status_scan_interval_title">设备状态消息间隔</string>
@@ -536,28 +291,7 @@
     <string name="allow_intent_control_description">允许其他应用开始或停止录制</string>
     <string name="allow_intent_control_summary_on">其他应用可以开始和停止录制</string>
     <string name="allow_intent_control_summary_off">已关闭外部录制控制</string>
-    <string name="tower_map_config_title">基站地图配置</string>
-    <string name="tower_map_no_towers_in_area">该区域未发现基站</string>
-    <string name="tower_map_no_serving_cell_tower">未找到服务小区基站</string>
-    <string name="coverage_area_category_title">服务小区覆盖</string>
-    <string name="display_coverage_area_title">显示服务小区覆盖</string>
-    <string name="display_coverage_area_summary_on">服务小区覆盖将显示在地图上</string>
-    <string name="display_coverage_area_summary_off">服务小区覆盖不会显示在地图上</string>
-    <string name="coverage_circle_color_title">覆盖圆颜色</string>
-    <string name="coverage_circle_color_dialog_title">选择覆盖圆颜色</string>
-    <string name="coverage_circle_opacity_title">覆盖圆填充透明度</string>
-    <string name="coverage_circle_opacity_summary">调整覆盖圆填充的透明度（0%% = 无填充，100%% = 实心填充）</string>
-    <string name="keep_screen_on_title">保持基站地图屏幕常亮</string>
-    <string name="keep_screen_on_summary_on">查看基站地图时屏幕将保持常亮</string>
-    <string name="keep_screen_on_summary_off">屏幕将在无操作后正常熄灭</string>
-    <string name="show_zoom_controls_title">显示缩放控件</string>
-    <string name="show_zoom_controls_summary_on">地图上显示放大/缩小按钮</string>
-    <string name="show_zoom_controls_summary_off">隐藏放大/缩小按钮（使用捏合手势）</string>
-    <string name="pref_file_location_output_title">位置</string>
-    <string name="privacy_policy">隐私政策</string>
-    <string name="privacy_policy_preference_summary">点击此处查看隐私政策</string>
     <string name="acknowledgments_title">开源致谢</string>
-    <string name="acknowledgments_summary">上游项目与依赖许可</string>
     <string name="acknowledgments_license_title">开源与许可</string>
     <string name="acknowledgments_upstream_notice">无线无忧（WirelessSignalMeter）基于 christianrowlands/android-network-survey，遵循 Apache License 2.0。以下列出上游项目、相关实现参考与主要依赖的许可。</string>
     <string name="acknowledgments_special_title">上游与相关项目</string>
@@ -565,7 +299,6 @@
     <string name="acknowledgments_ui_title">界面与地图</string>
     <string name="acknowledgments_utility_title">工具依赖</string>
     <!-- 底部导航 -->
-<string name="nav_dashboard">仪表盘</string>
     <!-- 通用 GNSS 常量 -->
 <string name="enable_gps_message">位置（GPS/GNSS）已禁用。需要将蜂窝网络探测记录与位置关联，并获取 GNSS 详细信息。
 	\n\n是否立即启用？</string>
@@ -576,145 +309,18 @@
     <string name="not_supported_description">Network Survey 未从手机接收到原始 GNSS 测量值，而生成 GNSS GeoPackage/CSV 文件或通过 MQTT 流式传输 GNSS 记录需要这些测量值。有关详细信息和支持原始 GNSS 的设备列表，请参阅 Android 的 <a href="https://developer.android.com/guide/topics/sensors/gnss">原始 GNSS 测量值</a>指南。</string>
     <string name="remember_my_decision">不再询问我</string>
     <!-- GNSS 状态视图 -->
-<string name="gps_latitude_label">纬度：</string>
-    <string name="gps_longitude_label">经度：</string>
-    <string name="gps_fix_time_label">时间：</string>
-    <string name="gps_ttff_label">首次定位时间：</string>
-    <string name="gps_altitude_label">海拔：</string>
-    <string name="gps_altitude_msl_label">海拔（MSL）：</string>
-    <string name="gps_accuracy_label">预估精度：</string>
-    <string name="gps_hor_and_vert_accuracy_label">水平/垂直精度：</string>
-    <string name="gps_speed_label">速度：</string>
-    <string name="gps_speed_acc_label">速度精度：</string>
-    <string name="gps_bearing_label">方位角：</string>
-    <string name="gps_bearing_acc_label">方位角精度：</string>
-    <string name="gps_num_sats_label">卫星数：</string>
-    <string name="pdop_label">位置精度因子：</string>
-    <string name="hvdop_label">水平/垂直精度因子：</string>
-    <string name="gnss_not_available">全球导航卫星系统（GNSS）卫星不可用</string>
-    <string name="sbas_not_available">星基增强系统（SBAS）卫星不可用</string>
-    <plurals name="filter_signal_text">
-        <item quantity="other">显示 %1$d / %2$d 颗信号</item>
-    </plurals>
-    <string name="filter_showall">（显示全部）</string>
-    <string name="gps_error_time_title">您的 GNSS 时间错误</string>
-    <plurals name="gps_error_time_message">
-        <item quantity="other">设备的 GNSS 时间：\n\n%1$s\n\n…与您的系统时钟相差超过 %2$d 天。这可能是由 GPS 周数翻转问题引起的 - 详情请咨询设备制造商。更多信息请访问 https://bit.ly/gps-week-rollover。</item>
-    </plurals>
-    <string name="notification_title">%1$d/%2$d 颗卫星 | %3$d/%4$d 颗信号</string>
-    <string name="gps_content_description">GPS</string>
-    <string name="glonass_content_description">GLONASS</string>
-    <string name="galileo_content_description">Galileo</string>
-    <string name="qzss_content_description">QZSS</string>
-    <string name="beidou_content_description">北斗</string>
-    <string name="irnss_content_description">IRNSS</string>
-    <string name="waas_content_description">WAAS</string>
-    <string name="egnos_content_description">EGNOS</string>
-    <string name="gagan_content_description">GAGAN</string>
-    <string name="msas_content_description">MSAS</string>
-    <string name="sdcm_content_description">SDCM</string>
-    <string name="snas_content_description">SNAS</string>
-    <string name="saccsa_content_description">SACCSA</string>
-    <string name="southpan_content_description">SouthPAN</string>
-    <string name="id_column_label">ID</string>
-    <string name="gps_cn0_column_label">载噪比</string>
-    <string name="avg_cn0_label">平均</string>
-    <string name="menu_option_sort_by">排序方式</string>
-    <string name="menu_option_filter_content_description">筛选信号</string>
-    <string name="gps_elevation_column_label">仰角</string>
-    <string name="gps_azimuth_column_label">方位角</string>
-    <string name="flags_aeu_column_label">标志</string>
-    <string name="copied_to_clipboard">位置已复制到剪贴板</string>
     <string name="value_copied_to_clipboard">已复制到剪贴板</string>
-    <string name="filter_dialog_title">仅显示这些 GNSS</string>
-    <string name="save">保存</string>
-    <string name="sbas">SBAS</string>
     <string name="unknown">未知</string>
     <!-- GNSS 天空视图 -->
-<string name="sky_legend_title">图例</string>
-    <string name="sky_legend_shape_gnss_title">全球导航卫星系统（GNSS）</string>
-    <string name="sky_legend_shape_navstar">NAVSTAR GPS（美国）</string>
-    <string name="sky_legend_shape_glonass">GLONASS（俄罗斯）</string>
-    <string name="sky_legend_shape_galileo">Galileo（欧盟）</string>
-    <string name="sky_legend_shape_qzss">QZSS（日本）</string>
-    <string name="sky_legend_shape_beidou">北斗/COMPASS（中国）</string>
-    <string name="sky_legend_shape_irnss">IRNSS（印度）</string>
-    <string name="sky_legend_shape_sbas_title">星基增强系统（SBAS）</string>
-    <string name="sky_legend_shape_waas">WAAS（美国）</string>
-    <string name="sky_legend_shape_egnos">EGNOS（欧盟）</string>
-    <string name="sky_legend_shape_gagan">GAGAN（印度）</string>
-    <string name="sky_legend_shape_msas">MSAS（日本）</string>
-    <string name="sky_legend_shape_sdcm">SDCM（俄罗斯）</string>
-    <string name="sky_legend_shape_snas">SNAS（中国）</string>
-    <string name="sky_legend_shape_saccsa">SACCSA（国际民航组织）</string>
-    <string name="sky_legend_shape_southpan">SouthPAN（澳大利亚/新西兰）</string>
-    <string name="sky_legend_shape_availability_title">信号可用性</string>
-    <string name="sky_legend_shape_not_in_view">设备不可见</string>
-    <string name="sky_legend_shape_in_view">可见</string>
-    <string name="sky_legend_shape_used_in_fix">用于定位</string>
     <!-- 内容描述 -->
-<string name="lock">锁</string>
-    <string name="usa_flag">美国国旗</string>
-    <string name="russia_flag">俄罗斯国旗</string>
-    <string name="eu_flag">欧盟旗帜</string>
-    <string name="china_flag">中国国旗</string>
-    <string name="japan_flag">日本国旗</string>
-    <string name="india_flag">印度国旗</string>
-    <string name="icao_flag">国际民航组织旗帜</string>
-    <string name="southpan_flag">SouthPAN 旗帜</string>
-    <string name="circle">圆形</string>
-    <string name="square">方形</string>
-    <string name="triangle">三角形</string>
-    <string name="pentagon">五边形</string>
-    <string name="hexagon">六边形</string>
-    <string name="oval">椭圆形</string>
-    <string name="diamond">菱形</string>
-    <string name="empty_shape">空心形状</string>
-    <string name="filled_shape_no_border">实心无边框形状</string>
-    <string name="filled_shape_with_border">实心带边框形状</string>
-    <string name="gnss_nav_msg_status_loc_disabled">GNSS 提供程序或位置已禁用，启用前无更新</string>
-    <string name="gnss_nav_msg_status_not_supported">设备不支持跟踪 GNSS 导航消息</string>
-    <string name="gnss_nav_msg_status_ready">正在成功跟踪 GNSS 导航消息</string>
-    <string name="gnss_measurement_status_loc_disabled">GNSS 提供程序或位置已禁用，启用前无更新</string>
-    <string name="gnss_measurement_status_not_supported">设备不支持跟踪 GNSS 测量值</string>
-    <string name="gnss_measurement_status_ready">正在成功跟踪 GNSS 测量值</string>
-    <string name="gnss_status_unknown">未知状态回调</string>
     <string name="ok">确定</string>
-    <string name="channel">信道</string>
-    <string name="open_tower_map">打开基站地图</string>
-    <string name="qr_code">二维码</string>
-    <string name="open_wifi_spectrum">打开 Wi-Fi 频谱视图</string>
     <string name="cancel">取消</string>
     <!-- 探测监视器界面 -->
-<string name="survey_statistics_header">探测统计</string>
-    <string name="records_captured_label">已捕获记录</string>
-    <string name="help_dialog_title">了解记录计数</string>
-    <string name="help_dialog_total_count">本次测量任务已采集的记录总数。</string>
-    <string name="help_dialog_both_counts">• <b>已捕获记录：</b>正在保存到文件或发送到服务器的探测记录总数。包含所有数据，无论质量如何。\n\n• <b>待上传记录：</b>符合上传至众包数据库质量标准的数据。\n\n应用的筛选条件：\n  - GPS 精度 &lt; 100 米\n  - 设备在两次记录间移动距离 &gt; 35 米\n  - 记录必须包含完整的基站/网络信息\n\n为何存在差异？上传数据库需要高质量数据以确保基站/网络地图的准确性。</string>
-    <string name="help_dialog_upload_only">这显示已准备好上传到 OpenCelliD 和 BeaconDB 等众包数据库的记录。\n\n仅统计高质量记录：\n  - GPS 精度 &lt; 100 米\n  - 设备自上次位置后移动距离 &gt; 35 米\n  - 完整的基站/网络信息\n\n记录经过筛选以保证数据库质量。</string>
-    <string name="help_dialog_got_it">知道了</string>
     <!-- 电池优化 -->
-<string name="battery_optimization_title">重要提示：禁用电池优化</string>
-    <string name="battery_optimization_message">Android 的电池优化可能在采集时停止无线无忧，尤其是在屏幕关闭时。</string>
-    <string name="battery_optimization_recommendation">如需持续后台采集，请允许无线无忧不受电池限制地运行。</string>
-    <string name="battery_optimization_device_specific">设备特定说明：</string>
-    <string name="battery_optimization_dont_show_again">不再显示此消息</string>
-    <string name="battery_optimization_go_to_settings">前往设置</string>
-    <string name="battery_optimization_later">稍后</string>
-    <string name="battery_optimization_settings_summary_enabled">点击禁用电池优化以提高探测可靠性</string>
-    <string name="battery_optimization_settings_summary_disabled">电池优化已禁用 - 探测将可靠运行</string>
-    <string name="battery_optimization_settings_title">电池优化</string>
     <!-- 流队列管理 -->
 <string name="streaming_queue_limit_title">流队列限制</string>
     <string name="streaming_queue_limit_mdm_description">在暂停扫描前最大的待处理消息数。设置为 0 以禁用（无限制队列）。有效范围：0-100000。用于在网络连接较差时防止内存不足崩溃。</string>
     <!-- 队列限制警告对话框 -->
-<string name="disable_queue_limit_title">禁用队列限制？</string>
-    <string name="disable_queue_limit_message">当网络慢或不可用时，禁用队列限制将允许无限数量的消息排队。如果连接问题持续存在，这可能导致应用因内存耗尽而崩溃。\n\n您确定要禁用限制吗？</string>
-    <string name="disable_queue_limit_confirm">禁用</string>
-    <string name="high_queue_limit_title">队列限制过高</string>
-    <string name="high_queue_limit_message">超过 50,000 的队列限制可能会对某些设备造成内存压力。建议值为 20,000。\n\n继续使用此设置吗？</string>
-    <string name="high_queue_limit_use_recommended">使用推荐值</string>
-    <string name="high_queue_limit_keep_value">保留当前值</string>
     <!-- 电池管理 -->
 <string name="battery_pause_title">低电量时暂停扫描</string>
     <string name="battery_pause_description">滑动设置电池电量阈值，当电量达到该阈值时所有探测操作将暂停。设置为 0 可禁用暂停。充电后，当电池电量回升至该阈值以上时，操作将自动恢复。</string>
@@ -723,212 +329,33 @@
     <string name="battery_management_disabled_description">探测将持续运行直至电量耗尽</string>
     <string name="battery_pause_active_description">当电池电量降至 %1$d%% 或以下时，探测将暂停</string>
     <string name="battery_threshold_summary">当电池电量 ≤ %1$d%% 时暂停</string>
-    <string name="battery_status_paused_with_level">已暂停（电池：%1$d%% ≤ %2$d%%）</string>
     <string name="battery_paused_notification_text">探测已暂停 - 电池电量低（%1$d%%）</string>
-    <string name="battery_warning_title">电池警告</string>
-    <string name="battery_paused_title">探测已暂停 - 电池电量低</string>
-    <string name="battery_warning_message">电池电量接近暂停阈值（剩余 %1$d%%）</string>
-    <string name="battery_management_paused_description">为节省电池，所有探测操作已暂停。充电后，当电池电量回升至 %1$d%% 以上时，操作将自动恢复。</string>
     <!-- 显示设置 -->
-<string name="display_settings_category">显示设置</string>
-    <string name="measurement_units_title">测量单位</string>
     <!-- SSID 排除列表 -->
-<string name="ssid_exclusion_list_title">SSID 排除列表</string>
-    <string name="ssid_exclusion_list_description">管理要从探测数据中排除的 SSID</string>
-    <string name="ssid_exclusion_list_empty">未排除任何 SSID</string>
-    <string name="ssid_added_to_exclusion">已将“%1$s”添加到排除列表</string>
-    <string name="ssid_removed_from_exclusion">已从排除列表中移除“%1$s”</string>
-    <string name="ssid_already_excluded">“%1$s”已在排除列表中</string>
-    <string name="exclusion_list_full">排除列表已满（最多 30 个 SSID）</string>
-    <string name="add_ssid_manually">手动添加 SSID</string>
-    <string name="enter_ssid">输入 SSID</string>
-    <string name="remove">移除</string>
-    <string name="clear_all">全部清除</string>
-    <string name="confirm_clear_exclusion_list_title">清除排除列表</string>
-    <string name="confirm_clear_exclusion_list_message">您确定要从排除列表中移除所有 SSID 吗？</string>
-    <string name="wifi_exclusion_info">被排除的 SSID 将不会保存到文件或上传到数据库</string>
     <!-- 提供商颜色覆盖 -->
-<string name="provider_colors_category_title">提供商颜色</string>
-    <string name="provider_color_overrides_title">颜色覆盖</string>
-    <string name="provider_color_overrides_summary">为蜂窝网络提供商分配自定义颜色</string>
-    <string name="provider_color_overrides_info">在地图上自定义提供商颜色。您也可以点击基站详情中的提供商颜色点来直接设置颜色。</string>
-    <string name="provider_color_add_title">添加颜色覆盖</string>
-    <string name="provider_color_default_label">默认：%s</string>
-    <string name="provider_color_mcc_hint">MCC</string>
-    <string name="provider_color_mnc_hint">MNC</string>
-    <string name="provider_color_empty_state">暂无颜色覆盖。点击 + 添加，或在基站详情中点击提供商的颜色点。</string>
-    <string name="confirm_clear_overrides_title">清除所有覆盖？</string>
-    <string name="confirm_clear_overrides_message">这将重置所有提供商颜色为默认值。</string>
-    <string name="provider_color_reset_to_default">重置为默认</string>
-    <string name="mcc_mnc_format">MCC-MNC：%1$s-%2$s</string>
-    <string name="selected">已选中</string>
     <string name="navigate_back">返回</string>
     <!-- OUI 制造商查询 -->
-<string name="network_lookups_category">网络查询</string>
-    <string name="settings_oui_title">制造商查询</string>
-    <string name="settings_oui_summary">从 MAC 地址前缀识别设备制造商。将观察到的 24 位 OUI 前缀发送到后端 NS 服务。不存储任何扫描数据。</string>
-    <string name="settings_oui_mdm_description">启用后，应用将观察到的 24 位 OUI 前缀发送到后端 NS 服务，以便在 Wi-Fi 和蓝牙详情界面显示制造商信息。</string>
-    <string name="manufacturer_label">制造商</string>
-    <string name="manufacturer_brand">设备品牌</string>
-    <string name="manufacturer_service">服务供应商</string>
-    <string name="manufacturer_chipset">芯片组（OUI）</string>
-    <string name="manufacturer_loading">正在查询…</string>
-    <string name="manufacturer_all_unknown">无法识别</string>
-    <string name="manufacturer_randomized_bt">随机地址 - 无厂商</string>
-    <string name="manufacturer_randomized_wifi">随机 MAC - 无厂商</string>
-    <string name="manufacturer_unknown">未识别出厂商</string>
-    <string name="manufacturer_private">厂商已隐藏</string>
-    <string name="manufacturer_shared_block">共享厂商块</string>
-    <string name="manufacturer_offline">厂商 - 离线</string>
-    <string name="manufacturer_not_advertised">未通告</string>
-    <string name="manufacturer_none">无</string>
-    <string name="manufacturer_disabled_user">制造商查询已关闭 - 请在设置中启用</string>
-    <string name="manufacturer_disabled_mdm">制造商查询已被管理员禁用。</string>
-    <string name="manufacturer_lookup_disabled_short">查询已禁用</string>
-    <string name="manufacturer_sheet_title">关于制造商来源</string>
-    <string name="manufacturer_sheet_summary">我们从三个信号识别制造商。它们通常一致。</string>
-    <string name="manufacturer_sheet_brand">来自蓝牙广播的公司标识符。通常是销售该设备的公司，如 Apple 或 Samsung。</string>
-    <string name="manufacturer_sheet_service">来自设备广播的服务 UUID。通常是功能提供商，如 Google Nearby。</string>
-    <string name="manufacturer_sheet_chipset">来自 OUI（MAC 地址的前 24 位）。识别无线芯片制造商。可能与品牌不同。</string>
-    <string name="manufacturer_info_content_description">关于制造商来源</string>
-    <string name="manufacturer_disagreement_hint">关于此设备的来源信息不一致。点击信息图标了解原因。</string>
     <!-- PLMN 查询界面 -->
-<string name="plmn_lookup_drawer_title">PLMN 查询</string>
-    <string name="plmn_lookup_drawer_description">通过 MCC-MNC 或名称查询运营商和国家/地区</string>
-    <string name="plmn_mode_search">搜索</string>
-    <string name="plmn_mode_resolve">解析 MCC-MNC</string>
-    <string name="plmn_lookup_search_placeholder">国家/地区、运营商、ISO、MCC…</string>
-    <string name="plmn_clear_search_a11y">清除搜索</string>
-    <string name="plmn_lookup_results_meta_label">结果：</string>
-    <string name="plmn_lookup_live_label">实时搜索</string>
-    <string name="plmn_lookup_empty_line1">没有匹配的 PLMN。</string>
-    <string name="plmn_lookup_empty_line2">请尝试输入国家/地区名称、运营商品牌或 MCC</string>
-    <plurals name="plmn_lookup_n_operators">
-        <item quantity="other">%1$d 个运营商</item>
-    </plurals>
-    <string name="plmn_lookup_plmn_label">PLMN %1$s</string>
-    <string name="plmn_lookup_copied_toast">已复制 PLMN</string>
-    <string name="plmn_lookup_truncated_hint">仅显示前几条结果。请细化条件以缩小范围。</string>
-    <string name="plmn_lookup_offline">无法连接到查询服务。请检查您的网络连接。</string>
-    <string name="plmn_lookup_transient_failure">查询服务暂时不可用。请稍后重试。</string>
-    <string name="plmn_sort_mcc_mnc">MCC-MNC</string>
-    <string name="plmn_sort_country">国家/地区</string>
-    <string name="plmn_sort_provider">提供商</string>
-    <string name="plmn_sort_label">排序：%1$s</string>
-    <string name="plmn_sort_sheet_title">排序方式</string>
-    <string name="plmn_group_expand">展开运营商</string>
-    <string name="plmn_group_collapse">折叠运营商</string>
-    <string name="plmn_lookup_search_field_a11y">PLMN 搜索</string>
-    <string name="plmn_lookup_mcc_field_a11y">移动国家码</string>
-    <string name="plmn_lookup_mnc_field_a11y">移动网络码</string>
-    <string name="plmn_row_open_details">打开 PLMN 详情</string>
-    <string name="plmn_help_description">PLMN 字段信息</string>
     <!-- PLMN 详情界面 -->
-<string name="plmn_details_title">PLMN 详情</string>
-    <string name="plmn_details_no_value">-</string>
-    <string name="plmn_details_section_identifiers">标识符</string>
-    <string name="plmn_details_section_provider">提供商</string>
-    <string name="plmn_details_section_location">位置</string>
-    <string name="plmn_details_copied_toast">已复制到剪贴板</string>
-    <string name="plmn_field_plmn">PLMN</string>
-    <string name="plmn_field_mcc">MCC</string>
-    <string name="plmn_field_mnc">MNC</string>
-    <string name="plmn_field_tadig">TADIG</string>
-    <string name="plmn_field_brand">品牌</string>
-    <string name="plmn_field_operator">运营商</string>
-    <string name="plmn_field_brand_operator">品牌 / 运营商</string>
-    <string name="plmn_field_country">国家/地区</string>
-    <string name="plmn_field_region">地区</string>
-    <string name="plmn_subtitle_plmn">组合的 MCC+MNC 标识符</string>
-    <string name="plmn_subtitle_mcc">移动国家码</string>
-    <string name="plmn_subtitle_mnc">移动网络码</string>
-    <string name="plmn_subtitle_tadig">用于漫游结算的 GSMA 运营商标识符</string>
-    <string name="plmn_subtitle_brand">手机上显示的面向消费者的名称</string>
-    <string name="plmn_subtitle_operator">拥有网络的特许法人实体</string>
-    <string name="plmn_subtitle_brand_operator">消费者品牌和持牌运营商（此网络中相同）</string>
     <!-- PLMN 信息底部抽屉 -->
-<string name="plmn_info_sheet_title">关于 PLMN 字段</string>
-    <string name="plmn_info_section_plmn">PLMN</string>
-    <string name="plmn_info_plmn_desc">公共陆地移动网络。MCC + MNC 组合，用于全球唯一标识移动网络。</string>
-    <string name="plmn_info_section_codes">MCC 和 MNC</string>
-    <string name="plmn_info_mcc_desc">移动国家码。3 位数字，标识国家/地区（例如 310 代表美国，262 代表德国）。</string>
-    <string name="plmn_info_mnc_desc">移动网络码。2-3 位数字，标识国家/地区内的运营商。</string>
-    <string name="plmn_info_section_brand_operator">品牌与运营商的区别</string>
-    <string name="plmn_info_brand_label">品牌</string>
-    <string name="plmn_info_brand_desc">手机上可见的消费者品牌名称（例如 Verizon、T-Mobile、德国电信）。</string>
-    <string name="plmn_info_operator_label">运营商</string>
-    <string name="plmn_info_operator_desc">拥有频谱并运营网络的特许法人实体（例如 Verizon Wireless）。</string>
-    <string name="plmn_info_section_tadig">TADIG</string>
-    <string name="plmn_info_tadig_desc">转帐帐户数据交换组。5 字符的 GSMA 标识符（3 字符国家代码 + 2 字符运营商代码，例如 Verizon Wireless 的 USAVZ）。用于漫游结算文件；当 MCC/MNC 对发生变化或被共享时，可作为稳定的运营商键使用。</string>
     <!-- OUI 查询界面 -->
-<string name="oui_lookup_drawer_title">OUI 查询</string>
-    <string name="oui_lookup_drawer_description">查询 MAC 地址对应的制造商</string>
-    <string name="oui_lookup_search_placeholder">输入 MAC 地址</string>
-    <string name="oui_lookup_clear_content_description">清除 MAC 地址</string>
-    <string name="oui_lookup_search_content_description">搜索</string>
-    <string name="oui_lookup_empty_title">查询 MAC 地址</string>
-    <string name="oui_lookup_empty_body">输入前 6 个十六进制字符或完整地址以识别制造商。</string>
-    <plurals name="oui_lookup_partial_remaining">
-        <item quantity="other">还需要 %d 个十六进制字符</item>
-    </plurals>
-    <string name="oui_lookup_section_vendor">厂商</string>
-    <string name="oui_lookup_section_mac_address">MAC 地址</string>
-    <string name="oui_lookup_legend_oui">OUI 前缀</string>
-    <string name="oui_lookup_legend_nic">NIC 后缀</string>
-    <string name="oui_lookup_copy_vendor">复制厂商</string>
-    <string name="oui_lookup_copy_clip_label">厂商</string>
-    <string name="oui_lookup_copy_toast">厂商已复制</string>
-    <string name="oui_lookup_not_found_title">未找到厂商匹配</string>
-    <string name="oui_lookup_not_found_body">OUI 数据库中不存在此 OUI 前缀。</string>
-    <string name="oui_lookup_randomized_title">随机地址</string>
-    <string name="oui_lookup_randomized_body">本地管理位已设置，表明是随机（私有）MAC。设备为保护隐私会定期更换此类地址。</string>
-    <string name="oui_lookup_randomized_pill">随机化</string>
-    <string name="oui_lookup_loading_label">正在查询…</string>
-    <string name="oui_lookup_offline_title">查询不可用</string>
-    <string name="oui_lookup_offline_body">OUI 查询当前不可用。请重新连接后重试。</string>
-    <string name="oui_lookup_disabled_user_title">查询已禁用</string>
-    <string name="oui_lookup_disabled_user_body">OUI 查询已关闭。</string>
-    <string name="oui_lookup_disabled_user_action">在设置中启用</string>
-    <string name="oui_lookup_disabled_admin_title">查询已禁用</string>
-    <string name="oui_lookup_disabled_admin_body">OUI 查询已被设备管理员禁用。</string>
-    <string name="oui_lookup_private_title">私有厂商</string>
-    <string name="oui_lookup_private_body">该厂商已在 IEEE 注册，但请求了隐私保护。</string>
-    <string name="oui_lookup_shared_block_title">共享厂商块</string>
-    <string name="oui_lookup_shared_block_body">此前缀被多个小型厂商块共享。仅凭 OUI 无法识别具体厂商。</string>
     <!-- 业务模块拓展 -->
     <string name="eng_param_title">工参管理</string>
-    <string name="eng_param_description">导入和管理基站工参数据</string>
-    <string name="speed_test_title">网络测速</string>
-    <string name="speed_test_description">HTTP/FTP/WebDAV 速率测试</string>
     <!-- 网络技术卡片 -->
-    <string name="network_technology_title">网络技术</string>
-    <string name="network_technology_icon_description">网络技术信息</string>
     <string name="ca_multi_bandwidths">系统上报带宽 · %1$d 路 · %2$s MHz（未区分 RAT，非激活证实）</string>
     <string name="ca_lte_cellinfo">LTE CA（CellInfo 辅载波）· %1$d 个载波</string>
     <string name="ca_nr_cellinfo">NR CA（CellInfo 辅载波）· %1$d 个载波</string>
     <string name="ca_endc_cellinfo">EN-DC（CellInfo 辅载波）· %1$d 路</string>
     <string name="ca_lte_b193">LTE 辅载波（B193）· %1$d 个</string>
     <string name="ca_lte_b184">LTE 辅载波（B184 每 slot 状态）· %1$d/%2$d 已激活</string>
-    <string name="network_technology_explanation">这些字段描述手机当前正在使用的技术。\n\n大号文字是当前所在的网络：无线接入技术（RAT），以及 5G 是独立组网（SA，NR 单独使用）还是非独立组网（NSA，NR 叠加在 LTE 锚点上）。\n\n语音（Voice）标签是承载通话的技术；Wi-Fi 通话会被直接识别，而 VoLTE 和 VoNR 是推断出来的，因为 Android 不向应用开放这些信息。\n\n数据（Data）标签是承载数据的无线接入技术（RAT），通常与大号文字一致。\n\n品牌（Branding）标签是运营商在状态栏图标上使用的名称（例如在 4G 网络上显示 5G）。它只是营销标识，并非真实 RAT，运营商未使用时显示“无”。</string>
-    <string name="card_title_nr_details">5G NR 辅小区</string>
-    <string name="nr_secondary_cell_subtitle">手机在主小区之外同时使用的 5G 载波</string>
     <string name="nr_secondary_info_description">NR 辅小区术语信息</string>
     <string name="voice_bearer_wifi_calling">Wi-Fi 通话</string>
     <!-- 定位提示 -->
-    <string name="location_services_disabled_title">位置服务已关闭</string>
-    <string name="location_services_disabled_message">位置服务已关闭。开启后即可在地图上显示您的位置。</string>
     <string name="enable_gps_title">开启定位</string>
-    <string name="nr_idle_badge">空闲</string>
-    <string name="upload_log">上传日志</string>
     <string name="tool_signaling_title">信令</string>
-    <string name="tool_signaling_description">查看 Root 采集的 RRC、NAS、IMS 信令，以及由此生成的过程事件</string>
-    <string name="diag_message_detail">信令详情</string>
     <string name="diag_serving">服务小区测量</string>
-    <string name="diag_radio">射频与波束</string>
-    <string name="diag_rach">随机接入</string>
     <string name="diag_nas">NAS 网络配置</string>
     <string name="diag_throughput">吞吐率</string>
-    <string name="diag_app_traffic_scope">APP 为整机蜂窝 IP 流量。</string>
     <string name="diag_scheduling">物理层调度</string>
     <string name="diag_duplex_mode">双工模式</string>
     <string name="diag_ssb_period">SSB 周期</string>
@@ -952,8 +379,7 @@
     <string name="diag_bwp_rbs">起始 RB %1$d · %2$d RB</string>
     <string name="diag_max_dl_layers">最大下行层数</string>
     <string name="diag_last_nr_rar_ta">最近 NR 随机接入 TA</string>
-    <string name="diag_ims">IMS / VoLTE / VoNR</string>
-    <string name="diag_no_metrics">等待设备上报可解析的数据</string>
+    <string name="diag_last_lte_rar_ta">最近 LTE 随机接入 TA</string>
     <string name="diag_no_messages">暂未收到信令</string>
     <string name="diag_waiting_modem_packets">已连接 DIAG，正在等待基带数据</string>
     <string name="diag_modem_wait_timed_out">DIAG 已连接，暂未收到可用的基带数据。</string>
@@ -969,31 +395,13 @@
     <string name="diag_error_code">诊断错误码 %1$d</string>
     <string name="diag_pause">停止基带监听</string>
     <string name="diag_retry">重新检测 Root</string>
-    <string name="diag_clear">清空列表</string>
-    <string name="diag_root_source">Root · DIAG</string>
     <string name="diag_band">频段</string>
-    <string name="diag_show_advanced">展开高级参数</string>
-    <string name="diag_hide_advanced">收起高级参数</string>
     <string name="diag_decode_incomplete">解码不完整</string>
     <string name="diag_filter_all">全部</string>
     <string name="diag_session_purpose">会话用途</string>
     <string name="diag_session_ims">IMS</string>
     <string name="diag_session_data">数据</string>
-    <string name="diag_state_unknown">未知</string>
-    <string name="diag_ims_registration">IMS 注册</string>
-    <string name="diag_ims_registered">已注册</string>
-    <string name="diag_ims_registered_inferred">已注册（推断）</string>
-    <string name="diag_ims_deregistered">已注销</string>
-    <string name="diag_ims_registration_failed">注册失败</string>
-    <string name="diag_ims_bearer">IMS 承载</string>
-    <string name="diag_ims_bearer_active">已建立</string>
-    <string name="diag_ims_bearer_unobserved">未观测到</string>
     <string name="diag_ims_inferred">由 QoS 推断</string>
-    <string name="diag_ims_call">通话状态</string>
-    <string name="diag_ims_calling">呼叫中</string>
-    <string name="diag_ims_alerting">振铃中</string>
-    <string name="diag_ims_connected">通话中</string>
-    <string name="diag_ims_idle">空闲</string>
     <string name="diag_show_paging">显示 Paging</string>
     <string name="diag_hide_paging">隐藏 Paging</string>
     <string name="diag_paging_hidden_count">Paging 已隐藏 %1$d 条</string>
@@ -1004,7 +412,6 @@
     <string name="diag_detail_previous">上一条</string>
     <string name="diag_detail_next">下一条</string>
     <string name="diag_quantity_index">索引 %1$d</string>
-    <string name="diag_neighbor_channel_unknown">频点未上报</string>
     <string name="signal_bar_colors">信号柱颜色</string>
     <string name="signal_bar_colors_subtitle">设置 NR 和 LTE 的分段阈值与颜色</string>
     <string name="signal_bar_pick_color">选择信号柱颜色</string>
@@ -1019,9 +426,6 @@
     <string name="diag_filter_lte">LTE</string>
     <string name="diag_filter_rrc">RRC</string>
     <string name="diag_follow_latest">跟随</string>
-    <string name="diag_serving_neighbors">服务小区与邻区</string>
-    <string name="diag_more_neighbors">展开其余 %1$d 个邻区</string>
-    <string name="diag_fewer_neighbors">收起邻区</string>
     <string name="diag_parameter">参数</string>
     <string name="diag_uplink">上行</string>
     <string name="diag_downlink">下行</string>
@@ -1033,18 +437,15 @@
     <string name="cell_uplink_reference_frequency">上行参考频率</string>
     <string name="diag_frequency_label">频率</string>
     <string name="diag_cell_details">小区详情</string>
-    <string name="diag_layers">传输层数</string>
     <string name="diag_mimo_layers">MIMO 传输层数</string>
     <string name="diag_mimo_tx_mode">MIMO 发射模式</string>
     <string name="diag_initial_bwp_cp">CP Type（初始 BWP）</string>
     <string name="diag_retransmission">重传字节占比</string>
-    <string name="diag_last_rach">最近一次接入事件</string>
     <string name="diag_clear_short">清空</string>
     <string name="diag_message_options">信令筛选与采集</string>
     <string name="diag_show_diagnostics">显示未知报文</string>
     <string name="diag_hide_diagnostics">隐藏未知报文</string>
     <string name="diag_search_messages">按消息名称搜索</string>
-    <string name="diag_message_count">显示 %1$d / 共 %2$d 条</string>
     <string name="diag_neighbor_count">邻区 %1$d</string>
     <string name="diag_neighbor_expired">邻区测量已过期，不能当成没有邻区</string>
     <string name="diag_neighbor_cell_changed">服务小区已变化，正在等待新的邻区</string>
@@ -1063,7 +464,6 @@
     <string name="diag_no_events">暂无过程事件</string>
     <string name="diag_search_events">搜索事件</string>
     <string name="diag_event_evidence">证据</string>
-    <string name="diag_event_non_claim">不构成</string>
     <string name="diag_event_linked_missing">有一条关联信令已不在当前会话列表中</string>
     <string name="diag_open_linked_message">打开信令 · %1$s</string>
     <string name="diag_phase_request">请求</string>
@@ -1150,8 +550,6 @@
     <string name="diag_nc_bye_abnormal_is_heuristic">掉话是根据 SIP Reason 文本做的启发式判断（RTP、超时或若干 cause）。不是运营商掉话计数。</string>
     <string name="diag_nc_not_a_success_rate">这里只记录一次过程，不展示成功率。</string>
     <string name="diag_no_matching_messages">当前筛选下没有信令</string>
-    <string name="diag_packet_header">信令报头</string>
-    <string name="diag_decoded_message">消息结构</string>
     <string name="diag_identity_masked">标识已隐藏</string>
     <string name="diag_paging_unsupported">这条寻呼的记录列表暂无法解析</string>
     <string name="diag_paging_extension">nonCriticalExtension：存在</string>
@@ -1161,12 +559,6 @@
     <string name="diag_copy_raw_truncated">复制码流（前 16 KB）</string>
     <string name="diag_copy_raw_private_warning">原始码流无法屏蔽，可能包含 IMSI、TMSI、电话号码等身份信息。仍要复制吗？</string>
     <string name="diag_close">关闭</string>
-    <string name="diag_waiting_data">等待数据</string>
-    <string name="diag_last_observed">上次上报 %1$s</string>
-    <string name="diag_previous_sample">* 为上次上报的速率</string>
-    <string name="diag_schedule_previous">部分参数显示上次上报的数值</string>
-    <string name="diag_mac_ul_tb_scope">MAC 上行按新传传输块字节数统计，含填充。</string>
-    <string name="diag_mac_dl_tb_scope">MAC 下行按 CRC 通过的传输块字节数统计，含填充。</string>
     <string name="diag_neighbors">邻区测量</string>
     <string name="diag_partial_decode">部分测量字段暂无法解析</string>
     <string name="diag_settings_group">诊断</string>
@@ -1186,9 +578,7 @@
     <string name="diag_export_privacy_body">将导出本机已保存的各段，而不是只导出最新一份。QMDL 和 DLF 都含完整 RRC、NAS 以及可能的 SIP 报文和标识。导出时会一并带上该任务已有的位置侧车（GPX、CQT 测点和楼层图文件）。请只保留在本机，不要分享。</string>
     <string name="diag_open_related_message">查看关联信令</string>
     <string name="diag_event_cell_change">服务小区变化</string>
-    <string name="diag_qmdl_starting">正在开始录制 QMDL…</string>
     <string name="diag_qmdl_recording">正在录制 %1$s · %2$d 包 · %3$s</string>
-    <string name="diag_qmdl_stopping">正在结束 QMDL 录制…</string>
     <string name="diag_qmdl_saved">录制已保存</string>
     <string name="diag_qmdl_limit">录制已达到 128 MB</string>
     <string name="diag_qmdl_interrupted">录制已中断</string>
@@ -1197,10 +587,6 @@
     <string name="diag_qmdl_exported">已导出原始记录</string>
     <string name="diag_qmdl_exporting">正在导出原始记录 · %1$d%%</string>
     <string name="diag_qmdl_export_failed">原始记录导出失败</string>
-    <string name="diag_air_starting">正在开始录制 %1$s…</string>
-    <string name="diag_air_stopping">正在结束 %1$s 录制…</string>
-    <string name="diag_control_hint">「开始录制」和「停止录制」只开关空口文件，开始前要选择 QMDL 或 DLF。「停止基带监听」会停掉整个 DIAG，不是只暂停写文件。</string>
-    <string name="diag_record_needs_task">没有进行中的测试任务时不能开始录制。实时查看也不会新建空口文件。</string>
     <string name="diag_export_subtitle">近期信令和解析状态</string>
     <string name="diag_export_explanation">将近期诊断记录保存为 JSONL 文件。常规导出已省略用户及小区标识。原始 QMDL 不会脱敏。</string>
     <string name="diag_export_include_mr">包含少量测量原始样本（MR、DIAG 邻区包，可能含小区标识）</string>
@@ -1208,7 +594,6 @@
     <string name="diag_export_saved">诊断日志已保存</string>
     <string name="diag_export_failed">诊断日志保存失败</string>
     <string name="diag_neighbor_distance">%1$d 米</string>
-    <string name="diag_neighbor_beam_sinr">%1$s 波束 SINR</string>
     <string name="diag_neighbor_android_source">Android 系统</string>
     <string name="diag_mr_failed">这条 MR 的测量字段未能解析。可导出诊断日志排查。</string>
     <string name="diag_mr_no_neighbors">本条 MR 未上报邻区测量</string>
@@ -1218,13 +603,10 @@
 
     <string name="diag_bg_notification_listening">正在监听基带数据</string>
     <string name="diag_bg_stop">停止基带监听</string>
-    <string name="diag_bg_title">后台采集</string>
-    <string name="diag_bg_subtitle">切到后台或熄屏后继续基带监听。这项设置不会开始空口录制。</string>
     <string name="diag_overlay_title">采集悬浮窗</string>
     <string name="diag_overlay_subtitle">显示可拖动的小型状态窗。需要系统“显示在其他应用上层”权限，应用不会自动跳转设置页。</string>
     <string name="diag_overlay_need_permission">在系统设置中允许“显示在其他应用上层”之前，悬浮窗不会开启。本应用不会自动打开该页面。</string>
     <string name="diag_overlay_open_settings">打开系统设置</string>
-    <string name="diag_overlay_collecting">采集中</string>
     <string name="diag_overlay_dropped">解码丢弃：%1$d</string>
     <string name="diag_overlay_show_rf">显示无线测量</string>
     <string name="diag_overlay_show_ims">显示 IMS 状态</string>
@@ -1248,7 +630,6 @@
     <string name="diag_capability_telephony">Android 信号</string>
     <string name="diag_capability_root">Root</string>
     <string name="diag_capability_diag">高通 DIAG</string>
-    <string name="diag_capability_ims">IMS 来源</string>
     <string name="diag_capability_lock">锁频</string>
     <string name="diag_cap_available">可用</string>
     <string name="diag_cap_degraded">受限</string>
@@ -1272,7 +653,6 @@
     <string name="diag_reason_no_samsung_ims_tags">未观察到三星 IMS 日志标签</string>
     <string name="diag_reason_no_backend">没有实现对应后端</string>
     <string name="diag_reason_logcat_exited">logcat 读取进程已退出，将重新连接</string>
-    <string name="diag_ims_providers">IMS：%1$s</string>
     <string name="diag_ims_line">IMS · %1$s</string>
     <string name="diag_ims_headline_unknown_samsung_ready">未知 · 三星日志源已就绪，尚未观测到注册证据</string>
     <string name="diag_ims_headline_unknown_waiting">未知 · 等待注册证据</string>
@@ -1292,7 +672,6 @@
     <string name="diag_ims_call_calling">正在呼出</string>
     <string name="diag_ims_call_alerting">振铃中</string>
     <string name="diag_ims_call_connected">通话中</string>
-    <string name="diag_overlay_task_collecting">采集数据中</string>
     <string name="diag_overlay_task_open">任务进行中</string>
     <string name="diag_overlay_recording">正在录制原始记录</string>
     <string name="diag_overlay_listening">实时查看</string>

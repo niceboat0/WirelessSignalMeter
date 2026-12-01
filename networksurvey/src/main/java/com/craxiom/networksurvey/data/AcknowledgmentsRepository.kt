@@ -73,17 +73,6 @@ class AcknowledgmentsRepository {
             )
             add(
                 LibraryAcknowledgment(
-                    name = "Retrofit",
-                    author = "Square",
-                    description = "Type-safe HTTP client for Android",
-                    sourceUrl = "https://github.com/square/retrofit",
-                    licenseName = "Apache License 2.0",
-                    licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",
-                    category = LibraryCategory.CORE_LIBRARIES
-                )
-            )
-            add(
-                LibraryAcknowledgment(
                     name = "OkHttp",
                     author = "Square",
                     description = "HTTP client for network requests",
@@ -174,32 +163,10 @@ class AcknowledgmentsRepository {
             )
             add(
                 LibraryAcknowledgment(
-                    name = "Vico Charts",
-                    author = "Patryk Goworowski and Patrick Michalik",
-                    description = "Compose chart library for data visualization",
-                    sourceUrl = "https://github.com/patrykandpatrick/vico",
-                    licenseName = "Apache License 2.0",
-                    licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",
-                    category = LibraryCategory.UI_LIBRARIES
-                )
-            )
-            add(
-                LibraryAcknowledgment(
                     name = "RoundedProgressBar",
                     author = "Mack Hartley",
                     description = "Customizable circular progress bars",
                     sourceUrl = "https://github.com/MackHartley/RoundedProgressBar",
-                    licenseName = "Apache License 2.0",
-                    licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",
-                    category = LibraryCategory.UI_LIBRARIES
-                )
-            )
-            add(
-                LibraryAcknowledgment(
-                    name = "Android FlexboxLayout",
-                    author = "Google",
-                    description = "Flexible box layout for Android",
-                    sourceUrl = "https://github.com/google/flexbox-layout",
                     licenseName = "Apache License 2.0",
                     licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",
                     category = LibraryCategory.UI_LIBRARIES
@@ -235,28 +202,6 @@ class AcknowledgmentsRepository {
                     author = "Apache Software Foundation",
                     description = "Network protocol clients for test task transfers",
                     sourceUrl = "https://github.com/apache/commons-net",
-                    licenseName = "Apache License 2.0",
-                    licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",
-                    category = LibraryCategory.UTILITY_LIBRARIES
-                )
-            )
-            add(
-                LibraryAcknowledgment(
-                    name = "SnakeYAML",
-                    author = "SnakeYAML Contributors",
-                    description = "YAML processor for Java",
-                    sourceUrl = "https://bitbucket.org/snakeyaml/snakeyaml",
-                    licenseName = "Apache License 2.0",
-                    licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",
-                    category = LibraryCategory.UTILITY_LIBRARIES
-                )
-            )
-            add(
-                LibraryAcknowledgment(
-                    name = "ZXing",
-                    author = "ZXing Authors",
-                    description = "Barcode and QR code scanning library",
-                    sourceUrl = "https://github.com/zxing/zxing",
                     licenseName = "Apache License 2.0",
                     licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",
                     category = LibraryCategory.UTILITY_LIBRARIES

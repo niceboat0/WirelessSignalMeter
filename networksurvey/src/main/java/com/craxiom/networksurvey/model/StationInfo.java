@@ -248,22 +248,4 @@ public class StationInfo {
     public void setTimestamp(long timestamp) {
         this.timestamp = timestamp;
     }
-
-    public String getOperatorName() {
-        return OperatorUtil.name((int)this.mcc, (int)this.mnc);
-    }
-
-    public String getOperatorShortName() {
-        return OperatorUtil.shortName((int)this.mcc, (int)this.mnc);
-    }
-
-    public String getFrequencyDisplay() {
-        if (this.frequencyGHz <= 0.0) {
-            return "";
-        }
-        if (this.frequencyGHz >= 1.0) {
-            return String.format(Locale.US, "%.2fGHz", this.frequencyGHz);
-        }
-        return String.format(Locale.US, "%.0fMHz", this.frequencyGHz * 1000.0);
-    }
 }

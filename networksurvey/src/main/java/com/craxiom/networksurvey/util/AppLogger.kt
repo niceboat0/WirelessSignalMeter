@@ -105,32 +105,6 @@ object AppLogger {
         write("D", tag, msg, throwable)
     }
 
-    /** 生成设备信息文本（版本/机型/API/日志文件路径），供日志上传附带上报。 */
-    @JvmStatic
-    fun deviceInfo(context: Context): String {
-        var versionName: String? = null
-        var versionCode = 0L
-        try {
-            val pi = context.packageManager.getPackageInfo(context.packageName, 0)
-            versionName = pi.versionName
-            versionCode = pi.longVersionCode
-        } catch (_: Throwable) {
-        }
-        val path = try { logFile?.path } catch (_: Throwable) { null } ?: "N/A"
-        val pageSize = runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) }.getOrDefault(-1L)
-        return buildString {
-            append("\n            ========== 设备信息 ==========\n")
-            append("            App 版本 : ").append(versionName ?: "?").append(" (").append(versionCode).append(")\n")
-            append("            设备     : ").append(Build.BRAND).append(" ").append(Build.MODEL).append("\n")
-            append("            Android  : API ").append(Build.VERSION.SDK_INT).append("\n")
-            append("            ABI      : ").append(Build.SUPPORTED_ABIS.joinToString()).append("\n")
-            append("            Page size: ").append(pageSize).append(" bytes\n")
-            append("            日志文件 : ").append(path).append("\n")
-            append("            导出时间 : ").append(LocalDateTime.now().format(dateFormat)).append("\n")
-            append("            =============================\n")
-        }
-    }
-
     private fun logPreviousExit(context: Context) {
         try {
             val exit = context.getSystemService(ActivityManager::class.java)
@@ -213,13 +187,6 @@ object AppLogger {
                 JSONObject().put("class", cause.javaClass.name)
                     .put("frames", JSONArray(cause.stackTrace.take(12).map { it.toString() }))
             }.toList()))
-
-    /** 日志文件字节数（供 UI 提示），无则 0。 */
-    @JvmStatic
-    fun logSize(): Long {
-        val file = try { logFile } catch (_: Throwable) { null } ?: return 0L
-        return try { if (file.exists()) file.length() else 0L } catch (_: Throwable) { 0L }
-    }
 
     /** 写日志：时间 + 级别/标签 + 消息（+ 异常堆栈），追加到 app.log，超限截断。 */
     @Synchronized

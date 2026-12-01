@@ -4,12 +4,8 @@ import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
 import android.os.Build;
-import android.os.Bundle;
 
 import androidx.annotation.NonNull;
-
-import java.util.Set;
-import java.util.concurrent.CopyOnWriteArraySet;
 
 import timber.log.Timber;
 
@@ -24,7 +20,6 @@ import timber.log.Timber;
 public class GpsListener implements LocationListener
 {
     public static final long LOCATION_AGE_THRESHOLD_MS = 60_000L;
-    private final Set<LocationListener> listeners = new CopyOnWriteArraySet<>();
 
     private Location latestLocation;
     private Runnable gnssTimeoutCallback;
@@ -51,34 +46,6 @@ public class GpsListener implements LocationListener
         gnssTimeoutCallback = null;
     }
 
-    /**
-     * Registers a listener for notifications when different location events occur.
-     *
-     * @param listener The location listener to register.
-     * @since 1.6.0
-     */
-    public void registerListener(LocationListener listener)
-    {
-        if (listener != null)
-        {
-            listeners.add(listener);
-        }
-    }
-
-    /**
-     * Unregisters a location listener.
-     *
-     * @param listener The listener to unregister.
-     * @since 1.6.0
-     */
-    public void unregisterListener(LocationListener listener)
-    {
-        if (listener != null)
-        {
-            listeners.remove(listener);
-        }
-    }
-
     @Override
     public void onLocationChanged(@NonNull Location location)
     {
@@ -86,35 +53,9 @@ public class GpsListener implements LocationListener
     }
 
     @Override
-    public void onStatusChanged(String provider, int status, Bundle extras)
-    {
-        for (LocationListener listener : listeners)
-        {
-            try
-            {
-                listener.onStatusChanged(provider, status, extras);
-            } catch (Throwable t)
-            {
-                Timber.e(t, "Unable to notify a LocationListener because of an exception");
-            }
-        }
-    }
-
-    @Override
     public void onProviderEnabled(@NonNull String provider)
     {
         Timber.i("Location Provider (%s) has been enabled", provider);
-
-        for (LocationListener listener : listeners)
-        {
-            try
-            {
-                listener.onProviderEnabled(provider);
-            } catch (Throwable t)
-            {
-                Timber.e(t, "Unable to notify a LocationListener because of an exception");
-            }
-        }
     }
 
     @Override
@@ -123,17 +64,6 @@ public class GpsListener implements LocationListener
         Timber.i("Location Provider (%s) has been disabled", provider);
 
         if (LocationManager.GPS_PROVIDER.equals(provider)) updateLocation(null);
-
-        for (LocationListener listener : listeners)
-        {
-            try
-            {
-                listener.onProviderDisabled(provider);
-            } catch (Throwable t)
-            {
-                Timber.e(t, "Unable to notify a LocationListener because of an exception");
-            }
-        }
     }
 
     public synchronized Location getLatestLocation()
@@ -171,17 +101,6 @@ public class GpsListener implements LocationListener
             if (gnssTimeoutCallback != null)
             {
                 gnssTimeoutCallback.run();
-            }
-        }
-
-        for (LocationListener listener : listeners)
-        {
-            try
-            {
-                listener.onLocationChanged(newLocation);
-            } catch (Throwable t)
-            {
-                Timber.e(t, "Unable to notify a LocationListener because of an exception");
             }
         }
     }

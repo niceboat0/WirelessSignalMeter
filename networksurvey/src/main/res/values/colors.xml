@@ -1,57 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- 浅色主题色板(Light)；深色见 values-night/colors.xml -->
-    <color name="colorPrimary">#4CAF50</color>
     <color name="colorAccent">#03A9F4</color>
-    <color name="colorBackground">#F5FAFD</color>
-    <color name="colorCardDark">#FFFFFF</color>
-    <color name="colorCardDarkTitle">#6603A9F4</color>
-    <color name="colorAccentFaded">#6603A9F4</color>
-    <color name="activeTabColor">#171C1F</color>
-    <color name="inactiveTabColor">#606060</color>
-    <color name="fadedGrayColor">#60A2A2A2</color>
-    <color name="signalBarBackground">#00FFFFFF</color>
-    <color name="connectionStatusDisconnected">#A21919</color>
-    <color name="connectionStatusConnecting">#FF6D00</color>
-    <color name="connectionStatusConnected">#00912F</color>
-    <color name="body_text_2_light">#8a000000</color>
-    <color name="body_text_1_dark">#deffffff</color>
-    <color name="normalText">#171C1F</color>
     <color name="fadedText">#6E6E6E</color>
-    <color name="alert_red">#A21919</color>
-    <color name="rssi_green">#388E3C</color>
-    <color name="rssi_yellow">#FBC02D</color>
     <color name="rssi_orange">#F57C00</color>
-    <color name="rssi_red">#D32F2F</color>
-    <color name="rssi_deep_red">#D50000</color>
-    <color name="not_in_view_sat">#40000000</color>
-    <color name="gray">#ff888888</color>
-    <color name="red">#d50000</color>
-    <color name="yellow">#ffb300</color>
-    <color name="green">#009d00</color>
-    <color name="cn0_meter_border">@color/body_text_2_light</color>
-    <color name="general_tower_dark">#DEE3E6</color>
-    <color name="serving_cell_dark">#4DA6FF</color>
-    <color name="general_tower_light">#606060</color>
-    <color name="serving_cell_light">#005CBF</color>
-    <color name="serving_cell_line">#80CFFF</color>
-    <color name="coverage_circle_red">#FF4444</color>
-    <color name="coverage_circle_green">#4CAF50</color>
-    <color name="coverage_circle_orange">#FF9800</color>
-    <color name="coverage_circle_purple">#9C27B0</color>
-    <color name="coverage_circle_yellow">#FFEB3B</color>
-    <color name="coverage_circle_cyan">#00BCD4</color>
-    <color name="coverage_circle_white">#FFFFFF</color>
-    <color name="airtag_purple">#BA68C8</color>
-    <color name="battery_warning_background">#FFF8E1</color>
-    <color name="battery_paused_background">#FFEBEE</color>
-    <color name="battery_warning_text">#E65100</color>
-    <color name="battery_paused_text">#C62828</color>
-    <color name="battery_icon_warning">#FF6F00</color>
-    <color name="battery_icon_paused">#D32F2F</color>
-    <color name="queue_paused_background">#FFF3E0</color>
-    <color name="queue_paused_text">#E65100</color>
-    <color name="queue_paused_icon">#FF6D00</color>
     <color name="md_theme_primary">#0F6681</color>
     <color name="md_theme_onPrimary">#FFFFFF</color>
     <color name="md_theme_primaryContainer">#BCE9FF</color>
@@ -103,29 +55,17 @@
     <!-- Seed 主题色（浅色）：用于 ThemeColorResolver 动态着色 XML 层控件，与 Compose seed 一致 -->
     <color name="seed_teal_primary">#0F6681</color>
     <color name="seed_teal_primary_dark">#20A1C7</color>
-    <color name="seed_teal_container">#6603A9F4</color>
-    <color name="seed_teal_container_dark">#6630A9C7</color>
 
     <color name="seed_blue_primary">#1565C0</color>
     <color name="seed_blue_primary_dark">#90CAF9</color>
-    <color name="seed_blue_container">#66D6E4FF</color>
-    <color name="seed_blue_container_dark">#66004A8A</color>
 
     <color name="seed_green_primary">#2E7D32</color>
     <color name="seed_green_primary_dark">#9ED9A1</color>
-    <color name="seed_green_container">#66B9F0BB</color>
-    <color name="seed_green_container_dark">#661B5E20</color>
 
     <color name="seed_purple_primary">#7B1FA2</color>
     <color name="seed_purple_primary_dark">#CFBCF2</color>
-    <color name="seed_purple_container">#66E9DDFF</color>
-    <color name="seed_purple_container_dark">#665B1E7E</color>
 
     <color name="seed_orange_primary">#E65100</color>
     <color name="seed_orange_primary_dark">#FFB591</color>
-    <color name="seed_orange_container">#66FFDBC7</color>
-    <color name="seed_orange_container_dark">#667A3900</color>
 
-    <color name="seed_on_container">#FFFFFF</color>
-    <color name="seed_on_container_dark">#FFFFFF</color>
 </resources>

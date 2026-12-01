@@ -125,13 +125,25 @@ internal fun RootSignalScreen(
     androidCells: CellularViewModel,
     isSignalTab: Boolean,
 ) {
-    val records = remember(state.records) { state.records.groupBy { it.type } }
-    val servingRecords = records["serving"].orEmpty()
-    val serving = remember(servingRecords) { servingRecords.associateBy { it.data.optString("rat") } }
+    val allRecords = remember(state.records) { state.records.groupBy { it.type } }
     val systemProtocol by androidCells.servingCellProtocol.observeAsState(CellularProtocol.NONE)
     val androidLte = androidCells.lteServingCell.observeAsState().value?.takeIf { systemProtocol == CellularProtocol.LTE }
     val androidNr = androidCells.nrServingCell.observeAsState().value
         ?.takeIf { systemProtocol == CellularProtocol.NR || systemProtocol == CellularProtocol.LTE }
+    val allServing = allRecords["serving"].orEmpty()
+    val matchedServing = allServing.filter {
+        when (it.data.optString("rat")) {
+            "LTE" -> androidLte?.matches(it.data, "arfcn") == true
+            "NR" -> androidNr?.matches(it.data) == true
+            else -> false
+        }
+    }.maxByOrNull { it.id } ?: allServing.maxByOrNull { it.id }
+    val radioSim = matchedServing?.data?.diagSim() ?: 0
+    val records = remember(allRecords, radioSim) {
+        allRecords.mapValues { (_, rows) -> rows.filter { it.data.diagSim() == radioSim } }
+    }
+    val servingRecords = records["serving"].orEmpty()
+    val serving = remember(servingRecords) { servingRecords.associateBy { it.data.optString("rat") } }
     val now = SystemClock.elapsedRealtime()
     // The collector republishes both serving snapshots. Use the age of the modem observation when only one RAT is live.
     val liveDiagRat = serving.entries.filter { (_, record) ->
@@ -300,7 +312,7 @@ internal fun RootSignalScreen(
                 state.cachedMeasureIds, cellChangedAt)
         }
         item("trend:$rat") {
-            CellularChartComponent(viewModel = chartFor(rat))
+            CellularChartComponent(viewModel = chartFor(rat), active = isSignalTab)
         }
         item("cell-details:$rat") {
             SignalParameterCard(
@@ -308,7 +320,7 @@ internal fun RootSignalScreen(
                 servingCellFields(identity, servingData, records, details = true, sinrChains = servingSinrChains),
             )
         }
-        item("nas:$rat") { NasConfiguration(rat, records) }
+        item("nas:$rat") { NasConfiguration(rat, allRecords) }
         item("throughput:$rat") { LayerThroughput(rat, records, identity, isSignalTab) }
         item("scheduling:$rat") { PhysicalScheduling(rat, identity, servingData, records) }
     }
@@ -421,27 +433,52 @@ internal fun nasQualityValues(nr: Boolean, session: DiagRecord?, reports: List<D
     return qualities.toMap().toSortedMap().values.distinct()
 }
 
+internal fun nasAmbrFields(nr: Boolean, data: JSONObject?): List<DiagField> =
+    data.fixedSignalFields(listOf("ambr_dl_mbps", "ambr_ul_mbps")).map { field ->
+        field.copy(
+            label = if (nr) field.label else field.label.replace("Session-AMBR", "APN-AMBR"),
+            value = field.value.signalDisplayValue(),
+        )
+    }
+
+internal fun lastRarTimingAdvance(rat: String, serving: JSONObject?, records: List<DiagRecord>): Int? {
+    val pci = serving?.channel("pci") ?: return null
+    val arfcn = serving.channel("arfcn") ?: return null
+    val source = if (rat == "NR") "0xB88A" else "0xB168"
+    val limit = if (rat == "NR") 3846 else 1282
+    return records.asSequence().filter {
+        it.source == source && it.time > 0 && !it.isEstimated() && it.data.sameDiagSim(serving) &&
+            it.data.channel("pci") == pci && it.data.channel("arfcn") == arfcn &&
+            it.data.channel("ta") in 0..limit
+    }.maxByOrNull { it.id }?.data?.channel("ta")
+}
+
 @Composable
 private fun NasConfiguration(rat: String, records: Map<String, List<DiagRecord>>) {
     val nr = rat == "NR"
-    val idKey = if (nr) "psi" else "ebi"
     val networkKey = if (nr) "dnn" else "apn"
-    val ambrKeys = if (nr) listOf("ambr_dl_mbps", "ambr_ul_mbps") else emptyList()
     val pduRecords = records["nas_pdu"].orEmpty()
     val qosRecords = records["nas_qos"].orEmpty()
     val sessions = remember(rat, pduRecords) {
-        pduRecords.filter { it.data.optString("rat") == rat }.associateBy { it.data.optInt(idKey, -1) }
+        pduRecords.filter { it.data.optString("rat") == rat }.sortedBy { it.id }
+            .associateBy { nasSessionKey(nr, it.data) }
     }
     val qos = remember(rat, qosRecords) {
         qosRecords.filter { it.data.optString("rat") == rat }
-            .groupBy { if (nr) it.data.optInt(idKey, -1) else it.data.optInt("linked_ebi", it.data.optInt(idKey, -1)) }
+            .groupBy { nasSessionKey(nr, it.data) }
     }
-    val sessionIds = (sessions.keys + qos.keys).filter { it > 0 }.sorted()
-    var selection by rememberSaveable(rat) { mutableStateOf(-1) }
+    val sessionIds = (sessions.keys + qos.keys)
+        .filter { it.substringAfter(':').toIntOrNull() in 1..15 }
+        .sortedWith(compareBy<String> { it.substringBefore(':').toInt() }.thenBy { it.substringAfter(':').toInt() })
+    val sessionLabels = sessionIds.map { nasSessionLabel(it, nr) }
+    var selection by rememberSaveable(rat) { mutableStateOf("") }
     val id = selection.takeIf { it in sessionIds } ?: sessionIds.firstOrNull()
     val session = sessions[id]
     val qosReports = qos[id].orEmpty()
-    val mm = records["nas_mm"].orEmpty().firstOrNull { it.data.optString("rat") == rat }?.data
+    val sim = id?.substringBefore(':')?.toIntOrNull()
+    val mm = records["nas_mm"].orEmpty().filter {
+        it.data.optString("rat") == rat && (sim == null || it.data.diagSim() == sim)
+    }.maxByOrNull { it.id }?.data
     val network = session?.data.signalValue(networkKey)
     val nrSession = session?.data?.takeIf { nr }
     val pduType = when (nrSession?.channel("pdu_type")) {
@@ -465,7 +502,7 @@ private fun NasConfiguration(rat: String, records: Map<String, List<DiagRecord>>
         pduType?.let { DiagField(stringResource(R.string.diag_pdu_type), it) },
         nrSession?.channel("ssc_mode")?.let { DiagField("SSC", it.toString()) },
         slice?.let { DiagField("S-NSSAI", it) },
-    ) + session?.data.fixedSignalFields(ambrKeys)
+    ) + nasAmbrFields(nr, session?.data)
     val qualityValues = remember(nr, session, qosReports) { nasQualityValues(nr, session, qosReports) }
     val qualityOptions = remember(qualityValues) { qualityValues.map(Int::toString) }
     var selectedQuality by rememberSaveable(rat, id) { mutableStateOf(-1) }
@@ -475,8 +512,8 @@ private fun NasConfiguration(rat: String, records: Map<String, List<DiagRecord>>
     SignalSectionCard(contentPadding = 12.dp) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.diag_nas), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            SignalSelection(id?.toString().signalDisplayValue(), sessionIds.map(Int::toString), if (nr) "PSI " else "EBI ") {
-                selection = it.toInt()
+            SignalSelection(id?.let { nasSessionLabel(it, nr) }.signalDisplayValue(), sessionLabels, "") {
+                selection = sessionIds.getOrNull(sessionLabels.indexOf(it)).orEmpty()
             }
         }
         SignalParameterTable(fields) {
@@ -829,11 +866,8 @@ private fun servingCellFields(
         ?: dlPointA?.takeIf { nrDuplex == "TDD" }
     val dlBwp = broadcast?.channel("dl_bwp_riv")?.let(::initialBwp)
     val ulBwp = broadcast?.channel("ul_bwp_riv")?.let(::initialBwp)
-    val rar = records["nr_rach"].orEmpty().filter {
-        identity.isNr && it.source == "0xB88A" && it.time > 0 &&
-            it.data.channel("pci") == identity.pci && it.data.channel("arfcn") == identity.arfcn
-    }.maxByOrNull { it.id }
-    val lastRarTa = rar?.data?.channel("ta")?.toString()
+    val lastRarTa = lastRarTimingAdvance(identity.rat, data,
+        records[if (identity.isNr) "nr_rach" else "lte_rach"].orEmpty())?.toString()
     val servingSnr = records["nr_snr"].orEmpty().filter {
         !it.isEstimated() && it.data.optInt("carrier", -1) == 0 &&
             it.data.channel("pci") == identity.pci && it.data.channel("arfcn") == identity.arfcn &&
@@ -969,6 +1003,7 @@ private fun servingCellFields(
             DiagField(stringResource(R.string.diag_duplex_mode), lteDuplexMode(frequencyBand).signalDisplayValue()),
             DiagField("UL CP Type", cyclicPrefix(access?.channel("ul_cp_type"))),
             DiagField("CQI", lteCqi?.toString().signalDisplayValue())) +
+         listOf(DiagField(stringResource(R.string.diag_last_lte_rar_ta), lastRarTa.signalDisplayValue())) +
         data.fixedSignalFields(listOf("rssi", "ta")) + lteCell.fixedSignalFields(listOf("ul_earfcn")) +
         lteMeasurement.fixedSignalFields(listOf("rsrp_rx0", "rsrp_rx1", "rsrq_rx0", "rsrq_rx1")) +
         (sinrChains ?: antennaSinr(if (antennaSinr(data).isNotEmpty()) data else lteMeasurement)).map { chain ->
@@ -1095,10 +1130,11 @@ internal fun servingCellIdFields(protocol: CellularProtocol, cid: Long?): List<D
 @Composable
 internal fun SignalParameterCard(title: String, fields: List<DiagField>) {
     if (fields.isEmpty()) return
+    val displayedFields = remember(fields) { fields }
     SignalSectionCard {
         Text(title, style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.sp),
             modifier = Modifier.semantics { heading() })
-        SignalParameterTable(fields)
+        SignalParameterTable(displayedFields)
     }
 }
 

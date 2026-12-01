@@ -33,7 +33,6 @@ object DashboardCardDefaults {
     // KernelSU 3.2.5 规范：24dp 大圆角 + 16dp 屏幕水平边距，与分段列表、液态玻璃设计语言统一
     val shape = RoundedCornerShape(24.dp)
     val smallShape = RoundedCornerShape(12.dp)
-    val defaultElevation = 0.dp // 现代扁平 Tonal 质感，不使用厚重阴影
     val margin = 16.dp
 
     /**

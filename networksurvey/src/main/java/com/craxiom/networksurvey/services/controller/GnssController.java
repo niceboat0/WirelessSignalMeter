@@ -308,7 +308,6 @@ public class GnssController extends AController
             }
 
             surveyService.updateServiceNotification();
-            surveyService.notifyLoggingChangedListeners();
 
             final boolean newLoggingState = gnssLoggingEnabled.get();
 

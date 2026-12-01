@@ -99,26 +99,6 @@ public class SpeedTestRecord {
         this.continuous = continuous;
     }
 
-    public String getSpeedText() {
-        if (this.downloadSpeed >= 1000000L) {
-            return String.format("%.1f MB/s", (double)this.downloadSpeed / 1000000.0);
-        }
-        if (this.downloadSpeed >= 1000L) {
-            return String.format("%.1f KB/s", (double)this.downloadSpeed / 1000.0);
-        }
-        return this.downloadSpeed + " B/s";
-    }
-
-    public String getDataSizeText() {
-        if (this.dataSize >= 0x100000L) {
-            return String.format("%.1f MB", (double)this.dataSize / 1048576.0);
-        }
-        if (this.dataSize >= 1024L) {
-            return String.format("%.1f KB", (double)this.dataSize / 1024.0);
-        }
-        return this.dataSize + " B";
-    }
-
     public String getTimeText() {
         SimpleDateFormat sdf = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault());
         return sdf.format(new Date(this.time));

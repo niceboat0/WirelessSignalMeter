@@ -89,52 +89,6 @@ public class NsUtils
     }
 
     /**
-     * Copies the provided location string to the clipboard.
-     *
-     * @param location the location string to copy to the clipboard.
-     */
-    public static void copyToClipboard(String location)
-    {
-        ClipboardManager clipboard = (ClipboardManager) Application.get().getSystemService(Context.CLIPBOARD_SERVICE);
-        if (clipboard != null)
-        {
-            ClipData clip = ClipData.newPlainText(Application.get().getString(R.string.pref_file_location_output_title), location);
-            clipboard.setPrimaryClip(clip);
-        }
-    }
-
-    /**
-     * Wires up long-press-to-copy on the provided views. When long-pressed, copies the
-     * TextView's text to the clipboard and shows a toast on pre-Android 12 devices.
-     *
-     * @param views the views to attach long-press-to-copy listeners to.
-     */
-    public static void setupCopyOnLongPress(View... views)
-    {
-        for (View view : views)
-        {
-            view.setOnLongClickListener(v -> {
-                if (v instanceof TextView)
-                {
-                    String text = ((TextView) v).getText().toString();
-                    if (!text.isEmpty())
-                    {
-                        copyToClipboard(text);
-                        // Android 12+ shows a system clipboard toast automatically
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S)
-                        {
-                            Toast.makeText(Application.get(),
-                                    Application.get().getString(R.string.value_copied_to_clipboard),
-                                    Toast.LENGTH_SHORT).show();
-                        }
-                    }
-                }
-                return true;
-            });
-        }
-    }
-
-    /**
      * Returns a string to be shared as plain text (e.g., via clipboard).
      *
      * @param location        The Location to convert to a String so it can be shared.
@@ -195,33 +149,6 @@ public class NsUtils
     }
 
     /**
-     * Removes leading and trailing characters ("[" and "]") from the provided input, respectively.
-     * If the input size is less than 2, then an empty string is returned
-     *
-     * @param input The input string to trim
-     * @return the input string with leading and trailing characters ("[" and "]") from the provided input, respectively
-     */
-    public static String trimEnds(String input)
-    {
-        if (input.length() < 2)
-        {
-            return "";
-        }
-        return input.substring(1, input.length() - 1);
-    }
-
-    /**
-     * Replaces the term "NAVSTAR" with "GPS" for the provided input
-     *
-     * @param input
-     * @return the input string with the term "NAVSTAR" replaced with "GPS"
-     */
-    public static String replaceNavstar(String input)
-    {
-        return input.replace("NAVSTAR", "GPS");
-    }
-
-    /**
      * Serializes the provided two-dimensional array of doubles to a String
      * (for example, for logging GnssAntennaInfo to CSV files). Example:
      * [11.22 33.44 55.66 77.88; 10.2 30.4 50.6 70.8; 12.2 34.4 56.6 78.8]
@@ -265,37 +192,6 @@ public class NsUtils
     public static String getDeviceModel()
     {
         return Build.MANUFACTURER + " " + Build.MODEL;
-    }
-
-    /**
-     * @return True if there is a network connection available, false if it is not reachable.
-     */
-    public static boolean isNetworkAvailable(Context context)
-    {
-        if (hasPermission(context, Manifest.permission.ACCESS_NETWORK_STATE))
-        {
-            ConnectivityManager connectivityManager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-            Network activeNetwork = connectivityManager.getActiveNetwork();
-            NetworkCapabilities capabilities = connectivityManager.getNetworkCapabilities(activeNetwork);
-            if (capabilities != null)
-            {
-                if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
-                {
-                    return true;
-                }
-                if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
-                {
-                    return true;
-                }
-                return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
-            }
-        }
-        return false;
-    }
-
-    public static boolean hasPermission(Context context, String permission)
-    {
-        return (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED);
     }
 
     /**

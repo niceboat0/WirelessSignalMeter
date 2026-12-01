@@ -5,7 +5,6 @@ import androidx.room.Insert
 import androidx.room.Query
 import com.craxiom.networksurvey.logging.db.model.WatchlistGroupSummary
 import com.craxiom.networksurvey.logging.db.model.WatchlistHitEntity
-import com.craxiom.networksurvey.logging.db.model.WatchlistLastSeen
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -15,12 +14,6 @@ import kotlinx.coroutines.flow.Flow
 interface WatchlistHitDao {
     @Insert
     suspend fun insert(hit: WatchlistHitEntity): Long
-
-    /**
-     * Observe the full history, newest first.
-     */
-    @Query("SELECT * FROM watchlist_hit ORDER BY timestamp DESC")
-    fun observeAll(): Flow<List<WatchlistHitEntity>>
 
     /**
      * Observe only the located hits (those with a recorded position), newest first, for the history
@@ -34,15 +27,6 @@ interface WatchlistHitDao {
      */
     @Query("SELECT * FROM watchlist_hit WHERE entryId = :entryId ORDER BY timestamp DESC")
     fun observeForEntry(entryId: Long): Flow<List<WatchlistHitEntity>>
-
-    /**
-     * Observe the most recent "Seen" time (and that sighting's RSSI) for every entry in a single
-     * grouped query, so the management screen avoids one query per row. The bare {@code rssi} column
-     * is the value from the {@code MAX(timestamp)} row (a documented SQLite behavior for a single
-     * min/max aggregate).
-     */
-    @Query("SELECT entryId AS entryId, MAX(timestamp) AS lastSeen, rssi AS lastRssi FROM watchlist_hit GROUP BY entryId")
-    fun observeLastSeen(): Flow<List<WatchlistLastSeen>>
 
     /**
      * Observe a per-entry aggregate (sighting count, strongest signal, most recent time) in a single

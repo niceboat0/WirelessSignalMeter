@@ -210,68 +210,9 @@
     </PreferenceCategory>
 
     <PreferenceCategory
-        app:icon="@drawable/ic_cell_tower"
-        app:key="tower_map"
-        app:title="@string/tower_map_config_title">
-
-        <Preference
-            app:key="tower_map_preferences_group"
-            app:title="Tower Map Settings"
-            app:summary="Configure tower map options"
-            app:fragment="com.craxiom.networksurvey.fragments.TowerMapSettingsFragment" />
-
-    </PreferenceCategory>
-
-    <PreferenceCategory
-        app:icon="@drawable/ic_cloud_connection"
-        app:key="network_lookups"
-        app:title="@string/network_lookups_category">
-
-        <SwitchPreferenceCompat
-            app:defaultValue="true"
-            app:icon="@drawable/ic_search_24"
-            app:key="oui_lookup_enabled"
-            app:summary="@string/settings_oui_summary"
-            app:title="@string/settings_oui_title" />
-
-    </PreferenceCategory>
-
-    <PreferenceCategory
-        app:icon="@drawable/ic_wifi"
-        app:key="wifi_settings"
-        app:title="Wi-Fi Settings">
-
-        <Preference
-            app:key="ssid_exclusion_list"
-            app:title="@string/ssid_exclusion_list_title"
-            app:summary="@string/ssid_exclusion_list_description" />
-
-    </PreferenceCategory>
-
-    <PreferenceCategory
-        app:icon="@drawable/ic_display_settings"
-        app:key="display_settings"
-        app:title="@string/display_settings_category">
-
-        <ListPreference
-            app:defaultValue="metric"
-            app:dialogTitle="@string/measurement_units_title"
-            app:entries="@array/measurement_unit_entries"
-            app:entryValues="@array/measurement_unit_values"
-            app:key="measurement_units"
-            app:summary="%s"
-            app:title="@string/measurement_units_title" />
-
-    </PreferenceCategory>
-
-    <PreferenceCategory
         app:icon="@android:drawable/ic_lock_idle_low_battery"
         app:key="battery_settings"
         app:title="Battery Settings">
-
-        <Preference
-            app:key="battery_optimization"
-            app:title="@string/battery_optimization_settings_title" />
 
         <com.craxiom.networksurvey.ui.BatteryThresholdPreference
             app:defaultValue="0"
@@ -279,23 +220,6 @@
             app:key="battery_threshold_percent"
             app:title="@string/battery_pause_title"
             app:useSimpleSummaryProvider="true" />
-
-    </PreferenceCategory>
-
-    <PreferenceCategory
-        app:icon="@drawable/ic_info"
-        app:key="about"
-        app:title="About">
-
-        <Preference
-            app:key="app_version"
-            app:title="Version"
-            app:defaultValue="None" />
-
-        <Preference
-            app:key="acknowledgments"
-            app:title="@string/acknowledgments_title"
-            app:summary="@string/acknowledgments_summary" />
 
     </PreferenceCategory>
 

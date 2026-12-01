@@ -31,16 +31,3 @@ fun copyTextToClipboard(
     Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
 }
 
-/**
- * Copies [missionId] to the clipboard using the shared Mission ID label and toast strings. The
- * dashboard Mission ID card and the active survey monitor both expose this same copy action, so
- * the string choices live here to keep the two in sync.
- */
-fun copyMissionIdToClipboard(context: Context, missionId: String) {
-    copyTextToClipboard(
-        context,
-        context.getString(R.string.mission_id_card_title),
-        missionId,
-        context.getString(R.string.mission_id_copied),
-    )
-}

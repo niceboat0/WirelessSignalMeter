@@ -39,9 +39,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.craxiom.networksurvey.R
+import com.craxiom.networksurvey.ui.common.collectAsStateWhenVisible
 import com.craxiom.networksurvey.ui.rootdiag.SIGNAL_UNAVAILABLE
 import com.craxiom.networksurvey.ui.theme.InterfaceStyle
 import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
@@ -52,14 +52,14 @@ import kotlin.math.floor
 private val signalPlotHeight = 144.dp
 
 @Composable
-internal fun CellularChartComponent(viewModel: CellularChartViewModel) {
-    val history by viewModel.history.collectAsStateWithLifecycle()
+internal fun CellularChartComponent(viewModel: CellularChartViewModel, active: Boolean = true) {
+    val history by viewModel.history.collectAsStateWhenVisible(active)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var clock by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     val lastTime = history.samples.lastOrNull()?.time
-    LaunchedEffect(lastTime, lifecycle) {
-        if (lastTime == null) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    LaunchedEffect(lastTime, lifecycle, active) {
+        if (!active || lastTime == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             do {
                 clock = SystemClock.elapsedRealtime()
                 if (clock - lastTime >= SIGNAL_WINDOW_MS) break

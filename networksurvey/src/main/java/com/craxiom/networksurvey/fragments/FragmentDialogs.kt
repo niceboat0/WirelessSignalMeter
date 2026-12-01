@@ -5,16 +5,12 @@ package com.craxiom.networksurvey.fragments
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.fragment.app.FragmentManager
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.ui.common.dialogs.ComposeDialogFragment
-import com.craxiom.networksurvey.ui.common.dialogs.NsConfirmationDialog
 import com.craxiom.networksurvey.ui.common.dialogs.NsMessageDialog
-import com.craxiom.networksurvey.ui.common.dialogs.NsSingleChoiceDialog
 import com.craxiom.networksurvey.ui.common.styledCharSequenceToAnnotatedString
-import java.util.function.IntConsumer
 
 /**
  * Java-callable entry points that show the app's shared Compose dialogs from the legacy
@@ -22,62 +18,7 @@ import java.util.function.IntConsumer
  * stays a single call and all dialog styling lives in the shared Compose components.
  */
 
-private const val TAG_BLUETOOTH_PERMISSION = "BluetoothPermissionRationale"
-private const val TAG_BLUETOOTH_SORT = "BluetoothSort"
 private const val TAG_CELLULAR_INFO = "CellularInfo"
-private const val TAG_LOCATION_SERVICES_DISABLED = "LocationServicesDisabled"
-
-/**
- * Shows an informational dialog explaining that location services are disabled, so the user's
- * location cannot be shown on the map.
- */
-fun showLocationServicesDisabled(fragmentManager: FragmentManager) {
-    ComposeDialogFragment.show(fragmentManager, TAG_LOCATION_SERVICES_DISABLED) { dismiss ->
-        NsMessageDialog(
-            title = stringResource(R.string.location_services_disabled_title),
-            message = stringResource(R.string.location_services_disabled_message),
-            onDismiss = dismiss,
-            icon = Icons.Outlined.Info,
-        )
-    }
-}
-
-/**
- * Shows the Bluetooth permission rationale, then requests the permissions when the user proceeds.
- * Shared by the Bluetooth and MQTT screens, which both need Bluetooth permissions.
- */
-fun showBluetoothPermissionRationale(fragmentManager: FragmentManager, onRequest: Runnable) {
-    ComposeDialogFragment.show(fragmentManager, TAG_BLUETOOTH_PERMISSION) { dismiss ->
-        NsConfirmationDialog(
-            title = stringResource(R.string.bluetooth_permissions_rationale_title),
-            message = stringResource(R.string.bluetooth_permissions_rationale),
-            confirmText = stringResource(android.R.string.ok),
-            onConfirm = { onRequest.run() },
-            onDismiss = dismiss,
-            dismissText = null,
-        )
-    }
-}
-
-/**
- * Shows the Bluetooth device sort dialog. The selection is applied immediately on tap.
- */
-fun showBluetoothSortDialog(
-    fragmentManager: FragmentManager,
-    selectedIndex: Int,
-    onSelected: IntConsumer,
-) {
-    ComposeDialogFragment.show(fragmentManager, TAG_BLUETOOTH_SORT) { dismiss ->
-        NsSingleChoiceDialog(
-            title = stringResource(R.string.menu_option_sort_by),
-            options = stringArrayResource(R.array.bluetooth_sort_options).toList(),
-            selectedIndex = selectedIndex,
-            immediateApply = true,
-            onConfirm = { index -> onSelected.accept(index) },
-            onDismiss = dismiss,
-        )
-    }
-}
 
 /**
  * Shows the cellular terms information dialog. The title and styled body are resolved by the caller

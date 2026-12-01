@@ -34,22 +34,6 @@ object ThemeColorResolver {
         }
     }
 
-    /** 解析卡片头部带状色（对应 Compose 的 primaryContainer，浅色/深色分别取对应值）。 */
-    @JvmStatic fun cardHeaderColor(context: Context): Int {
-        return when (seed(context)) {
-            ThemePref.SEED_BLUE -> resolve(context, R.color.seed_blue_container, R.color.seed_blue_container_dark)
-            ThemePref.SEED_GREEN -> resolve(context, R.color.seed_green_container, R.color.seed_green_container_dark)
-            ThemePref.SEED_PURPLE -> resolve(context, R.color.seed_purple_container, R.color.seed_purple_container_dark)
-            ThemePref.SEED_ORANGE -> resolve(context, R.color.seed_orange_container, R.color.seed_orange_container_dark)
-            else -> resolve(context, R.color.seed_teal_container, R.color.seed_teal_container_dark)
-        }
-    }
-
-    /** 卡片头部带状上的前景色（对应 Compose 的 onPrimaryContainer）。 */
-    @JvmStatic fun cardHeaderForegroundColor(context: Context): Int {
-        return resolve(context, R.color.seed_on_container, R.color.seed_on_container)
-    }
-
     private fun resolve(context: Context, lightRes: Int, darkRes: Int): Int {
         return ContextCompat.getColor(context, if (isNight(context)) darkRes else lightRes)
     }

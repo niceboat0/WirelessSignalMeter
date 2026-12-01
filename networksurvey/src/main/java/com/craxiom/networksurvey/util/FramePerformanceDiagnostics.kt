@@ -1,6 +1,8 @@
 package com.craxiom.networksurvey.util
 
 import android.view.FrameMetrics
+import android.os.SystemClock
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -18,6 +20,7 @@ import java.util.concurrent.atomic.AtomicReference
 object FramePerformanceDiagnostics {
     /** A frame slower than this is reported as a visible hitch. */
     private const val HITCH_NS = 24_000_000L
+    private const val MAX_SLOW_FRAMES = 12
 
     private val frames = AtomicLong()
     private val callbackDrops = AtomicLong()
@@ -37,6 +40,7 @@ object FramePerformanceDiagnostics {
     private val drawMaxByScreen = ConcurrentHashMap<String, AtomicLong>()
     private val worstNs = AtomicLong()
     private val worstScreen = AtomicReference("")
+    private val slowFrames = ArrayList<Pair<Long, JSONObject>>(MAX_SLOW_FRAMES)
 
     @Volatile
     private var screen = "app"
@@ -74,6 +78,33 @@ object FramePerformanceDiagnostics {
             deadlineSamples.incrementAndGet()
             if (total > deadline) deadlineMisses.incrementAndGet()
         }
+        if (total > HITCH_NS) recordSlowFrame(at, total, deadline, metrics)
+    }
+
+    private fun recordSlowFrame(at: String, total: Long, deadline: Long, metrics: FrameMetrics) {
+        synchronized(slowFrames) {
+            if (slowFrames.size == MAX_SLOW_FRAMES && total <= slowFrames.last().first) return
+            fun ms(metric: Int) = metrics.getMetric(metric).takeIf { it >= 0L }?.div(1_000_000.0)
+            val frame = JSONObject()
+                .put("observed_time_ms", System.currentTimeMillis())
+                .put("observed_elapsed_ms", SystemClock.elapsedRealtime())
+                .put("screen", at)
+                .put("first_draw", metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L)
+                .put("total_ms", total / 1_000_000.0)
+                .put("deadline_ms", deadline.takeIf { it > 0L }?.div(1_000_000.0) ?: JSONObject.NULL)
+                .put("unknown_delay_ms", ms(FrameMetrics.UNKNOWN_DELAY_DURATION) ?: JSONObject.NULL)
+                .put("input_ms", ms(FrameMetrics.INPUT_HANDLING_DURATION) ?: JSONObject.NULL)
+                .put("animation_ms", ms(FrameMetrics.ANIMATION_DURATION) ?: JSONObject.NULL)
+                .put("layout_ms", ms(FrameMetrics.LAYOUT_MEASURE_DURATION) ?: JSONObject.NULL)
+                .put("draw_ms", ms(FrameMetrics.DRAW_DURATION) ?: JSONObject.NULL)
+                .put("sync_ms", ms(FrameMetrics.SYNC_DURATION) ?: JSONObject.NULL)
+                .put("command_ms", ms(FrameMetrics.COMMAND_ISSUE_DURATION) ?: JSONObject.NULL)
+                .put("swap_ms", ms(FrameMetrics.SWAP_BUFFERS_DURATION) ?: JSONObject.NULL)
+                .put("gpu_ms", ms(FrameMetrics.GPU_DURATION) ?: JSONObject.NULL)
+            slowFrames.add(total to frame)
+            slowFrames.sortByDescending { it.first }
+            if (slowFrames.size > MAX_SLOW_FRAMES) slowFrames.removeAt(slowFrames.lastIndex)
+        }
     }
 
     fun snapshot() = JSONObject()
@@ -102,6 +133,7 @@ object FramePerformanceDiagnostics {
         .put("total_max_ms_by_screen", millisByScreen(totalMaxByScreen))
         .put("layout_max_ms_by_screen", millisByScreen(layoutMaxByScreen))
         .put("draw_max_ms_by_screen", millisByScreen(drawMaxByScreen))
+        .put("slowest_frames", synchronized(slowFrames) { JSONArray(slowFrames.map { it.second }) })
 
     private fun counters(source: Map<String, AtomicLong>) = JSONObject().apply {
         source.entries.sortedByDescending { it.value.get() }.forEach { (name, value) ->

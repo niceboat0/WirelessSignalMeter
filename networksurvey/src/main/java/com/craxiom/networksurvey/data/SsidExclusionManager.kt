@@ -92,15 +92,6 @@ class SsidExclusionManager @Inject constructor(
     }
 
     /**
-     * Gets all excluded SSIDs as a sorted list for display purposes.
-     *
-     * @return Sorted list of excluded SSIDs
-     */
-    fun getExcludedSsidsList(): List<String> {
-        return getExcludedSsids().sorted()
-    }
-
-    /**
      * Clears all SSIDs from the exclusion list.
      */
     fun clearExcludedSsids() {
@@ -115,15 +106,6 @@ class SsidExclusionManager @Inject constructor(
      */
     fun isAtMaxCapacity(): Boolean {
         return getExcludedSsids().size >= MAX_EXCLUSION_LIST_SIZE
-    }
-
-    /**
-     * Gets the current number of excluded SSIDs.
-     *
-     * @return The count of excluded SSIDs
-     */
-    fun getExcludedCount(): Int {
-        return getExcludedSsids().size
     }
 
     private fun saveExcludedSsids(ssids: Set<String>) {

@@ -9,6 +9,7 @@ int _vsnprintf(char *, size_t, const char *, va_list);
 #define vsnprintf _vsnprintf
 #define CHECK(condition) do { if (!(condition)) return __LINE__; } while (0)
 int _fltused;
+static int g_cur_sim, g_sim_tags, g_in_rec;
 
 static int64_t clock_ms;
 static int64_t pkt_now_ms(void) { return clock_ms; }
@@ -26,7 +27,8 @@ static void unknown_layout(uint16_t code, uint32_t version, const uint8_t *data,
 
 #include "diag_epoch_util_under_test.inc"
 
-static struct { int pci; long arfcn; } g_nr;
+static struct { int pci; long arfcn; } serving_by_sim[DIAG_SIM_COUNT];
+#define g_nr (serving_by_sim[g_cur_sim])
 #include "diag_epoch_pdsch_under_test.inc"
 
 /* The worker's reset operates on these other windows only through memset/timers. */
@@ -48,7 +50,8 @@ static void pthread_cond_wait(int *condition, int *lock) {
     (void)condition; (void)lock; g_stop = 1;
 }
 
-static void handle_record(const uint8_t *record, int size) {
+static void handle_record(const uint8_t *record, int size, int sim) {
+    g_cur_sim = sim;
     uint16_t code = rd16(record + 2);
     clock_ms = (int64_t)rd64(record + 4);
     if (code == 0xB823) {
@@ -79,7 +82,7 @@ static int enqueue(uint16_t code, uint64_t time, int pci, long arfcn) {
     put_le(record + 12, (uint64_t)pci, 2);
     put_le(record + 14, (uint64_t)arfcn, 4);
     return diag_q_push(diag_code_priority(code) == DIAG_PRIO_HIGH ? &g_dq : &g_dq_lo,
-                       record, sizeof(record));
+                       record, sizeof(record), 0);
 }
 
 static int enqueue_pdsch(uint64_t time, int scale) {
@@ -100,16 +103,19 @@ static int enqueue_pdsch(uint64_t time, int scale) {
     put_le(row + 32, (uint64_t)(1000 * scale), 8);
     put_le(row + 40, (uint64_t)(200 * scale), 8);
     put_le(row + 48, (uint64_t)(1200 * scale), 8);
-    return diag_q_push(&g_dq_lo, record, sizeof(record));
+    return diag_q_push(&g_dq_lo, record, sizeof(record), 0);
 }
 
 static void reset(void) {
     diag_q_init(&g_dq);
     diag_q_init(&g_dq_lo);
     diag_latest_init(&g_latest);
-    g_nr.pci = 10;
-    g_nr.arfcn = 627264;
-    nr_statistics_reset();
+    for (g_cur_sim = 0; g_cur_sim < DIAG_SIM_COUNT; g_cur_sim++) {
+        g_nr.pci = 10;
+        g_nr.arfcn = 627264;
+        nr_statistics_reset();
+    }
+    g_cur_sim = 0;
     g_stop = 1;
     emitted = 0;
     parsed = 0;
@@ -183,5 +189,34 @@ __declspec(dllexport) int test_diag_epoch_worker(void) {
     CHECK(enqueue_pdsch(3000, 4));
     decode_worker(NULL);
     CHECK(emitted == 1 && g_pd_base[0].pbytes == 4000);
+    /* A transition on SIM 1 must not discard an older SIM 2 measurement. */
+    reset();
+    uint8_t sim2_sample[12] = {12, 0, 0x84, 0xB8};
+    put_le(sim2_sample + 4, 100, 8);
+    CHECK(diag_q_push(&g_dq_lo, sim2_sample, sizeof sim2_sample, 1));
+    CHECK(enqueue(0xB823, 200, 20, 635000));
+    decode_worker(NULL);
+    CHECK(parsed == 2 && parsed_time[1] == 100 && g_dq_lo.stats.epoch_dropped == 0);
+    /* Interleaved identical cell identities still keep separate PDSCH baselines. */
+    reset();
+    CHECK(enqueue_pdsch(1000, 1));
+    decode_worker(NULL);
+    g_cur_sim = 1;
+    CHECK(g_pd_t == 0 && g_pd_base[0].pbytes == 0);
+    uint8_t pdsch[12 + 20 + 72] = {0};
+    CHECK(enqueue_pdsch(1500, 10));
+    struct diag_q_item queued;
+    CHECK(diag_q_pop(&g_dq_lo, &queued));
+    memcpy(pdsch, queued.data, queued.len);
+    CHECK(diag_q_push(&g_dq_lo, pdsch, queued.len, 1));
+    decode_worker(NULL);
+    CHECK(g_pd_t == 1500 && g_pd_base[0].pbytes == 10000 && emitted == 0);
+    g_cur_sim = 0;
+    CHECK(g_pd_t == 1000 && g_pd_base[0].pbytes == 1000);
+    CHECK(enqueue_pdsch(2000, 2));
+    decode_worker(NULL);
+    CHECK(emitted == 1 && g_pd_base[0].pbytes == 2000);
+    g_cur_sim = 1;
+    CHECK(g_pd_t == 1500 && g_pd_base[0].pbytes == 10000);
     return 0;
 }

@@ -108,8 +108,6 @@ public class NetworkSurveyConstants
 
     public static final boolean DEFAULT_INCLUDE_NEIGHBOR_CELLS = true;
 
-    public static final String DEFAULT_COVERAGE_CIRCLE_COLOR = "default";
-
     public static final int LOCATION_PROVIDER_FUSED = 0;
     public static final int LOCATION_PROVIDER_GNSS = 1;
     public static final int LOCATION_PROVIDER_NETWORK = 2;
@@ -136,12 +134,6 @@ public class NetworkSurveyConstants
     public static final String PROPERTY_LOG_FILE_TYPE = "log_file_type";
     public static final String PROPERTY_LOCATION_PROVIDER = "location_provider";
     public static final String PROPERTY_ALLOW_INTENT_CONTROL = "allow_intent_control";
-    public static final String PROPERTY_IGNORE_WIFI_SCAN_THROTTLING_WARNING = "ignore_wifi_scan_throttling_warning";
-
-    // OUI lookup: server-backed manufacturer resolution for WiFi/BT details screens.
-    // UI-only; never written to CSV, protobuf, MQTT, or gRPC outputs.
-    public static final String PROPERTY_OUI_LOOKUP_ENABLED = "oui_lookup_enabled";
-    public static final boolean DEFAULT_OUI_LOOKUP_ENABLED = true;
 
     // Watchlist: alert the user when a saved Wi-Fi network (by SSID and/or BSSID) is seen, and keep
     // a browsable history of past sightings. UI/notification feature only; never written to CSV,
@@ -149,77 +141,13 @@ public class NetworkSurveyConstants
     public static final String PROPERTY_WATCHLIST_ENABLED = "watchlist_enabled";
     public static final boolean DEFAULT_WATCHLIST_ENABLED = false;
     public static final String PROPERTY_WATCHLIST_ABSENCE_WINDOW_SECONDS = "watchlist_absence_window_seconds";
-    public static final String PROPERTY_WATCHLIST_DEFAULT_COOLDOWN_SECONDS = "watchlist_default_cooldown_seconds";
     public static final String PROPERTY_WATCHLIST_HISTORY_RETENTION_DAYS = "watchlist_history_retention_days";
     // Intent extra used to deep-link from a watchlist notification to the history screen.
     public static final String EXTRA_NAVIGATE_TO_WATCHLIST_HISTORY = "navigate_to_watchlist_history";
-    // App Link used to populate the watchlist from a shared URL. The host is the already-verified
-    // networksurvey.app domain, so no additional Digital Asset Links verification is needed. The
-    // single "d" query parameter carries a base64url-encoded JSON payload of the networks to add.
-    public static final String WATCHLIST_DEEP_LINK_PATH = "/app/watchlist";
-    public static final String WATCHLIST_DEEP_LINK_PARAM_DATA = "d";
 
-    // A read only value in the preferences that shows the App Version
-    public static final String PROPERTY_APP_VERSION = "app_version";
-    // A read only value in the preferences that shows the Device ID, which is called the Device Serial Number in NS Messaging API
-    public static final String PREFERENCE_DEVICE_SERIAL_NUMBER = "preference_device_serial_number";
-    // A read only value in the preferences that shows the App Instance ID if applicable
-    public static final String PROPERTY_APP_INSTANCE_ID = "app_instance_id";
-    public static final String PROPERTY_PRIVACY_POLICY = "privacy_policy";
-
-    public static final String TOWER_MAP_PREFERENCES_GROUP = "tower_map_preferences_group";
-    public static final String PROPERTY_MAP_KEEP_SCREEN_ON = "tower_map_keep_screen_on";
-    public static final String PROPERTY_MAP_DISPLAY_SERVING_CELL_COVERAGE = "map_display_serving_cell_coverage_area";
-    public static final String PROPERTY_MAP_COVERAGE_CIRCLE_COLOR = "map_coverage_circle_color";
-    public static final String PROPERTY_MAP_COVERAGE_CIRCLE_OPACITY = "map_coverage_circle_opacity";
-    public static final String PROPERTY_MAP_SHOW_ZOOM_CONTROLS = "map_show_zoom_controls";
-    public static final String PROPERTY_MANAGE_PROVIDER_COLOR_OVERRIDES = "manage_provider_color_overrides";
-
-    public static final String PROPERTY_WIFI_NETWORKS_SORT_ORDER = "wifi_networks_sort_order";
-    public static final String PROPERTY_WIFI_GROUP_BY_SSID = "wifi_group_by_ssid";
-    public static final String PROPERTY_BLUETOOTH_DEVICES_SORT_ORDER = "bluetooth_devices_sort_order";
     public static final String PROPERTY_KEY_DENIED_BACKGROUND_LOCATION_PERMISSION = "denied_background_location_permission";
-
-    public static final String PROPERTY_SHOW_TOWERS_LAYER = "show_towers_layer";
-    public static final String PROPERTY_MAP_SHOW_ONLY_SERVING_CELL = "map_show_only_serving_cell";
-    /**
-     * Maximum tower age (in months) used to hide stale towers on both the Tower Map and the
-     * Survey Monitor map. 0 means "show all" (no filter). Intentionally a single shared key
-     * across both map contexts: freshness is a property of the tower data itself, not the
-     * screen the user is viewing.
-     */
-    public static final String PROPERTY_MAP_MAX_TOWER_AGE_MONTHS = "map_max_tower_age_months";
-
-    // Survey Monitor specific map preferences
-    public static final String PROPERTY_SURVEY_SHOW_TOWERS_LAYER = "survey_show_towers_layer";
-    public static final String PROPERTY_SURVEY_MAP_SHOW_ONLY_SERVING_CELL = "survey_map_show_only_serving_cell";
-    public static final String PROPERTY_SURVEY_MAP_KEEP_SCREEN_ON = "survey_map_keep_screen_on";
-
-    public static final String TOWER_MAP_SHARED_PREFERENCES = "tower_map_prefs";
-    public static final String PROPERTY_LAST_TOWER_MAP_VIEW_LOCATION = "last_tower_map_view_location";
 
     // Battery Management preferences
     public static final String PROPERTY_BATTERY_THRESHOLD_PERCENT = "battery_threshold_percent";
     public static final int DEFAULT_BATTERY_THRESHOLD_PERCENT = 0;
-
-    // Streaming Queue Management preferences
-    public static final String PROPERTY_STREAMING_QUEUE_LIMIT = "streaming_queue_limit";
-    public static final int DEFAULT_STREAMING_QUEUE_LIMIT = 20000;
-    public static final int HIGH_STREAMING_QUEUE_LIMIT_THRESHOLD = 50000;
-    /**
-     * Sentinel value that disables the streaming queue limit, resulting in an unbounded queue
-     * (no backpressure, scanning never pauses due to queue fullness).
-     */
-    public static final int STREAMING_QUEUE_LIMIT_DISABLED = 0;
-
-    // Display Settings preferences
-    public static final String PROPERTY_MEASUREMENT_UNITS = "measurement_units";
-    public static final String MEASUREMENT_UNITS_METRIC = "metric";
-    public static final String MEASUREMENT_UNITS_IMPERIAL = "imperial";
-    public static final String DEFAULT_MEASUREMENT_UNITS = MEASUREMENT_UNITS_METRIC;
-
-    // Permission request IDs
-    public static final int ACCESS_REQUIRED_PERMISSION_REQUEST_ID = 20;
-    public static final int ACCESS_OPTIONAL_PERMISSION_REQUEST_ID = 21;
-    public static final int ACCESS_BLUETOOTH_PERMISSION_REQUEST_ID = 22;
 }

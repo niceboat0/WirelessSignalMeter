@@ -105,8 +105,21 @@ object DiagJournal {
      * counters stay monotonic for the active session, while keeping earlier
      * signaling/event records and session_start markers for post-crash triage.
      */
-    internal fun filterExportLines(lines: List<String>, currentClockId: String): List<String> =
-        lines.filter { line ->
+    /**
+     * Drop stale `status` and `ims_provider` heartbeat rows from earlier
+     * process sessions (`clock_id != currentClockId`) so uptime_s and drop
+     * counters stay monotonic for the active session, while keeping earlier
+     * signaling/event records and session_start markers for post-crash triage.
+     *
+     * SIP summaries are also folded into their captured counterpart here: the
+     * journal is append-only (the list view rewrites its rows, the file cannot),
+     * so a Samsung summary that arrived before the full record would otherwise
+     * leave two entries in the export. A summary is dropped only when a packet
+     * record with the same sip_key exists in the same run within three seconds
+     * and the Call-ID evidence agrees; everything else is kept verbatim.
+     */
+    internal fun filterExportLines(lines: List<String>, currentClockId: String): List<String> {
+        val kept = lines.filter { line ->
             val obj = runCatching { JsonParser.parseString(line) }
                 .getOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
                 ?: return@filter true
@@ -115,6 +128,44 @@ object DiagJournal {
             val clockId = obj.get("clock_id")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
             clockId == currentClockId
         }
+        return dedupeSipSummaries(kept)
+    }
+
+    private class SipExportRow(val clock: String, val key: String, val callId: String, val timeMs: Long)
+
+    private fun parseSipRow(line: String): Pair<String, SipExportRow>? = runCatching {
+        val obj = JsonParser.parseString(line).takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        if (obj.get("type")?.takeIf { it.isJsonPrimitive }?.asString != "sip") return null
+        val src = obj.get("src")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
+        val key = obj.get("sip_key")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
+        if (key.isBlank()) return null
+        val clock = obj.get("clock_id")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+        val callId = obj.get("call_id")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+        val timeMs = obj.get("received_elapsed_ms")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+        src to SipExportRow(clock, key, callId, timeMs)
+    }.getOrNull()
+
+    private fun dedupeSipSummaries(lines: List<String>): List<String> {
+        val captured = HashMap<String, MutableList<SipExportRow>>()
+        for (line in lines) {
+            val parsed = parseSipRow(line) ?: continue
+            if (parsed.first != "pcap") continue
+            val row = parsed.second
+            captured.getOrPut(row.clock + "|" + row.key) { ArrayList() }.add(row)
+        }
+        if (captured.isEmpty()) return lines
+        return lines.filter { line ->
+            val parsed = parseSipRow(line) ?: return@filter true
+            if (parsed.first != "logcat") return@filter true
+            val row = parsed.second
+            val candidates = captured[row.clock + "|" + row.key] ?: return@filter true
+            val merged = candidates.any { c ->
+                kotlin.math.abs(c.timeMs - row.timeMs) <= 3_000L &&
+                    (c.callId.isBlank() || row.callId.isBlank() || c.callId == row.callId)
+            }
+            !merged
+        }
+    }
 
     fun droppedLines(): Long = dropped.get()
 

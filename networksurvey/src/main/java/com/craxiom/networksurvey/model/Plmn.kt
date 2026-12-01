@@ -14,13 +14,6 @@ data class Plmn @JvmOverloads constructor(
 ) {
 
     /**
-     * Returns true if either mcc or mnc is not 0, false otherwise.
-     */
-    fun isSet(): Boolean {
-        return mcc != 0 || mnc != 0
-    }
-
-    /**
      * Returns the PLMN as a formatted string with leading zeros preserved when available.
      * For example, "310-01" instead of "310-1".
      */

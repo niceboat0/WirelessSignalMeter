@@ -93,14 +93,6 @@ public class NetworkDetailsFragment extends AServiceDataFragment implements ICel
     public static final String SUBSCRIPTION_ID_KEY = "subscription_id";
     static final String UI_SUBSCRIPTION_ID_KEY = "ui_subscription_id";
 
-    // The next two values have been added because certain devices don't follow the Interger#MAX_VALUE approach defined
-    // in the Android API. The phone is supposed to report Interger#MAX_VALUE to indicate "Unknown/Unset" values, but
-    // Pixel devices seem to report -120 all the time for UMTS RSCP, and Samsung devices seem to report -24 for UMTS RSCP.
-    // These values are technically valid and filtering them out is an incorrect thing to do, but it is all I can think
-    // of right now to prevent invalid values from being reported.
-    private static final int RSCP_UNSET_VALUE_120 = -120;
-    private static final int RSCP_UNSET_VALUE_24 = -24;
-
     // Separator between a technology and its qualifier ("NR · Standalone") and between a pill's
     // label and value ("Voice · VoNR").
     private static final String TECH_SEPARATOR = " · ";
@@ -117,13 +109,6 @@ public class NetworkDetailsFragment extends AServiceDataFragment implements ICel
      * the user is. A change of serving cell drops the sighting regardless of its age.
      */
     private static final long NR_IDLE_MAX_AGE_MS = 2 * 60 * 1000L;
-
-    /**
-     * Alpha applied to the NR Secondary Cell card body while idle. Dimmed enough to read as "not
-     * live" next to the Idle badge, but kept high enough that the values stay legible in both
-     * themes.
-     */
-    private static final float NR_IDLE_BODY_ALPHA = 0.65f;
 
     private int subscriptionId;
 
@@ -173,7 +158,8 @@ public class NetworkDetailsFragment extends AServiceDataFragment implements ICel
         }
         CellularDetailsCompose.setContent(binding.cellularDetailsComposeView, viewModel, chartViewModel,
                 this::showNrDetailsInfoDialog,
-                parent instanceof MainCellularFragment ? ((MainCellularFragment) parent).getTopBarScroll() : null);
+                parent instanceof MainCellularFragment ? ((MainCellularFragment) parent).getTopBarScroll() : null,
+                parent instanceof MainCellularFragment ? ((MainCellularFragment) parent).getDetailsVisible() : null);
 
         return binding.getRoot();
     }
@@ -1059,24 +1045,6 @@ public class NetworkDetailsFragment extends AServiceDataFragment implements ICel
         }).sorted().collect(Collectors.toCollection(TreeSet::new));
 
         viewModel.setNrNeighbors(Collections.unmodifiableList(new ArrayList<>(nrNeighbors)));
-    }
-    /**
-     * Builds the two-tone pill text: the label in the faded label color, the separator and value in
-     * the pill's normal text color, matching the app's faded-label/bright-value convention.
-     */
-    private CharSequence buildPillText(@StringRes int labelRes, String value)
-    {
-        final String label = getString(labelRes);
-        final SpannableStringBuilder builder = new SpannableStringBuilder(label);
-        builder.append(TECH_SEPARATOR).append(value);
-
-        final Context context = getContext();
-        if (context != null)
-        {
-            builder.setSpan(new ForegroundColorSpan(ContextCompat.getColor(context, R.color.fadedText)),
-                    0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-        return builder;
     }
     /**
      * Displays a dialog explaining what a 5G NR secondary cell is, plus the terms shown on the

@@ -20,14 +20,9 @@ public class WifiBeaconMessageConstants extends MessageConstants
     public static final String WIFI_BEACON_RECORDS_TABLE_NAME = "80211_BEACON_MESSAGE";
 
     public static final String SOURCE_ADDRESS_COLUMN = "Source_Address";
-    public static final String DESTINATION_ADDRESS_COLUMN = "Destination_Address";
     public static final String BSSID_COLUMN = "BSSID";
 
-    public static final String BEACON_INTERVAL_COLUMN = "Beacon_Interval";
-    public static final String SERVICE_SET_TYPE_COLUMN = "Service_Set_Type";
     public static final String SSID_COLUMN = "SSID";
-    public static final String SUPPORTED_RATES_COLUMN = "Supported_Rates";
-    public static final String EXTENDED_SUPPORTED_RATES_COLUMN = "Extended_Supported_Rates";
     public static final String CIPHER_SUITES_COLUMN = "Cipher_Suites";
     public static final String AKM_SUITES_COLUMN = "AKM_Suites";
     public static final String ENCRYPTION_TYPE_COLUMN = "Encryption_Type";
@@ -36,10 +31,6 @@ public class WifiBeaconMessageConstants extends MessageConstants
     public static final String CHANNEL_COLUMN = "Channel";
     public static final String FREQUENCY_MHZ_COLUMN = "Frequency";
     public static final String SIGNAL_STRENGTH_COLUMN = "Signal Strength";
-    public static final String SNR_COLUMN = "SNR";
-    public static final String NODE_TYPE_COLUMN = "Node Type";
-
-    public static final String HIDDEN_SSID_PLACEHOLDER = "<Hidden SSID>";
 
     /**
      * Takes a frequency in MHz and converts it to an 802.11 channel number.  For example, a frequency of 2417 would

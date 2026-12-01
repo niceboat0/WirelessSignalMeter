@@ -5,7 +5,7 @@ void diag_q_init(struct diag_queue *q) { memset(q, 0, sizeof(*q)); }
 int diag_q_empty(const struct diag_queue *q) { return q->count == 0; }
 unsigned diag_q_count(const struct diag_queue *q) { return q->count; }
 
-int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len) {
+int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len, uint8_t sim) {
     if (!data || !len) return 0;
     if (q->count >= DIAG_Q_SLOTS) {
         q->stats.dropped++;
@@ -14,6 +14,7 @@ int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len) {
     }
     memcpy(q->bytes[q->head], data, len);
     q->len[q->head] = len;
+    q->sim[q->head] = sim;
     q->head = (q->head + 1) % DIAG_Q_SLOTS;
     q->count++;
     q->stats.pushed++;
@@ -25,6 +26,7 @@ int diag_q_pop(struct diag_queue *q, struct diag_q_item *item) {
     if (!q->count) return 0;
     item->data = q->bytes[q->tail];
     item->len = q->len[q->tail];
+    item->sim = q->sim[q->tail];
     q->tail = (q->tail + 1) % DIAG_Q_SLOTS;
     q->count--;
     q->stats.popped++;
@@ -64,14 +66,17 @@ void diag_latest_drop_epoch(struct diag_latest_set *s, uint16_t len) {
     s->epoch_dropped++;
 }
 
-/* One unread snapshot per cumulative code. A replacement is not a sample drop:
+/* One unread snapshot per subscription and cumulative code. A replacement is not a sample drop:
    the counters are absolute, so the next parsed frame still yields the delta. */
-int diag_latest_push(struct diag_latest_set *s, uint16_t code, const uint8_t *data, uint16_t len) {
+int diag_latest_push(struct diag_latest_set *s, uint16_t code, const uint8_t *data, uint16_t len, uint8_t sim) {
     /* len is uint16_t and the slot is DIAG_Q_SLOT bytes, so it always fits. */
     if (!s || !data || !len || !diag_code_coalesce(code)) return 0;
     struct diag_latest *slot = NULL;
     for (int i = 0; i < DIAG_LATEST_SLOTS; i++) {
-        if (s->slot[i].occupied && s->slot[i].code == code) { slot = &s->slot[i]; break; }
+        if (s->slot[i].occupied && s->slot[i].code == code && s->slot[i].sim == sim) {
+            slot = &s->slot[i];
+            break;
+        }
     }
     if (!slot) {
         for (int i = 0; i < DIAG_LATEST_SLOTS; i++) if (!s->slot[i].occupied) { slot = &s->slot[i]; break; }
@@ -84,6 +89,7 @@ int diag_latest_push(struct diag_latest_set *s, uint16_t code, const uint8_t *da
     memcpy(slot->bytes, data, len);
     slot->len = len;
     slot->code = code;
+    slot->sim = sim;
     slot->occupied = 1;
     s->pushed++;
     return 1;
@@ -95,6 +101,7 @@ int diag_latest_pop(struct diag_latest_set *s, struct diag_q_item *item) {
         if (!s->slot[i].occupied) continue;
         item->data = s->slot[i].bytes;
         item->len = s->slot[i].len;
+        item->sim = s->slot[i].sim;
         s->slot[i].occupied = 0;
         s->cursor = (i + 1) % DIAG_LATEST_SLOTS;
         return 1;

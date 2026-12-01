@@ -1,10 +1,7 @@
 package com.craxiom.networksurvey.logging.db.dao
 
 import androidx.room.Dao
-import androidx.room.Delete
-import androidx.room.Insert
 import androidx.room.Query
-import androidx.room.Update
 import com.craxiom.networksurvey.logging.db.model.WatchlistEntryEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -13,38 +10,8 @@ import kotlinx.coroutines.flow.Flow
  */
 @Dao
 interface WatchlistDao {
-    @Insert
-    suspend fun insert(entry: WatchlistEntryEntity): Long
-
     /**
-     * Insert several entries in one transaction. Used by the deep-link import to add a batch of
-     * networks after they have been deduped.
-     */
-    @Insert
-    suspend fun insertAll(entries: List<WatchlistEntryEntity>)
-
-    @Update
-    suspend fun update(entry: WatchlistEntryEntity)
-
-    @Delete
-    suspend fun delete(entry: WatchlistEntryEntity)
-
-    /**
-     * One-shot read of every entry. The import flow uses this (rather than the [observeAll] Flow
-     * snapshot, which may not have emitted yet on a cold-start deep link) to dedupe authoritatively.
-     */
-    @Query("SELECT * FROM watchlist_entry")
-    suspend fun getAll(): List<WatchlistEntryEntity>
-
-    /**
-     * Delete every entry. Backs the "Clear all" action; the watchlist_hit table is cleared too via its
-     * cascading foreign key.
-     */
-    @Query("DELETE FROM watchlist_entry")
-    suspend fun deleteAll()
-
-    /**
-     * Observe all entries, newest first, for the management screen.
+     * Observe all entries, newest first, for the watchlist history screen.
      */
     @Query("SELECT * FROM watchlist_entry ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<WatchlistEntryEntity>>

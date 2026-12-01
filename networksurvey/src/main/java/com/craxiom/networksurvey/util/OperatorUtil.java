@@ -52,23 +52,4 @@ public final class OperatorUtil {
         }
         return "\u672a\u77e5\u8fd0\u8425\u5546";
     }
-
-    public static String shortName(int mcc, int mnc) {
-        String full;
-        switch (full = OperatorUtil.name(mcc, mnc)) {
-            case "\u4e2d\u56fd\u79fb\u52a8": {
-                return "\u79fb\u52a8";
-            }
-            case "\u4e2d\u56fd\u8054\u901a": {
-                return "\u8054\u901a";
-            }
-            case "\u4e2d\u56fd\u7535\u4fe1": {
-                return "\u7535\u4fe1";
-            }
-            case "\u4e2d\u56fd\u5e7f\u7535": {
-                return "\u5e7f\u7535";
-            }
-        }
-        return full;
-    }
 }

@@ -18,40 +18,10 @@
 -->
 <resources>
     <!-- Status -->
-    <string-array name="sort_sats">
-        <item>Constellation</item>
-        <item>Carrier Frequency</item>
-        <item>Signal Strength</item>
-        <item>Used in Fix</item>
-        <item>Constellation, Carrier Frequency</item>
-        <item>Constellation, Signal Strength</item>
-        <item>Constellation, Used in Fix</item>
-        <item>AGC</item>
-    </string-array>
 
     <!-- Let the user choose between map views -->
 
     <!-- Help -->
-
-    <!-- CAUTION!!! The values in this array need to stay in sync with the code from
-    com.craxiom.networksurvey.ui.wifi.model.WifiListViewModel.apComparator -->
-    <string-array name="wifi_network_sort_options">
-        <item>Signal Strength</item>
-        <item>SSID</item>
-        <item>BSSID</item>
-        <item>Channel</item>
-        <item>Frequency</item>
-        <item>Security Type</item>
-    </string-array>
-
-    <!-- CAUTION!!! The values in this array need to stay in sync with the code from
-    com.craxiom.networksurvey.fragments.model.BluetoothViewModel.RecordSortedListCallback -->
-    <string-array name="bluetooth_sort_options">
-        <item>Signal Strength</item>
-        <item>Source Address</item>
-        <item>OTA Device Name</item>
-        <item>Supported Technologies</item>
-    </string-array>
 
     <string-array name="log_rollover_size_labels">
         <item>Never</item>
@@ -101,37 +71,7 @@
         <item>3</item>
     </string-array>
 
-    <string-array name="coverage_circle_color_labels">
-        <item>Default (Blue)</item>
-        <item>Red</item>
-        <item>Green</item>
-        <item>Orange</item>
-        <item>Purple</item>
-        <item>Yellow</item>
-        <item>Cyan</item>
-        <item>White</item>
-    </string-array>
 
-    <string-array name="coverage_circle_color_values">
-        <item>default</item>
-        <item>red</item>
-        <item>green</item>
-        <item>orange</item>
-        <item>purple</item>
-        <item>yellow</item>
-        <item>cyan</item>
-        <item>white</item>
-    </string-array>
-
-    <string-array name="measurement_unit_entries">
-        <item>Metric (m, km, km/h)</item>
-        <item>Imperial (ft, mi, mph)</item>
-    </string-array>
-
-    <string-array name="measurement_unit_values">
-        <item>metric</item>
-        <item>imperial</item>
-    </string-array>
     <string-array name="theme_mode_entries">
         <item>浅色</item>
         <item>深色</item>

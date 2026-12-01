@@ -75,6 +75,62 @@ class RootDiagBackgroundCollectionTest {
     }
 
     @Test
+    fun sameBearerOnTwoSimsSurvivesTheOtherSimsRelease() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        for (sim in 1..2) {
+            process.emit("""{"type":"nas_pdu","rat":"LTE","sim":$sim,"ebi":5,"apn":"data$sim","qci":9}""")
+            process.emit("""{"type":"nas_qos","rat":"LTE","sim":$sim,"ebi":6,"linked_ebi":5,"qci":1}""")
+        }
+        advance(1000)
+        assertEquals(4, model.signal.value.records.count { it.type in setOf("nas_pdu", "nas_qos") })
+        process.emit("""{"type":"nas_release","rat":"LTE","sim":2,"ebi":5}""")
+        advance(1000)
+        val remaining = model.signal.value.records.filter { it.type in setOf("nas_pdu", "nas_qos") }
+        assertEquals(2, remaining.size)
+        assertTrue(remaining.all { it.data.diagSim() == 1 })
+        assertEquals("data1", remaining.first { it.type == "nas_pdu" }.data.optString("apn"))
+    }
+
+    @Test
+    fun sessionModificationAndDeregistrationStayOnTheirOwnSim() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        for (sim in 1..2) {
+            process.emit("""{"type":"nas_pdu","rat":"NR","sim":$sim,"psi":1,"dnn":"data$sim","ambr_dl_mbps":100}""")
+        }
+        process.emit("""{"type":"nas_pdu","rat":"NR","sim":1,"psi":1,"dnn":"","modified":true,"ambr_dl_mbps":200}""")
+        advance(1000)
+        val sessions = model.signal.value.records.filter { it.type == "nas_pdu" }
+        assertEquals(2, sessions.size)
+        assertEquals("data1", sessions.single { it.data.diagSim() == 1 }.data.optString("dnn"))
+        assertEquals(100, sessions.single { it.data.diagSim() == 2 }.data.optInt("ambr_dl_mbps"))
+        process.emit("""{"type":"nas_mm","rat":"NR","sim":1,"state":"Deregistered"}""")
+        advance(1000)
+        assertEquals(2, model.signal.value.records.single { it.type == "nas_pdu" }.data.diagSim())
+    }
+
+    @Test
+    fun lteRarCacheIsIsolatedAndClearedOnlyForTheChangingSim() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        for (sim in 1..2) {
+            process.emit("""{"type":"lte_rach","src":"0xB168","t":1000,"rat":"LTE","sim":$sim,"pci":10,"arfcn":0,"ta":$sim}""")
+        }
+        advance(1000)
+        assertEquals(2, model.signal.value.records.count { it.type == "lte_rach" })
+        process.emit("""{"type":"cell_change","rat":"LTE","sim":1,"to_pci":11,"to_arfcn":100}""")
+        advance(1000)
+        assertEquals(2, model.signal.value.records.single { it.type == "lte_rach" }.data.diagSim())
+    }
+
+    @Test
     fun legacyDisabledPreferenceDoesNotStopLiveListeningWhenActivityLeaves() {
         val model = model()
         model.enterForeground()

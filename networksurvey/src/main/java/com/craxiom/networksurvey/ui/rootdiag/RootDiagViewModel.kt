@@ -243,7 +243,6 @@ class RootDiagViewModel internal constructor(
     private val imsProviders = linkedMapOf<String, ImsProviderStatus>()
     private var lastImsEvidence: ImsEvidence? = null
     private var taskStore: SurveyTaskStore? = null
-    private val processLedger = ProcessEventLedger()
     private var activeTask: SurveyTask? = null
     private var bandLockProfile = BandLockProfile(LockSupportLevel.Unsupported, "unknown", reason = "unchecked")
     private val capabilityState = MutableStateFlow(currentCapability())
@@ -642,6 +641,43 @@ class RootDiagViewModel internal constructor(
                 val samples = neighborProbeSamples.getOrPut(code) { ArrayDeque() }
                 if (samples.size == MAX_NEIGHBOR_SAMPLES_PER_CODE) samples.removeFirst()
                 samples.addLast(value)
+            }
+            "sip" -> {
+                /* The same message can arrive as a Samsung logcat summary first
+                   and as the full captured record a few milliseconds later.
+                   Keep one row inside a short window: the full record replaces
+                   every matching summary, and a summary that lands after the
+                   full record is dropped. The window and the Call-ID check keep
+                   later calls that reuse the same CSeq apart. */
+                val incoming = SipRecordIdentity(
+                    source = value.optString("src"),
+                    key = value.optString("sip_key"),
+                    callId = value.optString("call_id"),
+                    timeMs = value.optLong("received_elapsed_ms", 0L),
+                )
+                val identities = diagnosticRecords.map {
+                    SipRecordIdentity(
+                        source = it.optString("src"),
+                        key = it.optString("sip_key"),
+                        callId = it.optString("call_id"),
+                        timeMs = it.optLong("received_elapsed_ms", 0L),
+                    )
+                }
+                when (val decision = SipRecordDedupe.decide(identities, incoming)) {
+                    SipRecordDecision.Drop -> Unit
+                    SipRecordDecision.Append -> {
+                        if (diagnosticRecords.size == MAX_DIAGNOSTIC_MESSAGES) diagnosticRecords.removeFirst()
+                        diagnosticRecords.addLast(value)
+                    }
+                    is SipRecordDecision.Replace -> {
+                        val replaced = diagnosticRecords.toMutableList()
+                        replaced[decision.indices.first()] = value
+                        for (index in decision.indices.drop(1).sortedDescending()) replaced.removeAt(index)
+                        diagnosticRecords.clear()
+                        diagnosticRecords.addAll(replaced)
+                    }
+                }
+                DiagJournal.append(app, redactDiagnostic(value))
             }
             "ims_provider", in signalingTypes -> {
                 val redacted = redactDiagnostic(value)
@@ -1058,8 +1094,18 @@ class RootDiagViewModel internal constructor(
         val metrics = mutableMapOf<String, DiagRecord>()
         val cached = lastMeasurements.toMutableMap()
         val lastNeighborMeasurementAt = signalState.value.lastNeighborMeasurementAt.toMutableMap()
-        val nrCarriers = RootNrCarriers()
+        private val nrCarriersBySim = mutableMapOf<Int, RootNrCarriers>()
+        private val nrCarriers get() = nrCarriersBySim.getOrPut(currentRecordSim) { RootNrCarriers() }
         val measurementConfigs = mutableMapOf<String, RrcMeasurementConfig>()
+        private var currentRecordSim = 0
+        private val processLedgers = mutableMapOf<Int, ProcessEventLedger>()
+        private val processLedger get() = processLedgers.getOrPut(currentRecordSim) { ProcessEventLedger() }
+
+        private fun simKey(key: String) = if (currentRecordSim == 0) key else "$key:sim$currentRecordSim"
+
+        private fun tagSim(data: JSONObject): JSONObject = data.apply {
+            if (currentRecordSim > 0) put("sim", currentRecordSim)
+        }
         var readyAt: Long? = null
         val pending = ArrayDeque<DiagRecord>()
         val startupLog = ArrayDeque<String>()
@@ -1123,7 +1169,6 @@ class RootDiagViewModel internal constructor(
         private var lastAncillaryPublishAt = 0L
 
         init {
-            processLedger.reset()
             if (collectorRuns.size == MAX_COLLECTOR_RUNS) collectorRuns.removeFirst()
             collectorRuns.addLast(run)
             lastCollectorStatus = null
@@ -1166,7 +1211,7 @@ class RootDiagViewModel internal constructor(
         private fun publish(now: Long) {
             metrics.entries.removeAll { (_, record) ->
                 when (record.type) {
-                    "nr_rach" -> false
+                    "nr_rach", "lte_rach" -> false
                     "nr_ssb_rx" -> now - record.receivedAt > NR_RX_SAMPLE_TIMEOUT
                     else -> now - record.receivedAt > DIAG_MEASUREMENT_TIMEOUT_MS
                 }
@@ -1182,7 +1227,8 @@ class RootDiagViewModel internal constructor(
                 hadBeenRunning = true
                 restartAttempt = 0
             }
-            val carriers = if (status == RootDiagStatus.Running) nrCarriers.snapshot(now) else emptyList()
+            val radioSim = metrics.values.filter { it.type == "serving" }.maxByOrNull { it.id }?.data?.diagSim() ?: 0
+            val carriers = if (status == RootDiagStatus.Running) nrCarriersBySim[radioSim]?.snapshot(now).orEmpty() else emptyList()
             val retained = carriers.count { it.lastObservation() }
             val caCounts = carriers.size - retained to retained
             if (caCounts != previousCaCounts) {
@@ -1214,7 +1260,9 @@ class RootDiagViewModel internal constructor(
                 if (lastChartSampleAt == 0L || now - lastChartSampleAt >= CHART_SAMPLE_INTERVAL_MS) {
                     lastChartSampleAt = now
                     for (rat in listOf("NR", "LTE")) {
-                        val record = metrics["serving:$rat"] ?: continue
+                        val record = metrics.values.filter {
+                            it.type == "serving" && it.data.optString("rat") == rat
+                        }.maxByOrNull { it.id } ?: continue
                         if (lastChartRecords.put(rat, record.id) != record.id) {
                             val protocol = if (rat == "NR") CellularProtocol.NR else CellularProtocol.LTE
                             chartFor(rat).recordSignal(protocol, record.data.optDouble("rsrp").takeIf { it.isFinite() }?.toInt())
@@ -1226,7 +1274,9 @@ class RootDiagViewModel internal constructor(
                 while (pending.isNotEmpty() && pending.first().id < firstVisibleMessageId) pending.removeFirst()
                 if (pending.isNotEmpty()) {
                     var detailChars = 0
-                    signalingState.value = (pending.reversed() + signalingState.value).asSequence()
+                    val chronological = signalingState.value.asReversed() + pending
+                    signalingState.value = SipRecordDedupe.apply(chronological) { it.sipIdentity() }
+                        .asReversed().asSequence()
                         .take(MAX_MESSAGES)
                         .takeWhile { record ->
                             detailChars += record.decodedTree.length +
@@ -1239,8 +1289,9 @@ class RootDiagViewModel internal constructor(
         }
 
         fun storeMeasurement(key: String, record: DiagRecord) {
-            cached.remove(key)
-            metrics[key] = record
+            tagSim(record.data)
+            cached.remove(simKey(key))
+            metrics[simKey(key)] = record
             val rat = when (record.type) {
                 "lte_meas" -> "LTE"
                 "nr_meas", "nr_neighbor_sinr" -> "NR"
@@ -1250,22 +1301,24 @@ class RootDiagViewModel internal constructor(
         }
 
         fun removeMeasurements(prefix: String) {
-            metrics.keys.removeAll { it.startsWith(prefix) }
-            cached.keys.removeAll { it.startsWith(prefix) }
+            metrics.entries.removeAll { it.key.startsWith(prefix) && it.value.data.diagSim() == currentRecordSim }
+            cached.entries.removeAll { it.key.startsWith(prefix) && it.value.data.diagSim() == currentRecordSim }
         }
 
         fun storeCellConfiguration(key: String, record: DiagRecord, data: JSONObject) {
-            lastConfiguration.remove(key)
-            lastConfiguration[key] = record.copy(data = data)
+            lastConfiguration.remove(simKey(key))
+            lastConfiguration[simKey(key)] = record.copy(data = tagSim(data))
             val prefix = key.substringBefore(':') + ":"
-            val keys = lastConfiguration.keys.filter { it.startsWith(prefix) }
+            val keys = lastConfiguration.entries.filter {
+                it.key.startsWith(prefix) && it.value.data.diagSim() == currentRecordSim
+            }.map { it.key }
             if (keys.size > MAX_BROADCAST_CELLS) lastConfiguration.remove(keys.first())
         }
 
         fun storeSchedulingSamples(record: DiagRecord) {
             val tech = if (record.type.startsWith("nr_")) "NR" else "LTE"
             val data = record.data
-            val serving = metrics["serving:$tech"]?.data
+            val serving = metrics[simKey("serving:$tech")]?.data
             val channel = if (tech == "NR") "arfcn" else "earfcn"
             val pci = data.optInt("pci", serving?.optInt("pci", -1) ?: -1)
             val arfcn = data.optInt(channel, serving?.optInt("arfcn", -1) ?: -1)
@@ -1311,6 +1364,7 @@ class RootDiagViewModel internal constructor(
             lastLineAt = now
             val receivedTime = System.currentTimeMillis()
             val type = value.optString("type")
+            currentRecordSim = value.diagSim()
             // Task ownership is metadata for replay; it never gates the live stream.
             val tasks = taskStore
             val fileTask = qmdlTaskId?.takeIf { qmdlState.value.phase != QmdlPhase.Idle }
@@ -1325,7 +1379,7 @@ class RootDiagViewModel internal constructor(
             val messageRat = value.optString("rat")
             associateRrcEvent(value, type, messageRat, now)
             if (type in processObservationTypes && !value.has("message_id")) value.put("message_id", nextId)
-            val stateKey = "$type:${value.optString("rat")}"
+            val stateKey = simKey("$type:${value.optString("rat")}")
             val state = listOf("state", "reg", "call", "status").joinToString(":") { value.optString(it) }
             val isStateChange = type in setOf("nas_mm", "ims_reg", "ims_call", "ims_state") &&
                 state.replace(":", "").isNotBlank() && lastEventStates.put(stateKey, state) != state
@@ -1334,7 +1388,7 @@ class RootDiagViewModel internal constructor(
                 "rrcReconfigurationComplete", "rrcConnectionReconfigurationComplete",
                 "rrcReestablishmentComplete", "rrcConnectionReestablishmentComplete", "securityModeFailure",
             )
-            val timelineEvent = type in setOf("event", "cell_change", "nas_release", "nr_rach") || isStateChange || completion
+            val timelineEvent = type in setOf("event", "cell_change", "nas_release", "nr_rach", "lte_rach") || isStateChange || completion
             if (timelineEvent) value.put("timeline_event", true)
             if (tasks != null && task != null && timelineEvent && type != "nr_rach") {
                 appendTaskEvent(tasks, task, value, type, messageRat, state, receivedTime, now)
@@ -1354,10 +1408,10 @@ class RootDiagViewModel internal constructor(
         private fun associateRrcEvent(value: JSONObject, type: String, rat: String, now: Long) {
             if (type == "rrc") {
                 value.put("message_id", nextId)
-                recentRrc[rat] = value
+                recentRrc[simKey(rat)] = value
             }
             if (type != "event") return
-            val parent = recentRrc[rat]?.takeIf {
+            val parent = recentRrc[simKey(rat)]?.takeIf {
                 it.optString("msg") == value.optString("msg") &&
                     it.optString("task_id") == value.optString("task_id") &&
                     now - it.optLong("received_elapsed_ms") in 0..1_000
@@ -1511,7 +1565,7 @@ class RootDiagViewModel internal constructor(
                     .put("dl", row.optInt("dl")).put("ul", row.optInt("ul")))
             }
             val version = value.optString("ver")
-            val signature = "$version:$result:$states"
+            val signature = "$currentRecordSim:$version:$result:$states"
             if (signature != previousCaPacket || now - previousCaPacketAt >= 5_000) {
                 recordNrCaObservation(JSONObject().put("type", "root_b9a7_state")
                     .put("t", value.optLong("t")).put("elapsed_ms", now).put("ver", version)
@@ -1535,14 +1589,20 @@ class RootDiagViewModel internal constructor(
             val record = DiagRecord(nextId++, now, value, rawPdu = rawPdu, rawText = rawText)
             when (record.type) {
                 "nas_release", "nas_pdu", "nas_qos", "nas_mm" -> receiveNas(record, rat)
-                in configurationTypes -> lastConfiguration[record.type] = record
+                in configurationTypes -> lastConfiguration[simKey(record.type)] = record
                 "cell_change" -> if (rat == "NR") {
                     removeMeasurements("nr_rach:")
                     removeMeasurements("nr_ssb_rx:")
+                } else {
+                    removeMeasurements("lte_rach:")
                 }
                 "nr_rach" -> if (record.source == "0xB88A" && value.has("ta") &&
                     value.optInt("pci", -1) in 0..1007 && value.optInt("arfcn", -1) in 1..3_279_165) {
                     storeMeasurement("nr_rach:serving", record)
+                }
+                "lte_rach" -> if (record.source == "0xB168" && value.has("ta") &&
+                    value.optInt("pci", -1) in 0..503 && value.optInt("arfcn", -1) in 0..262_143) {
+                    storeMeasurement("lte_rach:serving", record)
                 }
                 "lte_cell", "lte_mib" -> receiveLteCell(record)
                 in signalTypes -> receiveMeasurement(record, rat)
@@ -1552,7 +1612,7 @@ class RootDiagViewModel internal constructor(
             if (record.type in signalingTypes) queueSignaling(pending, record)
             if (record.type in processObservationTypes) {
                 for (event in processLedger.accept(value, record.id, now)) {
-                    val json = event.toJson()
+                    val json = tagSim(event.toJson())
                         .put("task_id", value.opt("task_id"))
                         .put("received_time_ms", value.optLong("received_time_ms"))
                         .put("received_elapsed_ms", now)
@@ -1586,21 +1646,23 @@ class RootDiagViewModel internal constructor(
 
         private fun receiveNas(record: DiagRecord, rat: String) {
             val value = record.data
+            val scope = "$rat:${value.diagSim()}"
             when (record.type) {
                 "nas_release" -> {
                     val session = value.optString("psi", value.optString("ebi"))
-                    lastConfiguration.remove("nas_pdu:$rat:$session")
-                    lastConfiguration.remove("nas_qos:$rat:$session")
+                    lastConfiguration.remove("nas_pdu:$scope:$session")
+                    lastConfiguration.remove("nas_qos:$scope:$session")
                     if (rat == "LTE") {
                         lastConfiguration.values.removeAll { previous ->
                             previous.type == "nas_qos" && previous.data.optString("rat") == "LTE" &&
+                                previous.data.diagSim() == value.diagSim() &&
                                 previous.data.optString("linked_ebi") == session
                         }
                     }
                 }
                 "nas_pdu", "nas_qos" -> {
                     val session = value.optString("psi", value.optString("ebi"))
-                    val key = "${record.type}:$rat:$session"
+                    val key = "${record.type}:$scope:$session"
                     val previous = lastConfiguration[key]
                     val modified = value.optBoolean("modified")
                     if (record.type == "nas_pdu" && modified && previous != null) {
@@ -1611,7 +1673,7 @@ class RootDiagViewModel internal constructor(
                         }
                         lastConfiguration[key] = record.copy(data = updated)
                     } else {
-                        if (record.type == "nas_pdu" && !modified) lastConfiguration.remove("nas_qos:$rat:$session")
+                        if (record.type == "nas_pdu" && !modified) lastConfiguration.remove("nas_qos:$scope:$session")
                         lastConfiguration[key] = record
                     }
                 }
@@ -1619,6 +1681,7 @@ class RootDiagViewModel internal constructor(
                     if (value.optString("state") == "Deregistered") {
                         lastConfiguration.values.removeAll { previous ->
                             (previous.type == "nas_pdu" || previous.type == "nas_qos") &&
+                                previous.data.diagSim() == value.diagSim() &&
                                 previous.data.optString("rat") == rat
                         }
                     }
@@ -1809,7 +1872,7 @@ class RootDiagViewModel internal constructor(
                         }
                     }
                     */
-                    lastConfiguration["nas_mm:$rat"] = record
+                    lastConfiguration["nas_mm:$scope"] = record
                 }
             }
         }
@@ -1820,7 +1883,7 @@ class RootDiagViewModel internal constructor(
             val earfcn = value.optInt("earfcn", -1)
             if (pci !in 0..503 || earfcn !in 0..262_143) return
             val key = "${record.type}:$earfcn:$pci"
-            val previous = lastConfiguration[key]?.data
+            val previous = lastConfiguration[simKey(key)]?.data
             val cid = value.optLong("cid")
             val sameCell = cid <= 0 || (previous?.optLong("cid") ?: 0L) <= 0 || previous?.optLong("cid") == cid
             val config = JSONObject(if (sameCell) previous?.toString() ?: "{}" else "{}")
@@ -1892,7 +1955,7 @@ class RootDiagViewModel internal constructor(
                 val sinr = cell.optDouble("sinr")
                 if (pci !in 0..1007 || sinr !in -23.0..40.0) continue
                 val key = "nr_neighbor_sinr:$channel:$pci"
-                val previous = metrics[key]
+                val previous = metrics[simKey(key)]
                 if (previous?.id == record.id && previous.data.optDouble("sinr") >= sinr) continue
                 val reading = JSONObject().put("type", "nr_neighbor_sinr").put("src", "B96A")
                     .put("arfcn", channel).put("pci", pci).put("ssb", cell.optInt("ssb"))
@@ -1911,14 +1974,14 @@ class RootDiagViewModel internal constructor(
                     .put("sinr_index", sinr).put("t", record.time)
                 storeMeasurement("lte_rrc_sinr", record.copy(data = reading))
             }
-            val config = measurementConfigs.getOrPut(rat) { RrcMeasurementConfig() }
+            val config = measurementConfigs.getOrPut(simKey(rat)) { RrcMeasurementConfig() }
             val message = value.optString("display_msg").ifBlank { value.optString("msg") }
             if (message in measurementContextReset && !value.optBoolean("rrc_suspended")) {
                 config.clear()
-                lastConfiguration.remove("plmn_selection:$rat")
+                lastConfiguration.remove(simKey("plmn_selection:$rat"))
                 if (rat == "LTE") {
-                    metrics.remove("lte_rrc_sinr")
-                    cached.remove("lte_rrc_sinr")
+                    metrics.remove(simKey("lte_rrc_sinr"))
+                    cached.remove(simKey("lte_rrc_sinr"))
                 }
                 removeMeasurements("rrc_meas:$rat:")
             }
@@ -1960,10 +2023,10 @@ class RootDiagViewModel internal constructor(
             val broadcastPlmns = value.optJSONArray("broadcast_plmns")
             val selectedPlmnIndex = value.optInt("selected_plmn_index", -1)
             if (broadcastPlmns == null && selectedPlmnIndex !in 1..12) return
-            val selectionKey = "plmn_selection:$rat"
-            val identity = JSONObject().put("rat", rat).put("pci", pci).put("arfcn", arfcn)
+            val selectionKey = simKey("plmn_selection:$rat")
+            val identity = tagSim(JSONObject().put("rat", rat).put("pci", pci).put("arfcn", arfcn))
             if (broadcastPlmns != null) {
-                val key = "plmn_broadcast:$rat:$pci:$arfcn"
+                val key = simKey("plmn_broadcast:$rat:$pci:$arfcn")
                 val previous = lastConfiguration.remove(key)?.data?.optJSONArray("plmns")
                 if (previous != null && previous.toString() != broadcastPlmns.toString()) {
                     val selection = lastConfiguration[selectionKey]?.data
@@ -1973,7 +2036,9 @@ class RootDiagViewModel internal constructor(
                 }
                 val data = JSONObject(identity.toString()).put("type", "plmn_broadcast").put("plmns", broadcastPlmns)
                 lastConfiguration[key] = record.copy(data = data)
-                val keys = lastConfiguration.keys.filter { it.startsWith("plmn_broadcast:$rat:") }
+                val keys = lastConfiguration.entries.filter {
+                    it.key.startsWith("plmn_broadcast:$rat:") && it.value.data.diagSim() == currentRecordSim
+                }.map { it.key }
                 if (keys.size > MAX_BROADCAST_CELLS) lastConfiguration.remove(keys.first())
             }
             if (selectedPlmnIndex in 1..12) {
@@ -2051,7 +2116,7 @@ class RootDiagViewModel internal constructor(
             val type = if (rat == "NR") "nr_access_config" else "lte_access_config"
             val key = "$type:$pci:$arfcn"
             // LTE broadcasts these parameters in separate SIBs.
-            val data = JSONObject(lastConfiguration[key]?.data?.toString() ?: "{}")
+            val data = JSONObject(lastConfiguration[simKey(key)]?.data?.toString() ?: "{}")
             for (field in access.keys()) data.put(field, access.get(field))
             storeCellConfiguration(key, record, data.put("type", type).put("pci", pci).put("arfcn", arfcn))
         }
@@ -2540,6 +2605,13 @@ class RootDiagViewModel internal constructor(
         pending.addLast(record)
     }
 
+    private fun DiagRecord.sipIdentity() = SipRecordIdentity(
+        source = data.optString("src"),
+        key = if (type == "sip") data.optString("sip_key") else "",
+        callId = data.optString("call_id"),
+        timeMs = receivedAt,
+    )
+
     private fun collectorCommand(helper: File): String {
         // Match DiagCap's executable location so Android uses the same linker configuration.
         // The fresh 0700 directory is owned by root and the child keeps the app's stdin pipe.
@@ -2611,9 +2683,9 @@ class RootDiagViewModel internal constructor(
             "lte_rank", "lte_ca", "ims_media",
         )
         val processObservationTypes =
-            setOf("rrc", "nas", "sip", "nr_rach", "cell_change", "nas_pdu", "nas_qos", "nas_release")
+            setOf("rrc", "nas", "sip", "nr_rach", "lte_rach", "cell_change", "nas_pdu", "nas_qos", "nas_release")
         val signalingTypes = setOf(
-            "rrc", "nas", "nas_pdu", "nas_qos", "nas_mm", "nas_release", "sip", "event", "nr_rach",
+            "rrc", "nas", "nas_pdu", "nas_qos", "nas_mm", "nas_release", "sip", "event", "nr_rach", "lte_rach",
             "ims_call", "ims_reg", "ims_session", "ims_reg_log", "ims_state", "cell_change",
         )
     }

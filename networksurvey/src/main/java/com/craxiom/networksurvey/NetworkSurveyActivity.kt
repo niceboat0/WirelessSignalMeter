@@ -36,12 +36,10 @@ import com.craxiom.networksurvey.ui.main.MainCompose
 import com.craxiom.networksurvey.ui.main.SharedViewModel
 import com.craxiom.networksurvey.ui.main.StartupDialog
 import com.craxiom.networksurvey.ui.main.StartupDialogActions
-import com.craxiom.networksurvey.ui.watchlist.WatchlistImportHolder
 import com.craxiom.networksurvey.util.NsUtils
 import com.craxiom.networksurvey.util.ThemePref
 import com.craxiom.networksurvey.util.PreferenceUtils
 import com.craxiom.networksurvey.util.FramePerformanceDiagnostics
-import com.craxiom.networksurvey.util.WatchlistDeepLinkHandler
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -93,8 +91,6 @@ class NetworkSurveyActivity : AppCompatActivity(), StartupDialogActions {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Handle a watchlist import deep link
-        handleWatchlistDeepLink()
         // Handle a tap on a watchlist "Seen" notification
         handleWatchlistNavigationExtra()
 
@@ -166,8 +162,6 @@ class NetworkSurveyActivity : AppCompatActivity(), StartupDialogActions {
 
         // Update the activity's intent so it can be processed
         setIntent(intent)
-        // Handle a watchlist import deep link when app is already running
-        handleWatchlistDeepLink()
         // Handle a tap on a watchlist "Seen" notification when app is already running
         handleWatchlistNavigationExtra()
     }
@@ -671,34 +665,6 @@ class NetworkSurveyActivity : AppCompatActivity(), StartupDialogActions {
     }
 
     /**
-     * Handle an incoming watchlist import deep link. On a valid link, stashes the parsed networks for
-     * the Watchlist screen to confirm and navigates there; on an invalid link, shows a toast. Runs on
-     * every VIEW intent; the paths it accepts never overlap with other link types, so it returns
-     * NotApplicable for unrelated links and they never interfere.
-     */
-    private fun handleWatchlistDeepLink() {
-        when (val result = WatchlistDeepLinkHandler.parseIntent(intent)) {
-            is WatchlistDeepLinkHandler.Result.Success -> {
-                Timber.i(
-                    "Received watchlist import deep link with %d networks",
-                    result.importSet.entries.size
-                )
-                WatchlistImportHolder.set(result.importSet)
-                deepLinkViewModel.navigateToWatchlist()
-            }
-
-            is WatchlistDeepLinkHandler.Result.Error -> {
-                Timber.w("Invalid watchlist import link: %s", result.message)
-                Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
-            }
-
-            is WatchlistDeepLinkHandler.Result.NotApplicable -> {
-                Timber.d("Not a watchlist import deep link, ignoring")
-            }
-        }
-    }
-
-    /**
      * Handle a tap on a watchlist "Seen" notification, which routes the user to the Watchlist
      * history screen via the navigation extra set by
      * [com.craxiom.networksurvey.services.watchlist.WatchlistNotificationHelper].
@@ -777,12 +743,6 @@ class NetworkSurveyActivity : AppCompatActivity(), StartupDialogActions {
             Manifest.permission.ACCESS_COARSE_LOCATION,
             Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.POST_NOTIFICATIONS
-        )
-
-        @JvmField
-        val BLUETOOTH_PERMISSIONS = arrayOf(
-            Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.BLUETOOTH_SCAN
         )
 
         private const val ACCESS_BACKGROUND_LOCATION_PERMISSION_REQUEST_ID = 2

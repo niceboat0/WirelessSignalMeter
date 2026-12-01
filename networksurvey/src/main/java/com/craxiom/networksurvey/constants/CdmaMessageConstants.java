@@ -16,7 +16,6 @@ public final class CdmaMessageConstants extends CellularMessageConstants
 
     public static final String SID_COLUMN = "SID";
     public static final String NID_COLUMN = "NID";
-    public static final String ZONE_COLUMN = "Zone";
     public static final String BSID_COLUMN = "BSID";
     public static final String BASE_LATITUDE = "Base Latitude";
     public static final String BASE_LONGITUDE = "Base Longitude";

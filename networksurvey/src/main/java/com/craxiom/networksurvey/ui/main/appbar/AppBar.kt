@@ -28,56 +28,6 @@ import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import androidx.compose.material3.MaterialTheme
 
-/**
- * KernelSU 3.2.5 风格 Miuix TopAppBar。
- *
- * 使用 Miuix 组件库的 TopAppBar + MiuixScrollBehavior，
- * 替代原先的 Material3 TopAppBar。
- */
-@Composable
-fun AppBar(
-    drawerState: DrawerState? = null,
-    navigationIcon: (@Composable () -> Unit)? = null,
-    @StringRes title: Int? = null,
-    appBarActions: List<AppBarAction>? = null,
-    scrollBehavior: ScrollBehavior? = null
-) {
-    TopAppBar(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        title = title?.let { stringResource(id = it) } ?: "",
-        scrollBehavior = scrollBehavior,
-        navigationIcon = {
-            if (drawerState != null && navigationIcon == null) {
-                DrawerIcon(drawerState = drawerState)
-            } else {
-                navigationIcon?.invoke()
-            }
-        },
-        actions = {
-            appBarActions?.forEach { appBarAction ->
-                AppBarAction(appBarAction)
-            }
-        }
-    )
-}
-
-@Composable
-private fun DrawerIcon(drawerState: DrawerState) {
-    val coroutineScope = rememberCoroutineScope()
-    IconButton(onClick = {
-        coroutineScope.launch {
-            drawerState.open()
-        }
-    }) {
-        MaterialIcon(
-            imageVector = Icons.Rounded.Menu,
-            tint = MaterialTheme.colorScheme.onSurface,
-            contentDescription = stringResource(id = R.string.drawer_menu_description)
-        )
-    }
-}
-
 @Composable
 fun AppBarAction(appBarAction: AppBarAction) {
     IconButton(onClick = appBarAction.onClick) {

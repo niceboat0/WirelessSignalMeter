@@ -43,7 +43,6 @@ import java.util.function.IntConsumer
 import kotlin.math.roundToInt
 
 private const val TAG_BATTERY_THRESHOLD = "BatteryThreshold"
-private const val TAG_COLOR_CHOICE = "ColorChoice"
 
 private const val BATTERY_THRESHOLD_MAX = 95f
 private const val BATTERY_THRESHOLD_STEP = 5
@@ -76,30 +75,6 @@ fun showBatteryThresholdDialog(
             title = title,
             initialValue = initialValue,
             onConfirm = { onValueSelected.accept(it) },
-            onDismiss = dismiss,
-        )
-    }
-}
-
-/**
- * Shows the color selection dialog with a colored swatch next to each option. The selection is
- * applied immediately on tap and delivered to [onSelected].
- */
-fun showColorChoiceDialog(
-    fragmentManager: FragmentManager,
-    title: String,
-    names: Array<String>,
-    colors: IntArray,
-    selectedIndex: Int,
-    onSelected: IntConsumer,
-) {
-    ComposeDialogFragment.show(fragmentManager, TAG_COLOR_CHOICE) { dismiss ->
-        ColorChoiceDialog(
-            title = title,
-            names = names.toList(),
-            colors = colors.toList(),
-            selectedIndex = selectedIndex,
-            onSelected = { onSelected.accept(it) },
             onDismiss = dismiss,
         )
     }
@@ -165,61 +140,6 @@ private fun BatteryThresholdDialog(
     )
 }
 
-@Composable
-private fun ColorChoiceDialog(
-    title: String,
-    names: List<String>,
-    colors: List<Int>,
-    selectedIndex: Int,
-    onSelected: (Int) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    NsAlertDialogScaffold(
-        title = title,
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = stringResource(R.string.cancel))
-            }
-        },
-        body = {
-            names.forEachIndexed { index, name ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .selectable(
-                            selected = index == selectedIndex,
-                            onClick = {
-                                onSelected(index)
-                                onDismiss()
-                            },
-                        )
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(
-                        selected = index == selectedIndex,
-                        onClick = {
-                            onSelected(index)
-                            onDismiss()
-                        },
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Spacer(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(Color(colors.getOrElse(index) { 0 }))
-                            .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(text = name)
-                }
-            }
-        },
-    )
-}
-
 @PreviewDayNight
 @Composable
 private fun BatteryThresholdDialogPreview() {
@@ -228,17 +148,3 @@ private fun BatteryThresholdDialogPreview() {
     }
 }
 
-@PreviewDayNight
-@Composable
-private fun ColorChoiceDialogPreview() {
-    NsPreview {
-        ColorChoiceDialog(
-            title = "Color",
-            names = listOf("Default", "Red", "Green"),
-            colors = listOf(0xFF888888.toInt(), 0xFFE53935.toInt(), 0xFF43A047.toInt()),
-            selectedIndex = 1,
-            onSelected = {},
-            onDismiss = {},
-        )
-    }
-}

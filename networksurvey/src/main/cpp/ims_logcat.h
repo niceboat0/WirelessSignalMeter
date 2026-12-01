@@ -40,6 +40,13 @@ struct lc_event {
     char reason[32];
     char cseq_m[16];
     char codec[16];
+    /* Redacted SIP message text for the live detail view. Points into the line
+       passed to lc_parse_line, so the caller owns its lifetime; it is never
+       exported (decoded_tree_private is stripped by the app). */
+    const char *raw;
+    /* Call-ID hash when the line carries one (Samsung SIPMSG normally does not;
+       the value is then 0 and the dedup table falls back to a wildcard). */
+    uint32_t call_hash;
 };
 
 void lc_redact_line(const char *in, char *out, size_t cap);

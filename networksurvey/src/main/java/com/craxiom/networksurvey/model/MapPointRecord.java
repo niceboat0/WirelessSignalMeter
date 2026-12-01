@@ -1,7 +1,6 @@
 package com.craxiom.networksurvey.model;
 
 public class MapPointRecord {
-    public static final String NET_4G = "4G";
     public static final String NET_5G = "5G";
     private long id;
     private double latitude;

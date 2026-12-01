@@ -8,6 +8,7 @@
 
 #define DIAG_Q_SLOTS 128
 #define DIAG_Q_SLOT 65535
+#define DIAG_SIM_COUNT 2
 
 struct diag_q_stats {
     unsigned long pushed;
@@ -22,17 +23,19 @@ struct diag_q_stats {
 struct diag_q_item {
     const uint8_t *data;
     uint16_t len;
+    uint8_t sim;   /* DCI subscription: 0 = SIM 1, 1 = SIM 2 (extended header) */
 };
 
 struct diag_queue {
     uint8_t bytes[DIAG_Q_SLOTS][DIAG_Q_SLOT];
     uint16_t len[DIAG_Q_SLOTS];
+    uint8_t sim[DIAG_Q_SLOTS];
     unsigned head, tail, count;
     struct diag_q_stats stats;
 };
 
 void diag_q_init(struct diag_queue *q);
-int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len);
+int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len, uint8_t sim);
 int diag_q_pop(struct diag_queue *q, struct diag_q_item *item);
 int diag_q_empty(const struct diag_queue *q);
 unsigned diag_q_count(const struct diag_queue *q);
@@ -57,11 +60,12 @@ void diag_q_drop_epoch(struct diag_queue *q, uint16_t len);
 #define DIAG_LANE_HIGH 0
 #define DIAG_LANE_LOW 1
 #define DIAG_LANE_COALESCE 2
-#define DIAG_LATEST_SLOTS 16
+#define DIAG_LATEST_SLOTS (16 * DIAG_SIM_COUNT)
 
 struct diag_latest {
     uint16_t code;
     uint16_t len;
+    uint8_t sim;
     int occupied;
     uint8_t bytes[DIAG_Q_SLOT];
 };
@@ -79,7 +83,7 @@ int diag_code_priority(uint16_t code);
 int diag_code_coalesce(uint16_t code);
 int diag_code_lane(uint16_t code);
 void diag_latest_init(struct diag_latest_set *s);
-int diag_latest_push(struct diag_latest_set *s, uint16_t code, const uint8_t *data, uint16_t len);
+int diag_latest_push(struct diag_latest_set *s, uint16_t code, const uint8_t *data, uint16_t len, uint8_t sim);
 int diag_latest_pop(struct diag_latest_set *s, struct diag_q_item *item);
 int diag_latest_pending(const struct diag_latest_set *s);
 unsigned diag_latest_count(const struct diag_latest_set *s);

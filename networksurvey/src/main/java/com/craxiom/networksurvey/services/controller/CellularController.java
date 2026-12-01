@@ -371,7 +371,6 @@ public class CellularController extends AController
             }
 
             surveyService.updateServiceNotification();
-            surveyService.notifyLoggingChangedListeners();
 
             final boolean newLoggingState = cellularLoggingEnabled.get();
             if (successful && newLoggingState) initializePing();
@@ -413,7 +412,6 @@ public class CellularController extends AController
             }
 
             surveyService.updateServiceNotification();
-            surveyService.notifyLoggingChangedListeners();
 
             final boolean newLoggingState = cdrLoggingEnabled.get();
 
@@ -484,7 +482,6 @@ public class CellularController extends AController
             }
 
             surveyService.updateServiceNotification();
-            surveyService.notifyLoggingChangedListeners();
 
             final boolean newLoggingState = phoneStateLoggingEnabled.get();
 

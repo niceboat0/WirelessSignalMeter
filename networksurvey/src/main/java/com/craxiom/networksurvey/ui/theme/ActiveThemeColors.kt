@@ -1,6 +1,7 @@
 package com.craxiom.networksurvey.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 
 /**
  * 全局当前生效主题色桥。
@@ -45,25 +46,5 @@ object ActiveThemeColors {
 
     /** Compose [Color] 转 ARGB int（用于原生 View 的 setColor）。 */
     @JvmStatic
-    fun toArgb(color: Color): Int = (color.value.toLong() and 0xFFFFFFFFL).toInt()
-
-    /** 当前主题主色（ARGB）。 */
-    @JvmStatic
-    fun primaryArgb(): Int = primary
-
-    /** 当前主题主容器色（ARGB）。 */
-    @JvmStatic
-    fun primaryContainerArgb(): Int = primaryContainer
-
-    /** 当前主题次要文字色（ARGB）。 */
-    @JvmStatic
-    fun onSurfaceVariantArgb(): Int = onSurfaceVariant
-
-    /** 当前主题页面底色（ARGB）。 */
-    @JvmStatic
-    fun surfaceContainerLowArgb(): Int = surfaceContainerLow
-
-    /** 当前主题主文字色（ARGB）。 */
-    @JvmStatic
-    fun onSurfaceArgb(): Int = onSurface
+    fun toArgb(color: Color): Int = color.toArgb()
 }

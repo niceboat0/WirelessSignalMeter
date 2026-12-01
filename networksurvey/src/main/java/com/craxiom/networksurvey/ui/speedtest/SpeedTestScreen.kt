@@ -10,7 +10,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Switch
@@ -86,8 +85,6 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var showSaved by rememberSaveable { mutableStateOf(false) }
     var showNodes by rememberSaveable { mutableStateOf(false) }
     var nodes by remember { mutableStateOf(emptyList<SpeedNode>()) }
-    var nodeLoading by remember { mutableStateOf(false) }
-    var nodeError by remember { mutableStateOf("") }
     var browser by remember { mutableStateOf<ServerBrowser?>(null) }
     var entries by remember { mutableStateOf(emptyList<SpeedEntry>()) }
     var browsing by remember { mutableStateOf(false) }
@@ -135,17 +132,6 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(message) {
         message?.let { snackbar.showSnackbar(it); message = null }
-    }
-
-    fun refreshNodes() {
-        if (nodeLoading) return
-        nodeLoading = true
-        nodeError = ""
-        SpeedNodeRepository.fetch(context) { response ->
-            nodeLoading = false
-            if (response.nodes.isNotEmpty()) nodes = response.nodes
-            else nodeError = if (nodes.isEmpty()) "节点列表暂不可用" else "显示上次获取的节点"
-        }
     }
 
     fun browse(target: ServerBrowser) {
@@ -355,7 +341,9 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 item("server") {
                     SpeedPanel("测速服务器", icon = R.drawable.ic_cloud_connection) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = { showNodes = true; refreshNodes() }, enabled = !busy && loaded) { Text("预设节点") }
+                            if (nodes.isNotEmpty()) {
+                                FilledTonalButton(onClick = { showNodes = true }, enabled = !busy && loaded) { Text("预设节点") }
+                            }
                             OutlinedButton(onClick = { showSaved = true }, enabled = !busy && loaded) { Text("已保存") }
                         }
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -366,9 +354,11 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                                 ) { Text(option.label) }
                             }
                         }
+                        SpeedField(server.name, { edit(server.copy(name = it)) }, "名称（选填）", !busy,
+                            "如：上传账号，同名会覆盖")
                         SpeedField(server.address, { edit(server.copy(address = it)) },
                             if (protocol == SpeedProtocol.HTTP) "测速文件链接" else "服务器地址",
-                            !busy, if (protocol == SpeedProtocol.FTP) "ftp://服务器:21" else "https://服务器/路径")
+                            !busy, if (protocol == SpeedProtocol.FTP) "ftp://服务器:21 或 [IPv6]:21" else "https://服务器/路径")
                         if (protocol != SpeedProtocol.HTTP) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilterChip(!isUpload, { upload = false }, { Text("下载") }, enabled = !busy)
@@ -403,7 +393,7 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                             TextButton(onClick = ::check, enabled = !busy && loaded) { Text("检查连接") }
                             TextButton(onClick = {
                                 if (server.address.isBlank()) { message = "请先输入服务器地址"; return@TextButton }
-                                val snapshot = server
+                                val snapshot = server.copy(uploadMode = isUpload)
                                 scope.launch {
                                     try {
                                         saved = withContext(Dispatchers.IO) { profiles.add(snapshot) }
@@ -460,13 +450,8 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         show = showNodes,
         title = "预设测速节点",
         onDismissRequest = { showNodes = false },
-        endAction = {
-            IconButton(onClick = ::refreshNodes, enabled = !nodeLoading) { Icon(Icons.Rounded.Refresh, "刷新节点") }
-        },
     ) {
         Column(Modifier.fillMaxWidth()) {
-            if (nodeLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (nodeError.isNotEmpty()) Text(nodeError, Modifier.padding(vertical = 8.dp), color = colors.onSurfaceVariant)
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 items(nodes) { node ->
                     TextButton(
@@ -491,10 +476,21 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                             onClick = {
                                 edit(profile)
                                 protocol = profile.protocol
+                                upload = profile.uploadMode
                                 showSaved = false
                             },
                             modifier = Modifier.weight(1f),
-                        ) { Text("${profile.protocol.label} · ${profile.address.substringBefore('?')}", maxLines = 2) }
+                        ) {
+                            val mode = if (profile.protocol == SpeedProtocol.HTTP) "" else if (profile.uploadMode) " · 上传" else " · 下载"
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(profile.name.ifBlank { profile.address.substringBefore('?') }, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                                Text("${profile.protocol.label}$mode" +
+                                    if (profile.name.isNotBlank()) " · ${profile.address.substringBefore('?')}" else "",
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            }
+                        }
                         IconButton(onClick = { scope.launch { saved = withContext(Dispatchers.IO) { profiles.remove(profile) } } }) {
                             Icon(Icons.Rounded.Delete, "删除保存的服务器")
                         }
@@ -656,10 +652,7 @@ private class SpeedProfiles(context: Context) {
     }
 
     @Synchronized
-    fun add(server: SpeedServer): List<SpeedServer> = persist((listOf(server) + saved().filterNot {
-        it.protocol == server.protocol && it.address == server.address && it.user == server.user &&
-            it.downloadPath == server.downloadPath && it.uploadPath == server.uploadPath
-    }).take(50))
+    fun add(server: SpeedServer): List<SpeedServer> = persist(mergeSavedServer(saved(), server))
 
     @Synchronized
     fun remove(server: SpeedServer): List<SpeedServer> = persist(saved().filterNot { it == server })
@@ -681,11 +674,13 @@ private class SpeedProfiles(context: Context) {
     private fun encode(server: SpeedServer): String? = crypto.encrypt(JSONObject()
         .put("protocol", server.protocol.name).put("address", server.address)
         .put("download", server.downloadPath).put("upload", server.uploadPath)
-        .put("user", server.user).put("password", server.password).put("passive", server.passive).toString())
+        .put("user", server.user).put("password", server.password).put("passive", server.passive)
+        .put("name", server.name).put("upload_mode", server.uploadMode).toString())
 
     private fun decode(value: String?): SpeedServer? = runCatching {
         val json = JSONObject(crypto.decrypt(value) ?: return null)
         SpeedServer(parseProtocol(json.getString("protocol")), json.optString("address"), json.optString("download"),
-            json.optString("upload"), json.optString("user"), json.optString("password"), json.optBoolean("passive", true))
+            json.optString("upload"), json.optString("user"), json.optString("password"), json.optBoolean("passive", true),
+            json.optString("name"), json.optBoolean("upload_mode", false))
     }.getOrNull()
 }

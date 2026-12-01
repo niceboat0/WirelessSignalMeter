@@ -34,12 +34,6 @@ object ImportFieldSpec {
     /** UTF-8 BOM 便于 Excel 识别中文。模板只写表头，避免示例行误入库。 */
     fun csvTemplate(): String = "\uFEFF" + FIELDS.joinToString(",") { it.label } + "\r\n"
 
-    /** 根据字段定义构建「工参列索引 -> 显示名」的映射，供 UI 使用。 */
-    fun labelOf(col: Int): String = FIELDS.firstOrNull { it.col == col }?.label ?: ""
-
-    /** 判断某个工参列是否是必填字段。 */
-    fun isRequired(col: Int): Boolean = FIELDS.firstOrNull { it.col == col }?.required ?: false
-
     /**
      * 校验用户列映射：检查必填字段是否都已映射。
      * @return 缺失的必填字段显示名列表；空列表表示全部就绪。

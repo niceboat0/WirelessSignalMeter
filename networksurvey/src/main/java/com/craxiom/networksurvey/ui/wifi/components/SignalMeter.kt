@@ -68,47 +68,6 @@ fun SignalMeter(
     }
 }
 
-/**
- * Full-width variant used in the Details hero; 6 dp tall (vs 4 dp for rows).
- */
-@Composable
-fun SignalMeterWide(
-    rssi: Int?,
-    modifier: Modifier = Modifier,
-    height: Dp = 6.dp,
-) {
-    val fraction = rssi?.let { wifiSignalMeterFraction(it) } ?: 0f
-    val category = rssi?.toWifiSignalCategory()
-    val fillColor = category?.color ?: MaterialTheme.colorScheme.onSurfaceVariant
-    val contentDescription = if (rssi != null && category != null) {
-        stringResource(
-            R.string.wifi_signal_strength_description,
-            rssi,
-            stringResource(category.descriptionResId)
-        )
-    } else {
-        stringResource(R.string.wifi_no_signal_description)
-    }
-
-    Box(
-        modifier = modifier
-            .semantics { this.contentDescription = contentDescription }
-            .fillMaxWidth()
-            .height(height)
-            .clip(RoundedCornerShape(height / 2))
-            .background(WifiTokens.InkFaint.copy(alpha = 0.35f))
-    ) {
-        if (fraction > 0f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(fraction)
-                    .background(fillColor)
-            )
-        }
-    }
-}
-
 private val WifiSignalCategory.descriptionResId: Int
     get() = when (this) {
         WifiSignalCategory.STRONG -> R.string.wifi_signal_strong

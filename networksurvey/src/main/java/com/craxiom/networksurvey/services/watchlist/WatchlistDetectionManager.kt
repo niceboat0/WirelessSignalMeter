@@ -227,7 +227,6 @@ class WatchlistDetectionManager(
 
     companion object {
         const val DEFAULT_ABSENCE_WINDOW_SECONDS = 60
-        const val DEFAULT_COOLDOWN_SECONDS = 900
         const val DEFAULT_HISTORY_RETENTION_DAYS = 90
         private const val MIN_ABSENCE_WINDOW_SECONDS = 5
         private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L

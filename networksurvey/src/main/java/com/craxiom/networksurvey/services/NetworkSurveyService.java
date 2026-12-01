@@ -51,8 +51,6 @@ import com.craxiom.networksurvey.listeners.ICellularSurveyRecordListener;
 import com.craxiom.networksurvey.listeners.IDeviceStatusListener;
 import com.craxiom.networksurvey.listeners.IGnssFailureListener;
 import com.craxiom.networksurvey.listeners.IGnssSurveyRecordListener;
-import com.craxiom.networksurvey.listeners.ILoggingChangeListener;
-import com.craxiom.networksurvey.listeners.IMissionIdListener;
 import com.craxiom.networksurvey.listeners.IPhoneStateListener;
 import com.craxiom.networksurvey.listeners.IWifiSurveyRecordListener;
 import com.craxiom.networksurvey.logging.DeviceStatusCsvLogger;
@@ -73,7 +71,6 @@ import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -140,8 +137,6 @@ public class NetworkSurveyService extends Service implements
     private BatteryMonitor batteryMonitor;
     private BatteryPauseState batteryPauseState;
 
-    private final Set<ILoggingChangeListener> loggingChangeListeners = new CopyOnWriteArraySet<>();
-
     private int locationProviderPreference = NetworkSurveyConstants.DEFAULT_LOCATION_PROVIDER;
 
     // Survey session tracking
@@ -156,7 +151,6 @@ public class NetworkSurveyService extends Service implements
     // OpenCelliD/BeaconDB upload scans, which discard the Mission ID.
     private volatile String missionId = null;
     private boolean missionSessionActive = false;
-    private final Set<IMissionIdListener> missionIdListeners = new CopyOnWriteArraySet<>();
 
     public NetworkSurveyService()
     {
@@ -509,34 +503,6 @@ public class NetworkSurveyService extends Service implements
     }
 
     /**
-     * Registers a new listener for changes to the location information.
-     */
-    public void registerLocationListener(LocationListener locationListener)
-    {
-        primaryLocationListener.registerListener(locationListener);
-    }
-
-    /**
-     * Unregisters a listener for changes to the location information.
-     *
-     * @since 1.6.0
-     */
-    public void unregisterLocationListener(LocationListener locationListener)
-    {
-        primaryLocationListener.unregisterListener(locationListener);
-    }
-
-    public void registerLoggingChangeListener(ILoggingChangeListener listener)
-    {
-        loggingChangeListeners.add(listener);
-    }
-
-    public void unregisterLoggingChangeListener(ILoggingChangeListener listener)
-    {
-        loggingChangeListeners.remove(listener);
-    }
-
-    /**
      * Registers a listener for notifications when new cellular survey records are available.
      *
      * @param surveyRecordListener The survey record listener to register.
@@ -665,24 +631,6 @@ public class NetworkSurveyService extends Service implements
             watchlistRegistered = false;
             Timber.i("Watchlist detection disabled");
         }
-    }
-
-    /**
-     * @return true if the Watchlist feature is enabled in preferences.
-     */
-    public boolean isWatchlistEnabled()
-    {
-        return PreferenceManager.getDefaultSharedPreferences(getApplicationContext())
-                .getBoolean(NetworkSurveyConstants.PROPERTY_WATCHLIST_ENABLED, NetworkSurveyConstants.DEFAULT_WATCHLIST_ENABLED);
-    }
-
-    /**
-     * @return true if the Watchlist is enabled AND Wi-Fi scanning is currently active, meaning
-     * alerts can actually fire. When false, the management screen shows an "alerts paused" status.
-     */
-    public boolean isWatchlistAlertsActive()
-    {
-        return isWatchlistEnabled() && wifiController != null && wifiController.isScanningActive();
     }
 
     /**
@@ -1209,27 +1157,9 @@ public class NetworkSurveyService extends Service implements
         return cellularController.isCdrLoggingEnabled();
     }
 
-    public boolean isCellularScanningActive()
-    {
-        return cellularController.isScanningActive();
-    }
-
-    public boolean isWifiScanningActive()
-    {
-        return wifiController.isScanningActive();
-    }
-
     public int getWifiScanRateMs()
     {
         return wifiController.getScanRateMs();
-    }
-
-    /**
-     * Triggers the creation of a single device status message and notifies the listeners.
-     */
-    public void sendSingleDeviceStatus()
-    {
-        surveyRecordProcessor.onDeviceStatus(generateDeviceStatus());
     }
 
     /**
@@ -1487,15 +1417,6 @@ public class NetworkSurveyService extends Service implements
     }
 
     /**
-     * @return The current rolled Mission ID for display, or null if no mission relevant survey has
-     * started during this app session. After a survey stops, this retains the most recent value.
-     */
-    public String getRolledMissionId()
-    {
-        return missionId;
-    }
-
-    /**
      * @return true while at least one mission relevant survey is running.
      */
     public synchronized boolean isMissionSessionActive()
@@ -1503,33 +1424,9 @@ public class NetworkSurveyService extends Service implements
         return missionSessionActive;
     }
 
-    /**
-     * Registers a listener that is notified when the Mission ID rolls or the mission session ends.
-     *
-     * @param listener The listener to register.
-     */
-    public void registerMissionIdListener(IMissionIdListener listener)
-    {
-        missionIdListeners.add(listener);
-    }
-
-    /**
-     * Unregisters a previously registered Mission ID listener.
-     *
-     * @param listener The listener to unregister.
-     */
-    public void unregisterMissionIdListener(IMissionIdListener listener)
-    {
-        missionIdListeners.remove(listener);
-    }
-
     private void notifyMissionIdListeners(String currentMissionId, boolean sessionActive)
     {
         com.craxiom.networksurvey.db.SurveyTaskStore.onMissionState(this, currentMissionId, sessionActive);
-        for (IMissionIdListener listener : missionIdListeners)
-        {
-            listener.onMissionIdChanged(currentMissionId, sessionActive);
-        }
     }
 
     /**
@@ -2157,24 +2054,6 @@ public class NetworkSurveyService extends Service implements
             }
             managedConfigurationListener = null;
         }
-    }
-
-/**
-     * Notify {@link #loggingChangeListeners} that one or more of the logging states have changed.
-     *
-     * @since 1.10.0
-     */
-    public void notifyLoggingChangedListeners()
-    {
-        loggingChangeListeners.forEach(l -> {
-            try
-            {
-                l.onLoggingChanged();
-            } catch (Exception e)
-            {
-                Timber.e(e, "Unable to notify a Logging Changed Listener because of an exception");
-            }
-        });
     }
 
     /**

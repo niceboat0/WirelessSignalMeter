@@ -1,7 +1,7 @@
 package com.craxiom.networksurvey.update
 
 /**
- * 测速节点（v3.74 起从服务器下发，无内置预设兜底）。
+ * 测速预设节点（仅来自本地缓存，见 [SpeedNodeRepository]）。
  */
 data class SpeedNode(
     val name: String,

@@ -42,16 +42,20 @@ internal data class SpeedServer(
     val user: String = "",
     val password: String = "",
     val passive: Boolean = true,
+    /** User-chosen label; when set it is the key a saved profile is stored under (#74). */
+    val name: String = "",
+    /** Whether this profile was saved for an upload test (FTP/WebDAV). */
+    val uploadMode: Boolean = false,
 ) {
     fun http(): HttpUrl {
-        val url = address.trim().let { if ("://" in it) it else "https://$it" }.toHttpUrlOrNull()
+        val url = bracketIpv6(address).let { if ("://" in it) it else "https://$it" }.toHttpUrlOrNull()
         require(url != null && url.username.isEmpty() && url.password.isEmpty()) { "请输入有效的 HTTP(S) 地址" }
         return url.newBuilder().fragment(null).build()
     }
 
     fun ftp(): URI {
         val uri = runCatching {
-            URI(address.trim().let { if ("://" in it) it else "ftp://$it" }.replace(" ", "%20"))
+            URI(bracketIpv6(address).let { if ("://" in it) it else "ftp://$it" }.replace(" ", "%20"))
         }.getOrNull()
         require(uri != null && uri.scheme.equals("ftp", true) && uri.host != null && uri.userInfo == null &&
             uri.query == null && uri.fragment == null && (uri.port == -1 || uri.port in 1..65535)) {
@@ -82,6 +86,44 @@ internal data class SpeedServer(
 
     fun dav(path: String): HttpUrl = http().newBuilder().encodedPath(path
         .replace(" ", "%20").replace("#", "%23").replace("?", "%3F")).query(null).build()
+}
+
+/** The host to dial: a URI keeps an IPv6 literal in brackets, a socket wants it bare. */
+internal fun URI.dialHost(): String = host.removePrefix("[").removeSuffix("]")
+
+private val IPV6_LITERAL = Regex("^[0-9A-Fa-f:.]+$")
+
+/**
+ * Accepts a bare IPv6 literal (`2020::25`, `ftp://2020::25/pub/file`) by wrapping it in
+ * brackets as RFC 3986 requires (#75). A port can only follow a bracketed literal
+ * (`[2020::25]:21`); everything else is returned unchanged and validated by the URI parser.
+ */
+internal fun bracketIpv6(address: String): String {
+    val trimmed = address.trim()
+    val schemeEnd = trimmed.indexOf("://")
+    val prefix = if (schemeEnd >= 0) trimmed.substring(0, schemeEnd + 3) else ""
+    val rest = trimmed.substring(prefix.length)
+    val slash = rest.indexOf('/').let { if (it < 0) rest.length else it }
+    val authority = rest.substring(0, slash)
+    if (authority.startsWith("[") || '@' in authority || authority.count { it == ':' } < 2 ||
+        !IPV6_LITERAL.matches(authority)) return trimmed
+    return "$prefix[$authority]${rest.substring(slash)}"
+}
+
+/**
+ * Adds [server] to the saved list, newest first. A named profile replaces the one with the
+ * same name; an unnamed one replaces an unnamed profile with the same address, account and
+ * paths, so an upload and a download account on one host can be kept apart by name (#74).
+ */
+internal fun mergeSavedServer(saved: List<SpeedServer>, server: SpeedServer, limit: Int = 50): List<SpeedServer> {
+    val name = server.name.trim()
+    val kept = saved.filterNot {
+        if (name.isNotEmpty()) it.name.trim().equals(name, ignoreCase = true)
+        else it.name.isBlank() && it.protocol == server.protocol && it.address == server.address &&
+            it.user == server.user && it.downloadPath == server.downloadPath && it.uploadPath == server.uploadPath &&
+            it.uploadMode == server.uploadMode
+    }
+    return (listOf(server.copy(name = name)) + kept).take(limit)
 }
 
 internal fun parentDirectory(path: String) = path.trimEnd('/').substringBeforeLast('/', "") + "/"
@@ -200,7 +242,7 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
             ftp.setDataTimeout(Duration.ofSeconds(8))
             ftp.controlEncoding = "UTF-8"
             ftp.setAutodetectUTF8(true)
-            ftp.connect(uri.host, if (uri.port >= 0) uri.port else 21)
+            ftp.connect(uri.dialHost(), if (uri.port >= 0) uri.port else 21)
             checkOpen()
             ftp.soTimeout = 8_000
             if (!FTPReply.isPositiveCompletion(ftp.replyCode) ||

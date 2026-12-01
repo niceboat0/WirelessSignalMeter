@@ -72,66 +72,6 @@ public class WifiUtils
     }
 
     /**
-     * @return A string representation of the provided Wi-Fi bandwidth.
-     */
-    public static String formatBandwidth(WifiBandwidth bandwidth)
-    {
-        if (bandwidth == null) return "";
-        return switch (bandwidth)
-        {
-            case MHZ_20 -> "20 MHz";
-            case MHZ_40 -> "40 MHz";
-            case MHZ_80 -> "80 MHz";
-            case MHZ_80_PLUS -> "80+ MHz";
-            case MHZ_160 -> "160 MHz";
-            case MHZ_320 -> "320 MHz";
-            default -> "";
-        };
-    }
-
-    /**
-     * @return A string representation of the provided Wi-Fi standard.
-     */
-    public static String formatStandard(Standard standard)
-    {
-        if (standard == null) return "";
-        return switch (standard)
-        {
-            case IEEE80211 -> "802.11";
-            case IEEE80211A -> "802.11a";
-            case IEEE80211B -> "802.11b";
-            case IEEE80211BG -> "802.11bg";
-            case IEEE80211G -> "802.11g";
-            case IEEE80211N -> "802.11n";
-            case IEEE80211AC -> "802.11ac";
-            case IEEE80211AX -> "802.11ax";
-            case IEEE80211BE -> "802.11be";
-            default -> "";
-        };
-    }
-
-    /**
-     * Maps an 802.11 standard (and its operating frequency where relevant) to the consumer-facing
-     * Wi-Fi generation label, e.g. "Wi-Fi 6", "Wi-Fi 6E", "Wi-Fi 7". The "E" suffix indicates the
-     * 6 GHz band variant (Wi-Fi 6E for 802.11ax in 6 GHz, Wi-Fi 7E for 802.11be in 6 GHz).
-     *
-     * @return The Wi-Fi generation label, or null if the standard does not have a marketing name.
-     */
-    public static String formatWifiGenerationLabel(Standard standard, Integer frequencyMhz)
-    {
-        if (standard == null) return null;
-        boolean inSixGhz = frequencyMhz != null && frequencyMhz >= START_OF_6_GHZ_RANGE;
-        return switch (standard)
-        {
-            case IEEE80211N -> "Wi-Fi 4";
-            case IEEE80211AC -> "Wi-Fi 5";
-            case IEEE80211AX -> inSixGhz ? "Wi-Fi 6E" : "Wi-Fi 6";
-            case IEEE80211BE -> inSixGhz ? "Wi-Fi 7E" : "Wi-Fi 7";
-            default -> null;
-        };
-    }
-
-    /**
      * Gets the center channel frequency provided the channel number, bandwidth, and frequency.
      * <p>
      * This conversion is needed because Wi-Fi has some interesting channel usage as the bandwidth
@@ -228,15 +168,6 @@ public class WifiUtils
             case 100, 104, 108, 112, 116, 120, 124, 128 -> 114;
             case 149, 153, 157, 161, 165, 169, 173, 177 -> 163;
             default -> channelNumber;
-        };
-    }
-
-    private static int getF0IndexFor320MHz(int channelNumber)
-    {
-        return switch (channelNumber)
-        {
-            case 1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 49, 53, 57, 61 -> 31;
-            default -> -1;
         };
     }
 

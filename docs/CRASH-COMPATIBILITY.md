@@ -149,8 +149,9 @@ metadata for the most recent crash/native crash/ANR/initialization failure is
 written locally. Native tombstones are not collected.
 
 The device-info helper now includes ABI and memory page size. However, the
-current main UI has no reachable UploadLogDialog entry, so do not instruct
-users to upload from Settings. The private app log remains under
+app no longer contains a log upload feature (UploadLogDialog and LogUploader
+were removed with the legacy HTTP server), so do not instruct users to upload
+from Settings. The private app log remains under
 `files/logs/app.log`; a normal release installation does not expose that file
 through `run-as`. Use ADB logcat for device collection as described in
 `TESTING.md`. No logs were uploaded during this investigation.

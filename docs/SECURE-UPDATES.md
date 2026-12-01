@@ -64,8 +64,7 @@ also accepted. User information, fragments, HTTP links and HTTP redirect targets
 are rejected. The `apkMd5` field from the old server is not a substitute for
 `sha256`.
 
-On November 24, 2026, the configured HTTPS manifest path returned 404. The legacy
-port-9000 service returned HTTP URLs and MD5 metadata. Deploy the HTTPS route,
+On November 24, 2026, the configured HTTPS manifest path returned 404. Deploy the HTTPS route,
 certificate, signed APK and SHA-256 metadata before relying on in-app updates.
 The startup UI no longer invokes this legacy update channel. Its installer
 remains available in source for a future integration with a verified manifest;
@@ -107,6 +106,10 @@ files are deleted, and files older than one day are cleaned up on a later update
 attempt. A completed file is retained while the system installer may be reading
 it.
 
-The speed-node and log-upload features still use their existing legacy service
-discovery. Their transport is outside this patch; changing the update channel
-does not imply that all app traffic now uses HTTPS.
+The old plain-HTTP service (`http://47.108.209.162:9000` and
+`http://rsrp.cn:9000`) is no longer referenced by the app: its update fallback,
+speed-test node list and diagnostic log upload were removed, and the cleartext
+exceptions for `47.108.209.162`, `101.132.159.118`, `rsrp.top` and `rsrp.cn`
+were dropped from `network_security_config.xml`. `rsrp.cn` is still contacted
+over HTTPS only, for update metadata. The OUI lookup client was removed together with the
+Wi-Fi/Bluetooth details screens that used it.

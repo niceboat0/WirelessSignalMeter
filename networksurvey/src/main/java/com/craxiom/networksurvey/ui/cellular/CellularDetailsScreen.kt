@@ -19,10 +19,9 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import top.yukonga.miuix.kmp.basic.Card
@@ -39,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,6 +87,42 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+@Composable
+internal fun ObserveServingCellMatch(viewModel: CellularViewModel) {
+    val context = LocalContext.current
+    val protocol by viewModel.servingCellProtocol.observeAsState(CellularProtocol.NONE)
+    val cellId by viewModel.cellId.observeAsState()
+    val mcc by viewModel.mcc.observeAsState("")
+    val mnc by viewModel.mnc.observeAsState("")
+    val pci by viewModel.pci.observeAsState("")
+    val channel by viewModel.channelNumber.observeAsState("")
+    val matchKey = cellId?.takeIf { it > 0 && (protocol == CellularProtocol.NR || protocol == CellularProtocol.LTE) }
+        ?.let { CellularViewModel.ServingCellKey(protocol, it, mcc, mnc, pci, channel) }
+    LaunchedEffect(viewModel, matchKey) {
+        if (viewModel.servingCellMatch.value?.key() != matchKey) viewModel.setServingCellMatch(null)
+        if (matchKey != null) {
+            val station = StationInfo().apply {
+                isServing = true
+                this.cellId = matchKey.cellId()
+                networkType = matchKey.protocol().name
+                this.pci = matchKey.pci().substringBefore(' ').trim().toIntOrNull() ?: -1
+                earfcn = matchKey.channel().toIntOrNull() ?: -1
+                val divisor = if (matchKey.protocol() == CellularProtocol.NR) 4096 else 256
+                gnbId = (matchKey.cellId() / divisor).toInt()
+                sectorId = (matchKey.cellId() % divisor).toInt()
+                this.mcc = matchKey.mcc().toIntOrNull() ?: 0
+                this.mnc = matchKey.mnc().toIntOrNull() ?: 0
+            }
+            val parameter = withContext(Dispatchers.IO) {
+                runCatching {
+                    EngineeringParamDbHelper.getInstance(context.applicationContext).matchServingIdentity(station)
+                }.getOrNull()
+            }
+            viewModel.setServingCellMatch(CellularViewModel.ServingCellMatch(matchKey, parameter))
+        }
+    }
+}
 
 @Composable
 fun CellularDetailsScreen(
@@ -148,85 +184,65 @@ fun CellularDetailsScreen(
         ?.let { CellularViewModel.ServingCellKey(protocol, it, mcc, mnc, pci, channelNumber) }
     val cellMatch by viewModel.servingCellMatch.observeAsState()
     val matchedCell = cellMatch?.takeIf { it.key() == matchKey }?.parameter()
-    LaunchedEffect(viewModel, matchKey) {
-        if (viewModel.servingCellMatch.value?.key() != matchKey) viewModel.setServingCellMatch(null)
-        if (matchKey != null) {
-            val station = StationInfo().apply {
-                isServing = true
-                this.cellId = matchKey.cellId()
-                networkType = matchKey.protocol().name
-                this.pci = matchKey.pci().substringBefore(' ').trim().toIntOrNull() ?: -1
-                earfcn = matchKey.channel().toIntOrNull() ?: -1
-                val divisor = if (matchKey.protocol() == CellularProtocol.NR) 4096 else 256
-                gnbId = (matchKey.cellId() / divisor).toInt()
-                sectorId = (matchKey.cellId() % divisor).toInt()
-                this.mcc = matchKey.mcc().toIntOrNull() ?: 0
-                this.mnc = matchKey.mnc().toIntOrNull() ?: 0
-            }
-            val parameter = withContext(Dispatchers.IO) {
-                runCatching {
-                    val database = EngineeringParamDbHelper.getInstance(context.applicationContext)
-                    database.matchServingIdentity(station)
-                }.getOrNull()
-            }
-            viewModel.setServingCellMatch(CellularViewModel.ServingCellMatch(matchKey, parameter))
-        }
-    }
-
-    Column(
+    val fields = cellIdentityFields(
+        protocol, registeredPlmn, cellPlmns, areaCode, cellId, channelNumber, frequency,
+        band, lteBand, pci, bandwidth, ta, cqi, matchedCell, uplink,
+    )
+    val primaryFields = remember(fields.primary) { fields.primary }
+    val secondaryFields = remember(fields.secondary) { fields.secondary }
+    val navigationInset = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
+    val bottomClearance = if (ThemePref.isFloatingNavigationEnabled(context)) {
+        FloatingNavigationClearance + navigationInset
+    } else 24.dp
+    LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(top = 4.dp)
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(top = 4.dp, bottom = bottomClearance),
     ) {
-        if (airplaneMode) {
+        if (airplaneMode) item("airplane", contentType = "warning") {
             WarningCard(text = "已开启飞行模式，无法获取蜂窝网络信息")
         }
-
-        ServingNetworkCard(viewModel)
-
-        if (!isLive) return@Column
+        item("network", contentType = "network") { ServingNetworkCard(viewModel) }
+        if (!isLive) return@LazyColumn
         if (protocol != CellularProtocol.NR || nrCarriers.count { !it.lastObservation() } < 2) {
-            ServingSignalMetrics(protocol, signalOne, signalTwo, signalThree)
+            item("metrics", contentType = "metrics") {
+                ServingSignalMetrics(protocol, signalOne, signalTwo, signalThree)
+            }
         }
-        if (protocol == CellularProtocol.NR || protocol == CellularProtocol.LTE) {
-            NrCarrierSection(nrCarriers, fromDiag = false)
+        if ((protocol == CellularProtocol.NR || protocol == CellularProtocol.LTE) && nrCarriers.size >= 2) {
+            item("nr-carriers", contentType = "carriers") { NrCarrierSection(nrCarriers, fromDiag = false) }
         }
         nrSecondary?.takeIf { protocol == CellularProtocol.LTE && !it.idle() &&
             nrCarriers.count { carrier -> !carrier.lastObservation() } < 2 }?.let { secondary ->
-            NrSecondaryCard(secondary, nrLastSeen, onNrInfoClick)
+            item("nr-secondary", contentType = "secondary") {
+                NrSecondaryCard(secondary, nrLastSeen, onNrInfoClick)
+            }
         }
-        val fields = cellIdentityFields(
-            protocol, registeredPlmn, cellPlmns, areaCode, cellId, channelNumber, frequency,
-            band, lteBand, pci, bandwidth, ta, cqi, matchedCell, uplink,
-        )
-        SignalParameterCard(stringResource(R.string.serving_cell_parameters), fields.primary)
-
-        // 邻区按制式展示
+        item("identity", contentType = "parameters") {
+            SignalParameterCard(stringResource(R.string.serving_cell_parameters), primaryFields)
+        }
         if (protocol == CellularProtocol.NR || protocol == CellularProtocol.LTE) {
-            NeighborMeasurements(protocol.name, null, emptyList(), viewModel, isSignalTab = false)
+            item("neighbors", contentType = "neighbors") {
+                NeighborMeasurements(protocol.name, null, emptyList(), viewModel, isSignalTab = false)
+            }
         }
         val umtsN = umtsNeighbors
-        if (protocol == CellularProtocol.UMTS && !umtsN.isNullOrEmpty()) {
+        if (protocol == CellularProtocol.UMTS && !umtsN.isNullOrEmpty()) item("umts-neighbors", contentType = "neighbors") {
             NeighborSectionCard(title = "UMTS 邻区", neighbors = umtsN.map {
                 "UARFCN ${it.uarfcn}  ·  PSC ${it.psc}  ·  RSCP ${it.rscp} dBm"
             })
         }
         val gsmN = gsmNeighbors
-        if (protocol == CellularProtocol.GSM && !gsmN.isNullOrEmpty()) {
+        if (protocol == CellularProtocol.GSM && !gsmN.isNullOrEmpty()) item("gsm-neighbors", contentType = "neighbors") {
             NeighborSectionCard(title = "GSM 邻区", neighbors = gsmN.map {
                 "ARFCN ${it.arfcn}  ·  BSIC ${it.bsic}  ·  RSSI ${it.rssi} dBm"
             })
         }
-
-        CellularChartComponent(viewModel = chartViewModel)
-        SignalParameterCard(stringResource(R.string.diag_cell_details), fields.secondary)
-
-        val navigationInset = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
-        val bottomClearance = if (ThemePref.isFloatingNavigationEnabled(context)) {
-            FloatingNavigationClearance + navigationInset
-        } else 24.dp
-        Spacer(Modifier.height(bottomClearance))
+        item("trend", contentType = "trend") { CellularChartComponent(viewModel = chartViewModel) }
+        item("details", contentType = "parameters") {
+            SignalParameterCard(stringResource(R.string.diag_cell_details), secondaryFields)
+        }
     }
 }
 

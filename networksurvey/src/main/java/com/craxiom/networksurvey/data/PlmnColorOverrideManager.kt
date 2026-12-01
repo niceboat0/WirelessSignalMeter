@@ -34,54 +34,6 @@ class PlmnColorOverrideManager(context: Context) {
     }
 
     /**
-     * Returns all current overrides as a map of "mcc-mnc" to palette index.
-     */
-    fun getOverrides(): Map<String, Int> = cache
-
-    /**
-     * Returns the override palette index for the given provider, or null if none is set.
-     */
-    fun getOverride(mcc: String, mnc: String): Int? {
-        return cache["$mcc-$mnc"]
-    }
-
-    /**
-     * Sets or updates the color override for a provider. Returns true if the override was saved.
-     */
-    fun setOverride(mcc: String, mnc: String, paletteIndex: Int): Boolean {
-        if (paletteIndex !in 0 until PlmnColorMapper.PALETTE_SIZE) return false
-
-        val key = "$mcc-$mnc"
-        val current = cache.toMutableMap()
-
-        if (!current.containsKey(key) && current.size >= MAX_OVERRIDES) {
-            Timber.w("Cannot add color override - maximum of %d reached", MAX_OVERRIDES)
-            return false
-        }
-
-        current[key] = paletteIndex
-        cache = current
-        persist(current)
-        PlmnColorMapper.refreshOverrides(cache)
-        return true
-    }
-
-    /**
-     * Removes the color override for a provider. Returns true if an override was removed.
-     */
-    fun removeOverride(mcc: String, mnc: String): Boolean {
-        val key = "$mcc-$mnc"
-        val current = cache.toMutableMap()
-        val removed = current.remove(key) != null
-        if (removed) {
-            cache = current
-            persist(current)
-            PlmnColorMapper.refreshOverrides(cache)
-        }
-        return removed
-    }
-
-    /**
      * Removes all color overrides.
      */
     fun clearAll() {

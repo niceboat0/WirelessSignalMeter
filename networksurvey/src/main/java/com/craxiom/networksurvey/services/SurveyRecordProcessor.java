@@ -201,7 +201,6 @@ public class SurveyRecordProcessor
     private final Context context;
     private NetworkSurveyService networkSurveyService;
     private final SsidExclusionManager ssidExclusionManager;
-    private String lastServingCellKey = null;
 
     private final AtomicInteger cellularRecordNumber = new AtomicInteger(1);
     private final AtomicInteger cellularGroupNumber = new AtomicInteger(0); // This will be incremented to 1 the first time it is used.

@@ -34,25 +34,6 @@ public final class SignalGrade {
         return Level.DARK_GREEN;
     }
 
-    public static Level fromRsrq(int rsrq) {
-        if (rsrq < -25) {
-            return Level.RED;
-        }
-        if (rsrq < -20) {
-            return Level.PINK;
-        }
-        if (rsrq < -15) {
-            return Level.YELLOW;
-        }
-        if (rsrq < -10) {
-            return Level.CYAN;
-        }
-        if (rsrq < -5) {
-            return Level.GREEN;
-        }
-        return Level.DEEP_GREEN;
-    }
-
     public static Level fromSinr(int sinr) {
         if (sinr < -15) {
             return Level.RED;

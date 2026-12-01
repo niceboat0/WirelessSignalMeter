@@ -45,7 +45,6 @@ android {
 
     defaultConfig {
         buildConfigField "String", "MESSAGING_API_VERSION", "\"${libs.versions.networkSurveyMessaging.get()}\""
-        buildConfigField 'String', "NS_API_KEY", "\"${nsApiKey}\""
         applicationId "com.wireless.signalmeter.new"
         minSdkVersion 30
         targetSdkVersion 30
@@ -174,7 +173,7 @@ abstract class CompileRootDiag extends DefaultTask {
 def compileRootDiag = tasks.register("compileRootDiag", CompileRootDiag) {
     binaryName.set("libwireless_root_diag.so")
     sourceFile.set(layout.projectDirectory.file("src/main/cpp/root_diag.c"))
-    decoderSources.from(fileTree("src/main/cpp") { include "sigdec.c", "nasdec.c", "rrc_schema.h", "diag_queue.c", "diag_queue.h", "ims_logcat.c", "ims_logcat.h", "lte_b193_sinr.h", "nr_band_guess.h", "nr_csf_window.h", "signal_hex.h" })
+    decoderSources.from(fileTree("src/main/cpp") { include "sigdec.c", "nasdec.c", "rrc_schema.h", "diag_queue.c", "diag_queue.h", "ims_logcat.c", "ims_logcat.h", "lte_b193_sinr.h", "lte_nas_parameters.h", "nr_band_guess.h", "nr_csf_window.h", "signal_hex.h" })
     ndkDirectory.set(androidComponents.sdkComponents.ndkDirectory)
     ndkVersion.set(android.ndkVersion)
     androidApiLevel.set(30)
@@ -297,16 +296,14 @@ dependencies {
     implementation(libs.miuix.blur)
 
     implementation(libs.androidx.localbroadcastmanager)
-    implementation(libs.androidx.cardview)
     implementation(libs.androidx.preference.ktx)
     implementation(libs.bundles.androidx.navigation)
-    implementation(libs.androidx.viewpager2)
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.drawerlayout)
-    implementation(libs.flexbox)
     implementation(libs.kotlinx.coroutines.android)
 
     implementation(libs.protobuf.java.util)
+    // Gson 由 BandLockVerification / DiagJournal 直接使用；此前经 retrofit converter-gson 间接引入
+    implementation(libs.gson)
 
     implementation(libs.network.survey.messaging) {
         exclude group: 'com.google.api.grpc', module: 'proto-google-common-protos'
@@ -317,13 +314,6 @@ dependencies {
     // 测速 FTP 客户端（Apache Commons Net）
     implementation 'commons-net:commons-net:3.13.0'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
-
-    implementation(libs.androidx.constraintlayout)
-    implementation(libs.androidx.recyclerview)
-
-    implementation(libs.vico.compose.m3)
-
-    implementation(libs.zxing.core)
 
     implementation(libs.androidx.room.common)
     implementation(libs.androidx.room.runtime)
@@ -341,10 +331,6 @@ dependencies {
     implementation files('libs/base-7.6.7.aar')
     implementation files('libs/common-1.0.42.aar')
 
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.converter.gson)
-    implementation(libs.snakeyaml)
-
     implementation(libs.androidx.work.runtime)
 
     // Compose
@@ -359,7 +345,6 @@ dependencies {
     testImplementation(libs.mockito.kotlin)
     testImplementation(libs.robolectric)
     testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation(libs.androidx.work.testing)
     implementation(libs.androidx.annotation)
 
     // Uncomment if you want to hunt for memory leaks
@@ -368,7 +353,6 @@ dependencies {
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.rules)
-    androidTestImplementation(libs.barista)
     androidTestImplementation(libs.truth)
     androidTestImplementation(libs.network.survey.messaging)
     androidTestImplementation(libs.geopackage.android)

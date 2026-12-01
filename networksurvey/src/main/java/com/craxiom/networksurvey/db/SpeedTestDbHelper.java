@@ -78,24 +78,6 @@ extends SQLiteOpenHelper {
         return list;
     }
 
-    public void cleanupOldRecords(int keepCount) {
-        SQLiteDatabase db = this.getWritableDatabase();
-        try {
-            Cursor c = db.query(TABLE, new String[]{COL_TIME}, null, null, null, null, "time DESC", String.valueOf(keepCount));
-            long minTimeToKeep = 0L;
-            if (c.moveToLast()) {
-                minTimeToKeep = c.getLong(0);
-            }
-            c.close();
-            if (minTimeToKeep > 0L) {
-                db.delete(TABLE, "time < ?", new String[]{String.valueOf(minTimeToKeep)});
-            }
-        }
-        catch (Exception e) {
-            e.printStackTrace();
-        }
-    }
-
     private SpeedTestRecord fromCursor(Cursor c) {
         SpeedTestRecord r = new SpeedTestRecord();
         r.setId(this.getLong(c, COL_ID, 0L));

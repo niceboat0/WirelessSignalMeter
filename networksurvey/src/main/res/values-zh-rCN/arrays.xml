@@ -18,36 +18,12 @@
 -->
 <resources>
     <!-- 状态 -->
-    <string-array name="sort_sats">
-        <item>星座</item>
-        <item>载波频率</item>
-        <item>信号强度</item>
-        <item>用于定位</item>
-        <item>星座，载波频率</item>
-        <item>星座，信号强度</item>
-        <item>星座，用于定位</item>
-        <item>AGC</item>
-    </string-array>
 
 	<!-- 帮助 -->
 
     <!-- 警告！！！此数组中的值必须与 com.craxiom.networksurvey.ui.wifi.model.WifiListViewModel.apComparator 中的代码保持同步 -->
-    <string-array name="wifi_network_sort_options">
-        <item>信号强度</item>
-        <item>SSID</item>
-        <item>BSSID</item>
-        <item>信道</item>
-        <item>频率</item>
-        <item>安全类型</item>
-    </string-array>
 
     <!-- 警告！！！此数组中的值必须与 com.craxiom.networksurvey.fragments.model.BluetoothViewModel.RecordSortedListCallback 中的代码保持同步 -->
-    <string-array name="bluetooth_sort_options">
-        <item>信号强度</item>
-        <item>源地址</item>
-        <item>OTA 设备名称</item>
-        <item>技术支持</item>
-    </string-array>
 
     <string-array name="log_rollover_size_labels">
         <item>从不</item>
@@ -73,19 +49,4 @@
         <item>ALL</item>
     </string-array>
 
-    <string-array name="coverage_circle_color_labels">
-        <item>默认 (Blue)</item>
-        <item>Red</item>
-        <item>Green</item>
-        <item>Orange</item>
-        <item>Purple</item>
-        <item>Yellow</item>
-        <item>Cyan</item>
-        <item>White</item>
-    </string-array>
-
-    <string-array name="measurement_unit_entries">
-        <item>公制 (m, km, km/h)</item>
-        <item>英制 (ft, mi, mph)</item>
-    </string-array>
 </resources>

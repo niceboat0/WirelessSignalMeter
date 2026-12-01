@@ -56,16 +56,21 @@ typedef _Atomic(unsigned long) atomic_ulong;
 #define atomic_fetch_add_explicit __c11_atomic_fetch_add
 static atomic_ulong g_dci_callbacks, g_dci_bad_frames;
 static uint16_t seen_codes[3];
+static uint8_t seen_sims[3];
 static uint16_t rd16(const uint8_t *buf) { return buf[0] | ((uint16_t)buf[1] << 8); }
-static void handle_record(const uint8_t *data, int size) { decoded++; }
-int diag_q_push(struct diag_queue *queue, const uint8_t *data, uint16_t size) {
-    if (queued < 3) seen_codes[queued] = rd16(data + 2);
+static uint32_t rd32(const uint8_t *buf) { return rd16(buf) | ((uint32_t)rd16(buf + 2) << 16); }
+static void handle_record(const uint8_t *data, int size, int sim) { decoded++; }
+int diag_q_push(struct diag_queue *queue, const uint8_t *data, uint16_t size, uint8_t sim) {
+    if (queued < 3) {
+        seen_codes[queued] = rd16(data + 2);
+        seen_sims[queued] = sim;
+    }
     queued++;
     if (queue == &g_dq) queued_high++;
     if (queue == &g_dq_lo) queued_low++;
     return 1;
 }
-int diag_latest_push(struct diag_latest_set *set, uint16_t code, const uint8_t *data, uint16_t len) {
+int diag_latest_push(struct diag_latest_set *set, uint16_t code, const uint8_t *data, uint16_t len, uint8_t sim) {
     (void)set; (void)data; (void)len; (void)code;
     coalesced++;
     return 1;
@@ -104,6 +109,21 @@ __declspec(dllexport) int test_diag_live_without_recording(void) {
     g_dq_started = 0;
     on_log(packets, sizeof(packets));
     if (decoded != 3 || queued != 4 || g_dci_callbacks != 4 || g_dci_bad_frames != 2) return __LINE__;
+
+    static uint8_t tagged[] = {
+        0x98, 1, 0, 0, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff,
+        12, 0, 0xc0, 0xb0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x98, 1, 0, 0, 2, 0, 0, 0, 0xff, 0xff, 0xff, 0xff,
+        12, 0, 0xc0, 0xb0, 0, 0, 0, 0, 0, 0, 0, 0,
+    };
+    tagged[4] = 1;
+    g_dq_started = 1;
+    queued = 0;
+    on_log(tagged, sizeof tagged);
+    if (queued != 2 || seen_sims[0] != 0 || seen_sims[1] != 1) return __LINE__;
+    tagged[4] = 3;
+    on_log(tagged, 24);
+    if (queued != 2 || g_dci_bad_frames != 3) return __LINE__;
 
     trace = 0;
     return 0;

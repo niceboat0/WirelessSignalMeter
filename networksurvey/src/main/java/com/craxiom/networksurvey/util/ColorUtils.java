@@ -74,33 +74,6 @@ public class ColorUtils
     }
 
     /**
-     * Adjusts the saturation based on the position in the gradient.
-     */
-    private static float adjustSaturation(float saturation, int position)
-    {
-        // Example adjustment: Increase saturation in the middle of the gradient
-        if (position > NUMBER_VALUES / 4 && position < 3 * NUMBER_VALUES / 4)
-        {
-            saturation += 0.1F; // Increase saturation by 10%
-        }
-        return Math.max(0f, Math.min(saturation, 1f)); // Ensure saturation remains within bounds
-    }
-
-    /**
-     * Adjusts the lightness based on the position in the gradient.
-     * Similar to adjustSaturation, this method can be customized to enhance visual appeal.
-     */
-    private static float adjustLightness(float lightness, int position)
-    {
-        // Example adjustment: Slightly lighten the middle of the gradient
-        if (position > NUMBER_VALUES / 4 && position < 3 * NUMBER_VALUES / 4)
-        {
-            lightness += 0.05F; // Increase lightness by 5%
-        }
-        return Math.max(0f, Math.min(lightness, 1f)); // Ensure lightness remains within bounds
-    }
-
-    /**
      * Returns the color from the "bin" that aligns with the provided signal strength value. In other words, this
      * method returns a graded signal value based on the provided signal value.This signal strength value
      * is not a value in dBm, but instead is a normalized value starting at zero and ending at the provided
@@ -121,48 +94,5 @@ public class ColorUtils
         if (index < 0) index = 0;
 
         return COLOR_BINS[index];
-    }
-
-    /**
-     * @param signalStrength The signal strength value in dBm.
-     * @return The resource ID for the color that should be used for the signal strength text.
-     */
-    public static int getColorForSignalStrength(float signalStrength)
-    {
-        final int colorResourceId;
-        if (signalStrength > -60)
-        {
-            colorResourceId = R.color.rssi_green;
-        } else if (signalStrength > -70)
-        {
-            colorResourceId = R.color.rssi_yellow;
-        } else if (signalStrength > -80)
-        {
-            colorResourceId = R.color.rssi_orange;
-        } else if (signalStrength > -90)
-        {
-            colorResourceId = R.color.rssi_red;
-        } else
-        {
-            colorResourceId = R.color.rssi_deep_red;
-        }
-
-        return colorResourceId;
-    }
-
-    /**
-     * Creates a faded version of the input color by adjusting its alpha value.
-     *
-     * @param color The original color in ARGB format (e.g., 0xFFRRGGBB).
-     * @return The faded color with reduced alpha.
-     */
-    public static int getFadedColor(int color)
-    {
-        // Set the alpha to 10% of its full value to make the color really faded
-        int fadedAlpha = (int) (255 * 0.2); // You can adjust the 0.2 to make it more or less faded
-
-        // Use Color.argb to create a new color with the modified alpha
-        // Maintain the original RGB values
-        return Color.argb(fadedAlpha, Color.red(color), Color.green(color), Color.blue(color));
     }
 }

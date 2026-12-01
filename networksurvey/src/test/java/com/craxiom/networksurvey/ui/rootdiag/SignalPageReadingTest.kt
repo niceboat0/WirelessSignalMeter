@@ -15,6 +15,35 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class SignalPageReadingTest {
+    @Test fun lteAmbrHasApnLabelsAndMbitUnits() {
+        val fields = nasAmbrFields(false, JSONObject().put("ambr_dl_mbps", 512).put("ambr_ul_mbps", 128))
+        assertEquals(listOf("DL APN-AMBR", "UL APN-AMBR"), fields.map { it.label })
+        assertEquals(listOf("512 Mbps", "128 Mbps"), fields.map { it.value })
+        assertEquals(listOf("-", "-"), nasAmbrFields(false, null).map { it.value })
+        assertEquals("DL Session-AMBR", nasAmbrFields(true, null).first().label)
+    }
+
+    @Test fun sameSessionIdKeepsDistinctSimMenuEntries() {
+        val first = JSONObject().put("sim", 1).put("ebi", 5)
+        val second = JSONObject().put("sim", 2).put("ebi", 5)
+        assertEquals("1:5", nasSessionKey(false, first))
+        assertEquals("2:5", nasSessionKey(false, second))
+        assertEquals("SIM 1 · EBI 5", nasSessionLabel(nasSessionKey(false, first), false))
+        assertEquals("0:5", nasSessionKey(false, JSONObject().put("ebi", 5)))
+        assertEquals("2:5", nasSessionKey(false, second.put("ebi", 6).put("linked_ebi", 5)))
+    }
+
+    @Test fun lteRarTaMatchesCellSubscriptionAndValidRange() {
+        val serving = JSONObject().put("pci", 10).put("arfcn", 0).put("sim", 1)
+        fun rar(id: Long, sim: Int = 1, pci: Int = 10, arfcn: Int = 0, ta: Int = 100) =
+            DiagRecord(id, id, JSONObject().put("type", "lte_rach").put("src", "0xB168").put("t", id)
+                .put("sim", sim).put("pci", pci).put("arfcn", arfcn).put("ta", ta))
+        val records = listOf(rar(1), rar(2, ta = 0), rar(3, sim = 2), rar(4, pci = 11),
+            rar(5, arfcn = 100), rar(6, ta = 65535))
+        assertEquals(0, lastRarTimingAdvance("LTE", serving, records))
+        assertNull(lastRarTimingAdvance("LTE", serving.put("pci", 12), records))
+    }
+
     private fun chain(source: String, pci: Int, channel: Int, rsrp: Double, at: Long, id: Long = at) =
         NeighborReading("LTE", channel, pci, NeighborMetric("%.1f".format(rsrp), rsrp), null, null,
             source, receivedAt = at, recordId = id)

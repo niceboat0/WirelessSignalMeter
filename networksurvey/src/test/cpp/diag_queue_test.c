@@ -1,12 +1,16 @@
 #include "../../main/cpp/diag_queue.c"
 #include "../../main/cpp/diag_recovery.h"
 #include "../../main/cpp/diag_event.h"
+#include "../../main/cpp/lte_nas_parameters.h"
 #include <string.h>
 #ifndef DIAG_QUEUE_HOST_DLL
 #include <stdio.h>
 #endif
 
 #define CHECK(cond) do { if (!(cond)) return __LINE__; } while (0)
+#ifdef DIAG_QUEUE_HOST_DLL
+int _fltused;
+#endif
 
 static int run_queue_tests(void) {
     static struct diag_queue q;
@@ -15,29 +19,34 @@ static int run_queue_tests(void) {
     uint8_t b[4] = {9,9,9,9};
     diag_q_init(&q);
     CHECK(diag_q_empty(&q));
-    CHECK(diag_q_push(&q, a, 8));
-    CHECK(diag_q_push(&q, b, 4));
+    CHECK(diag_q_push(&q, a, 8, 0));
+    CHECK(diag_q_push(&q, b, 4, 0));
     CHECK(diag_q_count(&q) == 2);
     CHECK(diag_q_pop(&q, &it) && it.len == 8 && it.data[0] == 1 && it.data[7] == 8);
     CHECK(diag_q_pop(&q, &it) && it.len == 4 && it.data[0] == 9);
     CHECK(diag_q_empty(&q));
     CHECK(!diag_q_pop(&q, &it));
 
+    /* the SIM tag rides along with the record (DCI extended header) */
+    diag_q_init(&q);
+    CHECK(diag_q_push(&q, a, 8, 1));
+    CHECK(diag_q_pop(&q, &it) && it.sim == 1);
+
     /* fill then drop */
     diag_q_init(&q);
-    for (int i = 0; i < DIAG_Q_SLOTS; i++) CHECK(diag_q_push(&q, a, 8));
-    CHECK(!diag_q_push(&q, a, 8));
+    for (int i = 0; i < DIAG_Q_SLOTS; i++) CHECK(diag_q_push(&q, a, 8, 0));
+    CHECK(!diag_q_push(&q, a, 8, 0));
     CHECK(q.stats.dropped == 1);
     CHECK(diag_q_count(&q) == DIAG_Q_SLOTS);
 
     /* wrap the slot ring after draining some */
     for (int i = 0; i < 4; i++) CHECK(diag_q_pop(&q, &it));
-    for (int i = 0; i < 4; i++) CHECK(diag_q_push(&q, b, 4));
+    for (int i = 0; i < 4; i++) CHECK(diag_q_push(&q, b, 4, 0));
     CHECK(diag_q_count(&q) == DIAG_Q_SLOTS);
 
     diag_q_init(&q);
-    CHECK(!diag_q_push(&q, a, 0));
-    CHECK(diag_q_push(&q, a, 8));
+    CHECK(!diag_q_push(&q, a, 0, 0));
+    CHECK(diag_q_push(&q, a, 8, 0));
 
     /* priority classification: counters low, signalling/measurement high */
     CHECK(diag_code_priority(0xB888) == DIAG_PRIO_LOW);
@@ -136,9 +145,9 @@ static int run_queue_tests(void) {
     static struct diag_queue hi, lo;
     diag_q_init(&hi);
     diag_q_init(&lo);
-    CHECK(diag_q_push(&hi, a, 8));                 /* one RRC-class record */
-    for (int i = 0; i < DIAG_Q_SLOTS; i++) CHECK(diag_q_push(&lo, b, 4));  /* flood */
-    CHECK(!diag_q_push(&lo, b, 4));                /* low queue drops the excess */
+    CHECK(diag_q_push(&hi, a, 8, 0));                 /* one RRC-class record */
+    for (int i = 0; i < DIAG_Q_SLOTS; i++) CHECK(diag_q_push(&lo, b, 4, 0));  /* flood */
+    CHECK(!diag_q_push(&lo, b, 4, 0));                /* low queue drops the excess */
     CHECK(lo.stats.dropped == 1);
     CHECK(diag_q_count(&hi) == 1);                 /* high record survived */
     CHECK(diag_q_pop(&hi, &it) && it.len == 8 && it.data[0] == 1);
@@ -164,20 +173,20 @@ static int run_queue_tests(void) {
     static struct diag_latest_set latest;
     uint8_t packet[16];
     diag_latest_init(&latest);
-    CHECK(!diag_latest_push(&latest, 0xB8A7, a, 8));
-    CHECK(!diag_latest_push(&latest, 0xB821, a, 8));
+    CHECK(!diag_latest_push(&latest, 0xB8A7, a, 8, 0));
+    CHECK(!diag_latest_push(&latest, 0xB821, a, 8, 0));
     for (int i = 0; i < 64; i++) {
         packet[0] = (uint8_t)i;
-        CHECK(diag_latest_push(&latest, 0xB888, packet, sizeof packet));
+        CHECK(diag_latest_push(&latest, 0xB888, packet, sizeof packet, 0));
     }
     CHECK(diag_latest_count(&latest) == 1);
     CHECK(latest.superseded == 63);
     CHECK(diag_latest_pop(&latest, &it) && it.len == sizeof packet && it.data[0] == 63);
     CHECK(!diag_latest_pending(&latest));
     packet[0] = 1;
-    CHECK(diag_latest_push(&latest, 0xB888, packet, sizeof packet));
+    CHECK(diag_latest_push(&latest, 0xB888, packet, sizeof packet, 0));
     packet[0] = 2;
-    CHECK(diag_latest_push(&latest, 0xB842, packet, sizeof packet));
+    CHECK(diag_latest_push(&latest, 0xB842, packet, sizeof packet, 0));
     CHECK(diag_latest_count(&latest) == 2);
     int seen_pdsch = 0, seen_pdcp = 0;
     for (int n = 0; n < 2; n++) {
@@ -186,12 +195,79 @@ static int run_queue_tests(void) {
         if (it.data[0] == 2) seen_pdcp = 1;
     }
     CHECK(seen_pdsch && seen_pdcp && !diag_latest_pending(&latest));
+    /* Identical codes on different subscriptions have independent absolute counters. */
+    diag_latest_init(&latest);
+    CHECK(diag_latest_push(&latest, 0xB888, a, sizeof a, 0));
+    CHECK(diag_latest_push(&latest, 0xB888, b, sizeof b, 1));
+    CHECK(diag_latest_count(&latest) == 2 && latest.superseded == 0);
+    CHECK(diag_latest_push(&latest, 0xB888, b, sizeof b, 0));
+    CHECK(diag_latest_count(&latest) == 2 && latest.superseded == 1);
+    unsigned seen_sims = 0;
+    while (diag_latest_pop(&latest, &it)) seen_sims |= 1u << it.sim;
+    CHECK(seen_sims == 3);
+    /* Every cumulative code must fit for both SIMs at once. */
+    diag_latest_init(&latest);
+    unsigned cumulative_codes = 0;
+    for (unsigned code = 0; code <= UINT16_MAX; code++) {
+        if (!diag_code_coalesce((uint16_t)code)) continue;
+        cumulative_codes++;
+        for (uint8_t sim = 0; sim < DIAG_SIM_COUNT; sim++)
+            CHECK(diag_latest_push(&latest, (uint16_t)code, a, sizeof a, sim));
+    }
+    CHECK(diag_latest_count(&latest) == cumulative_codes * DIAG_SIM_COUNT);
+    CHECK(latest.dropped == 0 && latest.superseded == 0);
+    diag_latest_init(&latest);
     diag_q_init(&lo);
-    for (int i = 0; i < DIAG_Q_SLOTS; i++) CHECK(diag_q_push(&lo, b, 4));
-    CHECK(diag_latest_push(&latest, 0xB860, a, 8));
+    for (int i = 0; i < DIAG_Q_SLOTS; i++) CHECK(diag_q_push(&lo, b, 4, 0));
+    CHECK(diag_latest_push(&latest, 0xB860, a, 8, 0));
     CHECK(diag_q_count(&lo) == DIAG_Q_SLOTS && lo.stats.dropped == 0);
-    CHECK(!diag_q_push(&lo, a, 8));
+    CHECK(!diag_q_push(&lo, a, 8, 0));
     CHECK(lo.stats.dropped == 1 && diag_latest_count(&latest) == 1);
+
+    uint8_t rar[12] = {24};
+    rar[7] = 4;
+    CHECK(lte_rach_ta(rar, sizeof rar) == 0);
+    rar[10] = 2; rar[11] = 5;
+    CHECK(lte_rach_ta(rar, sizeof rar) == 1282);
+    rar[10] = 3;
+    CHECK(lte_rach_ta(rar, sizeof rar) == -1);
+    rar[10] = 0; rar[11] = 0;
+    rar[4] = 1;
+    CHECK(lte_rach_ta(rar, sizeof rar) == -1);
+    rar[4] = 0; rar[7] = 0;
+    CHECK(lte_rach_ta(rar, sizeof rar) == -1);
+    CHECK(lte_rach_ta(rar, 11) == -1 && lte_rach_ta(NULL, 12) == -1);
+
+    CHECK(ambr_eps_kbps(63, 0, 0) == 63);
+    CHECK(ambr_eps_kbps(127, 0, 0) == 568);
+    CHECK(ambr_eps_kbps(254, 0, 0) == 8640);
+    CHECK(ambr_eps_kbps(254, 74, 0) == 16000);
+    CHECK(ambr_eps_kbps(254, 186, 0) == 128000);
+    CHECK(ambr_eps_kbps(254, 250, 1) == 512000);
+    CHECK(ambr_eps_kbps(1, 1, 1) == 512000);
+    CHECK(ambr_eps_kbps(1, 1, 255) == 65280000);
+    CHECK(ambr_eps_kbps(254, 255, 0) == 256000);
+    double dl, ul;
+    /* Fixed TV, half-octet TV and TLV-E can all precede the AMBR IE. */
+    const uint8_t apn_ambr[] = {0x32, 3, 0x58, 0, 0x81, 0x7b, 0, 2, 0, 0,
+                               0x5e, 6, 254, 254, 250, 250, 1, 2};
+    lte_apn_ambr(apn_ambr, sizeof apn_ambr, &dl, &ul);
+    CHECK(dl == 512000 && ul == 768000);
+    lte_apn_ambr(apn_ambr, sizeof apn_ambr - 1, &dl, &ul);
+    CHECK(dl == 0 && ul == 0);
+    const uint8_t extended_ambr[] = {0x5f, 6, 3, 0x40, 0, 7, 0, 100,
+                                    0x5e, 2, 63, 63};
+    lte_apn_ambr(extended_ambr, sizeof extended_ambr, &dl, &ul);
+    CHECK(dl == 65536000 && ul == 100000000);
+    const uint8_t low_extended[] = {0x5f, 6, 3, 0, 100, 7, 0, 2,
+                                  0x5e, 2, 63, 63};
+    lte_apn_ambr(low_extended, sizeof low_extended, &dl, &ul);
+    CHECK(dl == 63 && ul == 63);
+    const uint8_t invalid_unit[] = {0x5f, 6, 0, 0, 100, 0, 0, 100};
+    lte_apn_ambr(invalid_unit, sizeof invalid_unit, &dl, &ul);
+    CHECK(dl == 0 && ul == 0);
+    const uint8_t reserved_unit[] = {0, 0x40, 0};
+    CHECK(extended_apn_ambr_kbps(reserved_unit) == 65536000);
     return 0;
 }
 

@@ -305,33 +305,6 @@ extends SQLiteOpenHelper {
         return p;
     }
 
-    public EngineeringParam matchByPciEarfcn(int pci, int earfcn) {
-        if (pci == 0 && earfcn == 0) {
-            return null;
-        }
-        SQLiteDatabase db = this.getReadableDatabase();
-        StringBuilder sel = new StringBuilder();
-        ArrayList<String> args = new ArrayList<String>();
-        if (pci != 0) {
-            sel.append(COL_PCI).append("=?");
-            args.add(String.valueOf(pci));
-        }
-        if (earfcn != 0) {
-            if (sel.length() > 0) {
-                sel.append(" AND ");
-            }
-            sel.append(COL_EARFCN).append("=?");
-            args.add(String.valueOf(earfcn));
-        }
-        Cursor c = db.query(TABLE, null, sel.toString(), args.toArray(new String[0]), null, null, null, "1");
-        EngineeringParam p = null;
-        if (c.moveToFirst()) {
-            p = this.fromCursor(c);
-        }
-        c.close();
-        return p;
-    }
-
     public EngineeringParam matchByGnbIdSectorId(int gnbId, int sectorId) {
         if (gnbId == 0 && sectorId == 0) {
             return null;

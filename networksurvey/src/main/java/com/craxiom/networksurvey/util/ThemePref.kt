@@ -35,7 +35,6 @@ object ThemePref {
     // 进度条风格切换："miuix" 或 "material3"
     const val KEY_PROGRESS_BAR_STYLE = "progress_bar_style"
     const val PROGRESS_BAR_MIUIX = "miuix"
-    const val PROGRESS_BAR_MATERIAL3 = "material3"
 
     // 默认配色风格/规格（与 KernelSU 默认一致：TonalSpot + SPEC_2021）
     const val DEFAULT_PALETTE_STYLE = "TonalSpot"
@@ -70,13 +69,6 @@ object ThemePref {
     fun getProgressBarStyle(context: Context): String =
         try { prefs(context).getString(KEY_PROGRESS_BAR_STYLE, PROGRESS_BAR_MIUIX) ?: PROGRESS_BAR_MIUIX }
         catch (_: ClassCastException) { PROGRESS_BAR_MIUIX }
-
-    @JvmStatic
-    fun setProgressBarStyle(context: Context, style: String) {
-        prefs(context).edit().putString(KEY_PROGRESS_BAR_STYLE, style).apply()
-        // 递增版本号，触发依赖进度条样式的 Composable 立即重组（无需等待导航刷新）
-        themeVersion.intValue++
-    }
 
     @JvmStatic
     fun isMiuixProgressBar(context: Context): Boolean =

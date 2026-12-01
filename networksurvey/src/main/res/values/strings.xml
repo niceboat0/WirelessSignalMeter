@@ -7,101 +7,19 @@
         \n\n2. <b>Location</b>: Read serving and neighboring cell information, show your location on the map, and attach locations to measurement records.
         \n\n3. <b>Notifications</b>: Show the collection status while the app runs in the background.</string>
 
-    <string name="cdr_required_permissions_rationale_title">CDR Required Permissions</string>
-    <string name="cdr_required_permissions_rationale">WirelessSignalMeter uses these permissions for Call Detail Record (CDR) logging:
-        \n\n1. <b>Phone</b>: Read cellular details and call-state changes for the log. The app does not make or manage calls.
-        \n\n2. <b>Location</b>: Read cellular details and attach locations to records.
-        \n\n3. <b>Notifications</b>: Show the collection status while logging runs in the background.</string>
 
-    <string name="cdr_optional_permissions_rationale_title">CDR Optional Permissions</string>
-    <string name="cdr_optional_permissions_rationale">CDR logging has an optional permission.
-        \n\n1. <b>Read Phone Number</b>:  This is needed to get this device\'s phone number for writing it to a CDR log file. You can deny this permission and CDR logging will still work except your phone number won\'t be logged.</string>
-    <string name="request">Request</string>
-    <string name="ignore">Continue Without Permissions</string>
 
-    <string name="view_manual">View Manual</string>
 
-    <string name="phone_state_help_title">Phone State Survey</string>
-    <string name="phone_state_help_dismiss">Got it</string>
-    <string name="phone_state_help_overview">Monitors changes in how your device connects to the cellular network and records each change as a survey event.</string>
-    <string name="phone_state_help_events_title">Events Captured</string>
-    <string name="phone_state_help_event_registration_label">Network Registration</string>
-    <string name="phone_state_help_event_registration_desc">Attaching or detaching from a network</string>
-    <string name="phone_state_help_event_sim_label">SIM State</string>
-    <string name="phone_state_help_event_sim_desc">SIM card inserted, removed, or changed</string>
-    <string name="phone_state_help_event_handover_label">Serving Cell Changes</string>
-    <string name="phone_state_help_event_handover_desc">Switching between cell towers</string>
-    <string name="phone_state_help_event_access_tech_label">Access Technology</string>
-    <string name="phone_state_help_event_access_tech_desc">Changes such as LTE to NR (5G)</string>
-    <string name="phone_state_help_event_roaming_label">Roaming Status</string>
-    <string name="phone_state_help_event_roaming_desc">Entering or leaving a roaming network</string>
-    <string name="phone_state_help_event_ntn_label">Non-Terrestrial Network</string>
-    <string name="phone_state_help_event_ntn_desc">Satellite connectivity changes (on supported devices)</string>
-    <string name="phone_state_help_how_title">How It Works</string>
-    <string name="phone_state_help_how_event_driven_label">Event-Driven</string>
-    <string name="phone_state_help_how_event_driven_desc">Records only when something changes - no periodic scanning</string>
-    <string name="phone_state_help_how_auto_include_label">Auto-Include with Cellular</string>
-    <string name="phone_state_help_how_auto_include_desc">Starts automatically when Cellular logging is enabled (configurable in Settings)</string>
-    <string name="phone_state_help_how_dual_sim_label">Dual-SIM Support</string>
-    <string name="phone_state_help_how_dual_sim_desc">Monitors all active SIM subscriptions</string>
-    <string name="cdr_help_title">CDR Information</string>
     <!-- CDR Help Dialog -->
-    <string name="cdr_help_dismiss">Got it</string>
-    <string name="cdr_help_overview">A Call Detail Record (CDR) logs events for specific interactions your phone has with the cellular network.</string>
-    <string name="cdr_help_events_title">Events Logged</string>
-    <string name="cdr_help_event_calls_label">Phone Calls</string>
-    <string name="cdr_help_event_calls_desc">Incoming and outgoing call activity</string>
-    <string name="cdr_help_event_sms_label">SMS and MMS Messages</string>
-    <string name="cdr_help_event_sms_desc">Sent and received text and multimedia messages (CDR variant only)</string>
-    <string name="cdr_help_event_tower_label">Tower Changes</string>
-    <string name="cdr_help_event_tower_desc">Serving cell handovers and reselections</string>
-    <string name="cdr_help_event_rcs_label">RCS Chats</string>
-    <string name="cdr_help_event_rcs_desc">Not logged. Android only lets the default messaging app see RCS chats</string>
-    <string name="cdr_help_variants_title">App Variants</string>
-    <string name="cdr_help_variant_regular_label">Regular (Play Store)</string>
-    <string name="cdr_help_variant_regular_desc">Does not log SMS or MMS events or the other party\'s phone number, since Google Play restricts the SMS permission</string>
-    <string name="cdr_help_variant_cdr_label">CDR Version</string>
-    <string name="cdr_help_variant_cdr_desc">Full CDR support including SMS and MMS events and call phone numbers</string>
 
-    <string name="file_help_title">File Logging &amp; MQTT Streaming: Simplified</string>
     <!-- File/MQTT Help Dialog -->
-    <string name="file_mqtt_help_dismiss">Got it</string>
-    <string name="file_mqtt_help_file_title">File Logging</string>
-    <string name="file_mqtt_help_file_local_label">Local Storage</string>
-    <string name="file_mqtt_help_file_local_desc">Saves survey data directly to your device</string>
-    <string name="file_mqtt_help_file_toggle_label">Survey Types</string>
-    <string name="file_mqtt_help_file_toggle_desc">Toggle Cellular, Wi-Fi, Bluetooth, GNSS, and/or CDR to choose what gets logged</string>
-    <string name="file_mqtt_help_file_format_label">File Format</string>
-    <string name="file_mqtt_help_file_format_desc">GeoPackage and/or CSV, depending on your settings</string>
-    <string name="file_mqtt_help_key_point_title">Key Point</string>
-    <string name="file_mqtt_help_key_independent_label">Independent</string>
-    <string name="file_mqtt_help_key_independent_desc">File logging and MQTT streaming work independently - you can use either, both, or neither</string>
 
     <!-- Mission ID -->
-    <string name="mission_id_card_title">Mission ID</string>
-    <string name="mission_id_caption_active">The ID for this survey</string>
-    <string name="mission_id_caption_recent">Most recent survey</string>
-    <string name="mission_id_copied">Mission ID copied</string>
-    <string name="mission_id_copy_content_description">Copy Mission ID</string>
-    <string name="mission_id_new_badge">NEW</string>
 
     <!-- Mission ID Help Dialog -->
-    <string name="mission_id_help_title">About Mission IDs</string>
-    <string name="mission_id_help_dismiss">Got it</string>
-    <string name="mission_id_help_what">A Mission ID is the unique ID for one survey session. Think of it as your survey\'s ID. Each time you start a fresh survey, the app creates a new Mission ID and stamps it on every record in that session.</string>
-    <string name="mission_id_help_when_title">When it changes</string>
-    <string name="mission_id_help_when">A new Mission ID is created when you go from no surveys running to starting your first survey. Adding another survey type to a survey that is already running keeps the same Mission ID. Stopping everything and starting again creates a new one. OpenCelliD and BeaconDB uploads do not create a new Mission ID.</string>
-    <string name="mission_id_help_why_title">Why it matters</string>
-    <string name="mission_id_help_why">Records from one survey all share the same Mission ID. In NS Analytics, and in your exported CSV and GeoPackage files, it is how this survey\'s data is grouped and filtered.</string>
-    <string name="mission_id_help_how_title">How to use it</string>
-    <string name="mission_id_help_how">Copy the Mission ID shown here and use it in NS Analytics to find and filter this survey\'s data.</string>
 
     <!-- Copy to clipboard -->
-    <string name="location_clip_label">Location</string>
-    <string name="location_copied">Location copied</string>
 
-    <string name="bluetooth_permissions_rationale_title">Bluetooth Permissions</string>
-    <string name="bluetooth_permissions_rationale">The Find Nearby Devices permission is needed to perform a Bluetooth scan for survey. If this permission is denied then Bluetooth survey will not work.</string>
 
     <string name="background_location_permission_rationale_title">Background Location</string>
     <string name="background_location_permission_rationale">WirelessSignalMeter uses background location to attach positions to measurement records and tracks while a test task or logging continues in the background.
@@ -111,26 +29,17 @@
 
     <string name="version_suffix" translatable="false" />
 
-    <string name="drawer_menu_description">Menu navigation button</string>
 
     <string name="turn_on_wifi">Please turn on Wi-Fi</string>
     <string name="settings_not_available">Settings screen not available on this device</string>
     <string name="turn_on_bluetooth">Please turn on Bluetooth</string>
     <string name="grant_bluetooth_scan_permission">The Find Nearby Devices Permission is required for Bluetooth Survey</string>
     <string name="grant_bluetooth_connect_permission">The Bluetooth Connect permission is not required for BT survey, but it does allow for getting the device name</string>
-    <string name="grant_camera_permission">The Camera Permission is required for scanning QR codes</string>
 
-    <string name="carrier_unknown">Unknown Carrier</string>
     <string name="voice_bearer_wifi_calling">Wi-Fi Calling</string>
     <string name="voice_bearer_none">None</string>
-    <string name="nr_mode_standalone">Standalone</string>
     <string name="hero_no_service">No Service</string>
-    <string name="pill_label_voice">Voice</string>
-    <string name="pill_label_data">Data</string>
-    <string name="pill_label_branding">Branding</string>
     <string name="branding_none">None</string>
-    <string name="network_technology_title">Network Technology</string>
-    <string name="network_technology_icon_description">Network technology information</string>
     <string name="nr_carriers_title">NR carriers · %1$d CC</string>
     <string name="nr_carriers_heading">NR carriers</string>
     <string name="nr_carriers_android">Reported by Android</string>
@@ -144,40 +53,23 @@
     <string name="nr_carrier_activated">Activated</string>
     <string name="nr_carrier_configured">Configured</string>
     <string name="nr_carrier_deconfigured">Deconfigured</string>
-    <plurals name="carrier_aggregation_summary">
-        <item quantity="one">Carrier Aggregation · %1$d carrier · %2$s MHz</item>
-        <item quantity="other">Carrier Aggregation · %1$d carriers · %2$s MHz</item>
-    </plurals>
     <string name="ca_multi_bandwidths">Reported bandwidths · %1$d · %2$s MHz (untyped, not activation)</string>
     <string name="ca_lte_cellinfo">LTE CA (CellInfo secondary) · %1$d carriers</string>
     <string name="ca_nr_cellinfo">NR CA (CellInfo secondary) · %1$d carriers</string>
     <string name="ca_endc_cellinfo">EN-DC (CellInfo secondary) · %1$d legs</string>
     <string name="ca_lte_b193">LTE secondary carriers (B193) · %1$d</string>
     <string name="ca_lte_b184">LTE secondary carriers (B184 per-slot state) · %1$d of %2$d activated</string>
-    <string name="network_technology_explanation">These fields describe the technologies your phone is using right now.\n\nThe large line is the network you are on: the radio access technology (RAT), plus whether 5G is Standalone (NR on its own) or Non-Standalone (NSA, NR added onto an LTE anchor).\n\nThe Voice pill is the technology carrying calls; Wi-Fi Calling is detected directly, while VoLTE and VoNR are inferred because Android does not expose them to apps.\n\nThe Data pill is the radio access technology (RAT) carrying data. It often matches the large line above.\n\nThe Branding pill is the label your carrier uses for the status-bar icon (for example showing 5G on a 4G network). It is marketing branding, not the actual RAT, and reads None when your carrier applies none.</string>
 
     <!-- GSM labels -->
 
     <!-- UMTS labels -->
-    <string name="short_cid_label">Short CID</string>
 
     <!-- LTE and Common labels -->
-    <string name="sector_id_label">Sector ID</string>
-    <string name="earfcn_band_label">EARFCN/Band</string>
-    <string name="bandwidth_label">Bandwidth</string>
 
     <!-- NR labels -->
-    <string name="frequency_label">Frequency</string>
-    <string name="band_label">Band</string>
 
     <!-- Dashboard Constants -->
-    <string name="start_scanning">Start Survey</string>
-    <string name="stop_scanning">Stop Survey</string>
-    <string name="scanning_inactive">Survey Inactive</string>
-    <string name="scanning_active">Survey Active</string>
-    <string name="dont_show_again">Don\'t show this again</string>
 
-    <string name="card_title_logging_details">Local File Logging Control</string>
     <string name="cellular_title">Cellular</string>
     <string name="home_signal">Signal</string>
     <string name="serving_signal_strength">Signal strength</string>
@@ -188,8 +80,6 @@
     <string name="cellular_trend_start">2 min ago</string>
     <string name="cellular_trend_latest">Latest</string>
     <string name="serving_cell_parameters">Cell parameters</string>
-    <string name="cellular_status_help">About the current cellular connection</string>
-    <string name="signal_metrics_help">About signal measurements</string>
     <string name="waiting_for_cellular_data">Waiting for cellular network data…</string>
     <string name="cell_site_longitude">Site longitude</string>
     <string name="cell_site_latitude">Site latitude</string>
@@ -199,7 +89,6 @@
     <string name="tower_map_layers_action">Map layers and survey points</string>
     <string name="tool_tower_map_title">Cell tower map</string>
     <string name="tool_band_lock_title">Network lock</string>
-    <string name="tool_band_lock_description">LTE / NR band, channel, cell and network mode</string>
     <string name="lock_ready">Root and DIAG channel available</string>
     <string name="lock_channel_caps">Channel %1$s · %2$s</string>
     <string name="lock_checking">Checking Root and DIAG</string>
@@ -220,7 +109,6 @@
     <string name="lock_backend_diag">DIAG (NV)</string>
     <string name="lock_diag_only_hint">This target is only supported over DIAG (restarts modem).</string>
     <string name="lock_confirm_cross_backend">Last lock used %1$s; executing with selected %2$s.</string>
-    <string name="lock_prefer_diag">Prefer DIAG</string>
     <string name="lock_qmi_available">QMI NAS reachable</string>
     <string name="lock_qmi_unavailable">QMI NAS unreachable on this device</string>
     <string name="lock_qmi_restore_bands">Restore bands</string>
@@ -270,7 +158,6 @@
     <string name="lock_mode_unconfirmed">The lock settings were acknowledged, but the mode change is unconfirmed. Check the execution log or switch modes manually.</string>
     <string name="lock_and_mode_accepted">The modem acknowledged the lock and mode change. Check the serving cell to confirm the result.</string>
     <string name="tool_road_coverage_title">Test tasks</string>
-    <string name="tool_road_coverage_description">Manage test tasks and replay saved map marks and events.</string>
     <string name="road_import">Import CSV</string>
     <string name="road_reload">Load saved points</string>
     <string name="road_export">Export route</string>
@@ -324,91 +211,16 @@
     <string name="cqt_show_replay">Drive-test replay</string>
     <string name="cqt_show_floor">Floor plan</string>
     <string name="lock_tab_controls">Lock</string>
+    <string name="lock_connection">Lock channel</string>
+    <string name="lock_target_title">Lock target</string>
     <string name="lock_tab_advanced">Advanced</string>
     <string name="road_choose_track">Choose a route</string>
     <string name="road_sim">SIM %1$d</string>
-    <string name="tool_tower_map_description">Cell sites, sectors, and live survey tracks</string>
     <string name="tool_speed_test_title">Server speed test</string>
-    <string name="tool_speed_test_description">Measure network speed with server-provided test nodes</string>
-    <string name="wifi_title">Wi-Fi</string>
-    <string name="bluetooth_title">Bluetooth</string>
-    <string name="gnss_title">GNSS</string>
-    <string name="cdr_title">CDR</string>
-    <string name="phone_state_title">Phone State</string>
-    <string name="status_disabled">Off</string>
-    <string name="status_on">On</string>
-    <string name="device_status_label">Device Status:</string>
 
-    <string name="my_location_icon_description">My Location Icon</string>
-    <string name="card_title_cellular_details_initial">Serving Cell Details</string>
-    <string name="card_title_cellular_details">%1$s Serving Cell Details</string>
-    <string name="card_title_nr_details">5G NR Secondary Cell</string>
-    <string name="nr_secondary_cell_subtitle">The 5G carrier your phone is using alongside its primary cell</string>
     <string name="nr_secondary_info_description">NR Secondary Cell Terms Info</string>
-    <string name="nr_idle_badge">Idle</string>
     <string name="nr_last_seen_format">Last seen %1$s ago</string>
-    <string name="cellular_icon_description">Cellular Tower Icon</string>
-    <string name="card_title_neighbors">Neighbors</string>
-    <string name="card_title_neighbors_gsm">GSM Neighbors</string>
-    <string name="card_title_neighbors_umts">UMTS Neighbors</string>
-    <string name="card_title_neighbors_lte">LTE Neighbors</string>
-    <string name="card_title_neighbors_nr">NR Neighbors</string>
 
-    <string name="cellular_info_description">Cellular Information Icon</string>
-    <string name="gsm_info_description">GSM Terms Info</string>
-    <string name="gsm_cellular_terms_explanation">
-        <b>MCC</b> (Mobile Country Code): Unique country identifier for mobile networks.\n\n
-        <b>MNC</b> (Mobile Network Code): Unique network identifier within the country. Together the MCC and MNC represent a specific service provider (e.g. T-Mobile).\n\n
-        <b>LAC</b> (Location Area Code): Identifier for a group of cell towers that is used for paging.\n\n
-        <b>CID</b> (Cell Identity): Identifier for a specific cell tower. Together the MCC, MNC, LAC and CID uniquely identifies a specific GSM cell panel from all others in the world.\n\n
-        <b>ARFCN</b> (Absolute Radio Frequency Channel Number): Number representing the GSM carrier frequency.\n\n
-        <b>BSIC</b> (Base Station Identity Code): A physical layer cell identifier that helps a mobile device differentiate two cells during cell selection/reselection that are using the same frequency.\n\n
-        <b>RSSI</b> (Received Signal Strength Indicator): Received power of the downlink signal in dBm as received by the mobile device.\n\n
-    </string>
-    <string name="umts_info_description">UMTS Terms Info</string>
-    <string name="umts_cellular_terms_explanation">
-        <b>MCC</b> (Mobile Country Code): Unique country identifier for mobile networks.\n\n
-        <b>MNC</b> (Mobile Network Code): Unique network identifier within the country. Together the MCC and MNC represent a specific service provider (e.g. T-Mobile).\n\n
-        <b>LAC</b> (Location Area Code): Identifier for a group of cell towers that is used for paging.\n\n
-        <b>CID</b> (Cell Identity): Identifier for a specific cell tower. Together the MCC, MNC, LAC, and CID uniquely identifies a specific UMTS cell panel from all others in the world.\n\n
-        <b>UARFCN</b> (UTRA Absolute Radio Frequency Channel Number): Number representing UMTS carrier frequency.\n\n
-        <b>PSC</b> (Primary Scrambling Code): A physical layer cell identifier that helps a mobile device differentiate two cells that are using the same frequency.\n\n
-        <b>RSSI</b> (Received Signal Strength Indicator): Received power of the downlink signal in dBm as received by the mobile device.\n\n
-        <b>RSCP</b> (Reference Signal Code Power): Power of the reference signal in dBm as received by the mobile device.\n\n
-    </string>
-    <string name="lte_info_description">LTE Terms Info</string>
-    <string name="lte_cellular_terms_explanation">
-        <b>MCC</b> (Mobile Country Code): Unique country identifier for mobile networks.\n\n
-        <b>MNC</b> (Mobile Network Code): Unique network identifier within the country. Together the MCC and MNC represent a specific service provider (e.g. T-Mobile).\n\n
-        <b>TAC</b> (Tracking Area Code): Identifier for a group of cell towers that is used for paging.\n\n
-        <b>CID</b> (Cell Identity): Identifier for a specific cell tower. Together the MCC, MNC, and CID uniquely identifies a specific LTE cell panel from all others in the world.\n\n
-        <b>eNB ID</b> (eNodeB Identifier): The cell tower identifier, which will contain one or more cell panels. This is the first 20 bits of the CID.\n\n
-        <b>Sector ID</b>: Identifies a sector (aka panel) within a cell tower. This is the last 8 bits of the CID.\n\n
-        <b>EARFCN</b> (E-UTRA Absolute Radio Frequency Channel Number): Number representing LTE carrier frequency.\n\n
-        <b>Band</b>: That band number representing the frequency range the EARFCN falls in.\n\n
-        <b>PCI</b> (Physical Cell ID): A physical layer cell identifier that helps a mobile device differentiate two cells during cell selection/reselection that are using the same frequency. Valid range 0-503. The numbers in parenthesis represent the Primary Sync Sequence (PSS) and Secondary Sync Sequence (SSS).\n\n
-        <b>Bandwidth</b>: Width of the signal.\n\n
-        <b>TA</b> (Timing Advance): The timing offset a mobile device uses to keep its transmissions in sync with the tower. Represents RF distance from the tower, which can be loosely translated to physical distance. Larger numbers indicate the device is further away from the tower.\n\n
-        <b>CQI</b> (Channel Quality Indicator): Used by the UE to notify the serving cell (eNodeB) about the quality of the downlink channel. Valid range 0-15 with 15 being the best.\n\n
-        <b>RSRP</b> (Reference Signal Received Power): Power of the reference signal in dBm as received by the mobile device. Valid range -44 to -140.\n\n
-        <b>RSRQ</b> (Reference Signal Received Quality): Measures the quality of the received reference signal. Valid range -3 to -19.5 with -3 being the best.\n\n
-        <b>SNR</b> (Signal to Noise Ratio): The Reference Signal Signal-to-Noise Ratio measured in dB. Full Range: -20 dB to +30 dB, with 30 being the best. Common range is 5 to 15 ish.\n
-    </string>
-    <string name="nr_info_description">NR Terms Info</string>
-    <string name="nr_cellular_terms_explanation">
-        <b>MCC</b> (Mobile Country Code): Unique country identifier for mobile networks.\n\n
-        <b>MNC</b> (Mobile Network Code): Unique network identifier within the country. Together the MCC and MNC represent a specific service provider (e.g. T-Mobile).\n\n
-        <b>TAC</b> (Tracking Area Code): Identifier for a group of cell towers that is used for paging.\n\n
-        <b>CID</b> (Cell Identity): Identifier for a specific cell tower. Together the MCC, MNC, and CID uniquely identifies a specific NR cell panel from all others in the world.\n\n
-        <b>NARFCN</b> (New radio Absolute Radio Frequency Channel Number): Number representing NR carrier frequency.\n\n
-        <b>Band</b>: The 3GPP NR operating band (e.g. n77). Bands below n257 are Sub-6 (FR1), and n257 and above are mmWave (FR2).\n\n
-        <b>Frequency</b>: The NR carrier center frequency in MHz, calculated from the NARFCN.\n\n
-        <b>PCI</b> (Physical Cell ID): A physical layer cell identifier that helps a mobile device differentiate two cells during cell selection/reselection that are using the same frequency. Valid range 0-1007. The numbers in parenthesis represent the Primary Sync Sequence (PSS) and Secondary Sync Sequence (SSS).\n\n
-        <b>TA</b> (Timing Advance): The timing offset a mobile device uses to keep its transmissions in sync with the tower. Represents RF distance from the tower, which can be loosely translated to physical distance. Larger numbers indicate the device is further away from the tower.\n\n
-        <b>SS_RSRP</b> (Secondary Synchronization Reference Signal Received Power): Power of the reference signal in dBm as received by the mobile device. Valid range -31 to -156.\n\n
-        <b>SS_RSRQ</b> (Secondary Synchronization Reference Signal Received Quality): Measures the quality of the received reference signal. Valid range 20 to -43 with 20 being the best.\n\n
-        <b>SS_SINR</b> (Secondary Synchronization Signal-to-Interference-plus-Noise Ratio): Measures signal quality relative to interference and noise in dB. Valid range -23 to 40 with 40 being the best.\n
-    </string>
 
     <string name="nr_secondary_cell_explanation">
         <b>What is this card?</b> A secondary cell is a 5G NR cell your phone is actively using in
@@ -430,22 +242,10 @@
 
     <string name="no_gps_device">No GPS detected in device!</string>
     <string name="turn_on_gps">Please turn on GPS</string>
-    <string name="location_services_disabled_title">Location Services Disabled</string>
-    <string name="location_services_disabled_message">Location services are disabled. Enable them to show your location on the map.</string>
-    <string name="location_hint_open_settings">GPS taking a while? Try changing the Location Provider to GNSS in &lt;u>Settings&lt;/u>.</string>
 
     <!-- Location Status Indicator -->
-    <string name="location_status_fixed">Location Acquired</string>
-    <string name="location_status_searching">Searching…</string>
-    <string name="location_status_no_gps">No GPS</string>
-    <string name="location_status_gps_disabled">GPS Disabled</string>
-    <string name="location_status_missing_permission">Missing Permission</string>
-    <string name="location_status_accuracy">Acc: %1$s</string>
-    <string name="location_details_format">%1$s   Alt: %2$s</string>
 
     <!-- Airplane Mode Messages -->
-    <string name="airplane_mode_active">Airplane Mode Active</string>
-    <string name="airplane_mode_ui_message">Your phone is in airplane mode. Please disable it to view cellular survey data.</string>
     <string name="cellular_logging_start_toast">Started Writing the Cellular Log File</string>
     <string name="cellular_logging_stop_toast">Cellular Log File Closed</string>
     <string name="cellular_logging_toggle_failed">Failed to toggle the cellular logging state</string>
@@ -461,64 +261,23 @@
     <string name="cdr_logging_stop_toast">CDR Log File Closed</string>
     <string name="gnss_logging_toggle_failed">Failed to toggle the GNSS logging state; is GPS turned on?</string>
     <string name="cdr_logging_toggle_failed">Failed to toggle the CDR logging state</string>
-    <string name="phone_state_logging_start_toast">Phone State logging enabled</string>
-    <string name="phone_state_logging_stop_toast">Phone State logging disabled</string>
-    <string name="phone_state_logging_toggle_failed">Failed to toggle Phone State logging</string>
-    <string name="phone_state_logging_status_auto">On (via Cellular)</string>
-    <string name="phone_state_auto_started_toast">Phone State logging also started (configurable in Settings)</string>
 
-    <string name="survey_monitor">Survey Monitor</string>
     <string name="settings">Settings</string>
-    <string name="manual">User Manual</string>
-    <string name="messaging_docs">Messaging Docs</string>
-    <string name="report_issue">Report an Issue</string>
 
-    <string name="nav_section_streaming">Streaming &amp; Cloud</string>
-    <string name="nav_section_tools">Reference Tools</string>
-    <string name="nav_section_help_resources">Help &amp; Resources</string>
 
     <string name="network_survey_service_description">WirelessSignalMeter collects measurements, writes logs, or streams data while an active collection runs in the background.</string>
 
     <string name="notification_channel_name">WirelessSignalMeter</string>
     <string name="logging_notification_text">Writing to the log file(s)</string>
-    <string name="and">" and "</string>
     <string name="network_survey_notification_title">WirelessSignalMeter Active</string>
 
     <!-- Common for Wi-Fi and Bluetooth Lists -->
-    <string name="scan_status_scanning">Scanning …</string>
-    <string name="scan_status_paused">UI Paused</string>
-    <string name="scan_status_permission">Missing Permission</string>
 
     <!-- Wi-Fi Network List -->
-    <string name="wifi_scan_status_disabled">Wi-Fi Disabled</string>
 
-    <string name="dbm_value">%1$s dBm</string>
 
-    <string name="content_description_pause_wifi_network_scan_ui_updates">Pause Wi-Fi network scan UI updates</string>
 
     <!-- Wi-Fi redesign: list screen -->
-    <string name="wifi_mode_flat_bssid">Flat · BSSID</string>
-    <string name="wifi_mode_group_by_ssid">Group by SSID</string>
-    <string name="wifi_list_scan_number">Scan #%1$d</string>
-    <string name="wifi_list_ap_count">APs: %1$d</string>
-    <string name="wifi_list_ap_count_filtered">APs: %1$d of %2$d</string>
-    <plurals name="wifi_ap_count">
-        <item quantity="one">%1$d AP</item>
-        <item quantity="other">%1$d APs</item>
-    </plurals>
-    <string name="wifi_hidden_ssid_placeholder">&lt;Hidden SSID&gt;</string>
-    <string name="wifi_hidden_network_a11y">Hidden network</string>
-    <string name="wifi_sort_pill_label">%1$s ↕</string>
-    <string name="wifi_sort_pill_content_description">Sort by: %1$s. Tap to change.</string>
-    <string name="wifi_unknown_vendor">Unknown vendor</string>
-    <string name="wifi_randomized_mac">Randomized MAC</string>
-    <string name="wifi_tag_passpoint">Passpoint</string>
-    <string name="wifi_band_24_ghz">2.4 GHz</string>
-    <string name="wifi_band_5_ghz">5 GHz</string>
-    <string name="wifi_band_6_ghz">6 GHz</string>
-    <string name="wifi_band_with_channel">%1$s · ch %2$d</string>
-    <string name="wifi_group_expand">Expand group</string>
-    <string name="wifi_group_collapse">Collapse group</string>
     <string name="wifi_signal_strong">strong</string>
     <string name="wifi_signal_good">good</string>
     <string name="wifi_signal_fair">fair</string>
@@ -526,72 +285,15 @@
     <string name="wifi_signal_very_weak">very weak</string>
     <string name="wifi_signal_strength_description">Signal strength: %1$d dBm, %2$s</string>
     <string name="wifi_no_signal_description">No signal</string>
-    <string name="bssid_copied">BSSID copied</string>
-    <string name="bssid_copy_content_description">Copy BSSID</string>
-    <string name="ssid_copied">SSID copied</string>
-    <string name="wifi_tag_excluded">Excluded</string>
-    <plurals name="wifi_group_excluded_count">
-        <item quantity="one">%1$d excluded</item>
-        <item quantity="other">%1$d excluded</item>
-    </plurals>
 
     <!-- Wi-Fi redesign: display filter -->
-    <string name="wifi_filter_title">Filter Networks</string>
-    <string name="wifi_filter_content_description">Filter the Wi-Fi network list</string>
-    <string name="wifi_filter_content_description_active">Filter the Wi-Fi network list. Filter active.</string>
-    <string name="wifi_filter_search_hint">Search SSID or BSSID</string>
-    <string name="wifi_filter_clear">Clear filter</string>
-    <string name="wifi_filter_clear_search">Clear search text</string>
-    <string name="wifi_filter_empty_state">No networks match the current filter</string>
-    <string name="wifi_filter_showing_count">Showing %1$d of %2$d APs</string>
-    <string name="wifi_filter_manage_exclusions">Manage SSID Exclusion List</string>
 
     <!-- Wi-Fi redesign: details screen -->
-    <string name="wifi_details_title">Network Details</string>
-    <string name="wifi_details_radio">Radio</string>
-    <string name="wifi_details_signal_last_2_min">Signal · last 2 minutes</string>
-    <string name="wifi_details_capabilities">Capabilities</string>
-    <string name="wifi_details_channel">Channel</string>
-    <string name="wifi_details_frequency">Frequency</string>
-    <string name="wifi_details_bandwidth">Bandwidth</string>
-    <string name="wifi_details_standard">Standard</string>
-    <string name="wifi_details_included_in_survey">Included in survey data</string>
-    <string name="wifi_details_excluded_from_survey">Excluded from survey data</string>
-    <string name="wifi_details_scan_rate_compact">Scan: %1$ds</string>
-    <string name="wifi_details_exclude">Exclude</string>
-    <string name="wifi_details_include">Include</string>
-    <string name="wifi_details_survey_data">Survey Data</string>
-    <string name="wifi_details_on_watchlist">On watchlist</string>
-    <string name="wifi_details_not_on_watchlist">Not on watchlist</string>
-    <string name="wifi_details_watch">Watch</string>
-    <string name="wifi_details_view_watchlist">View</string>
-    <string name="wifi_details_watchlist_info">Watched networks alert you when they are seen during a Wi-Fi survey</string>
-    <string name="wifi_settings_content_description">Wi-Fi settings</string>
-    <string name="wifi_scan_rate_info_content_description">About Wi-Fi scan rate</string>
-    <string name="wifi_scan_rate_info_title">Wi-Fi scan rate</string>
-    <string name="wifi_scan_rate_info_body">The rate at which Wi-Fi networks will be scanned for in seconds. Smaller values will decrease battery life but larger values will cause the Signal Strength Graph to be out of date. If you want values closer to real time then set the scan rate to 5 seconds or less.</string>
-    <string name="wifi_radio_info_content_description">About Radio details</string>
-    <string name="wifi_radio_info_title">Radio details</string>
-    <string name="wifi_radio_help_channel">The 802.11 channel this network broadcasts on. When the bandwidth is wider than 20 MHz the network spans several channels; the value in parentheses (e.g. 40 (38)) is the center channel.</string>
-    <string name="wifi_radio_help_frequency">The exact RF frequency in MHz of the primary channel.</string>
-    <string name="wifi_radio_help_bandwidth">Channel width. Wider channels carry more data but overlap more neighbors. 320 MHz only exists in Wi-Fi 7; 160 MHz is common on Wi-Fi 6/6E/7; 20 MHz is the conservative default.</string>
-    <string name="wifi_radio_help_standard">The 802.11 protocol generation. Friendly names: n = Wi-Fi 4, ac = Wi-Fi 5, ax = Wi-Fi 6 (Wi-Fi 6E in 6 GHz), be = Wi-Fi 7 (Wi-Fi 7E in 6 GHz).</string>
-    <string name="dialog_button_got_it">Got it</string>
 
-    <string name="android_9_throttling_information">Android 9 throttles Wi-Fi scans to 2 per minute. Upgrade Android if possible.</string>
-    <string name="android_10_throttling_information">Android 10+ throttles Wi-Fi scans. To disable throttling: System -&gt; Advanced -&gt; Developer options -&gt; WiFi scan throttling to off.</string>
-    <string name="enable_developer_options">To enable Developer Options: Settings -&gt; About Phone -&gt; Tap Build Number 7 times.</string>
 
     <!-- Bluetooth Device List -->
-    <string name="bluetooth_devices_in_scan"># of Devices: %1$d</string>
-    <string name="bluetooth_scan_status_not_supported">Not Supported</string>
-    <string name="bluetooth_scan_status_disabled">Bluetooth Disabled</string>
 
-    <string name="content_description_sort_bluetooth_button">Sort Bluetooth Devices Button</string>
-    <string name="content_description_pause_bluetooth_scan_ui_updates">Pause Bluetooth scan UI updates</string>
 
-    <string name="device_name">Device Name:</string>
-    <string name="airtag">AirTag</string>
 
     <!-- App Restriction Constants -->
     <string name="auto_start_cellular_logging_description">True to start cellular logging automatically, false otherwise</string>
@@ -659,10 +361,6 @@
 
     <string name="bluetooth_scan_interval_title">Bluetooth Scan Interval</string>
     <string name="bluetooth_scan_interval_description">The rate at which Bluetooth devices will be scanned for in seconds. Minimum value is 23 seconds due to BLE (10s) and Classic (12s) scan durations. Smaller values will decrease battery life.</string>
-    <plurals name="bluetooth_scan_interval_below_minimum">
-        <item quantity="one">Bluetooth scan interval must be at least %d second. Value has been adjusted to the minimum.</item>
-        <item quantity="other">Bluetooth scan interval must be at least %d seconds. Value has been adjusted to the minimum.</item>
-    </plurals>
 
     <string name="gnss_scan_interval_title">GNSS Scan Interval</string>
     <string name="gnss_scan_interval_description">The rate at which GNSS satellites will be scanned for in seconds. Smaller values will decrease battery life.</string>
@@ -686,33 +384,12 @@
     <string name="allow_intent_control_summary_on">Other apps can start and stop recordings</string>
     <string name="allow_intent_control_summary_off">External recording control is disabled</string>
 
-    <string name="tower_map_config_title">Tower Map Config</string>
-    <string name="tower_map_no_towers_in_area">No towers found in the area</string>
-    <string name="tower_map_no_serving_cell_tower">No serving cell tower found</string>
-    <string name="coverage_area_category_title">Serving Cell Coverage</string>
-    <string name="display_coverage_area_title">Display Serving Cell Coverage</string>
-    <string name="display_coverage_area_summary_on">Serving cell coverage will be displayed on the map</string>
-    <string name="display_coverage_area_summary_off">Serving cell coverage won\'t be displayed on the map</string>
 
-    <string name="coverage_circle_color_title">Coverage Circle Color</string>
-    <string name="coverage_circle_color_dialog_title">Select Coverage Circle Color</string>
 
-    <string name="coverage_circle_opacity_title">Coverage Circle Fill Opacity</string>
-    <string name="coverage_circle_opacity_summary">Adjust transparency of the coverage circle fill (0%% = no fill, 100%% = solid fill)</string>
 
-    <string name="keep_screen_on_title">Keep Tower Map Screen On</string>
-    <string name="keep_screen_on_summary_on">Screen will stay on while viewing the Tower Map</string>
-    <string name="keep_screen_on_summary_off">Screen will turn off normally after inactivity</string>
-    <string name="show_zoom_controls_title">Show Zoom Controls</string>
-    <string name="show_zoom_controls_summary_on">Zoom in/out buttons are displayed on the map</string>
-    <string name="show_zoom_controls_summary_off">Zoom in/out buttons are hidden (use pinch gestures)</string>
 
-    <string name="pref_file_location_output_title">Location</string>
-    <string name="privacy_policy">Privacy Policy</string>
-    <string name="privacy_policy_preference_summary">Click here to view the privacy policy</string>
 
     <string name="acknowledgments_title">Open Source Acknowledgments</string>
-    <string name="acknowledgments_summary">Upstream projects and dependency licenses</string>
     <string name="acknowledgments_license_title">Open source and licenses</string>
     <string name="acknowledgments_upstream_notice">WirelessSignalMeter is derived from christianrowlands/android-network-survey under Apache License 2.0. Upstream projects, implementation references, and major dependencies are credited below.</string>
     <string name="acknowledgments_special_title">Upstream and related projects</string>
@@ -721,7 +398,6 @@
     <string name="acknowledgments_utility_title">Utility libraries</string>
 
     <!-- Bottom Navigation -->
-    <string name="nav_dashboard">Dashboard</string>
 
     <!-- General GNSS Constants -->
     <string name="enable_gps_message">Location (GPS/GNSS) is disabled. It is required for tying cellular survey records to a location and to also get GNSS details.
@@ -736,167 +412,38 @@
     <string name="remember_my_decision">Don\'t ask me again</string>
 
     <!-- GNSS Status View -->
-    <string name="gps_latitude_label">Lat:</string>
-    <string name="gps_longitude_label">Long:</string>
-    <string name="gps_fix_time_label">Time:</string>
-    <string name="gps_ttff_label">TTFF:</string>
-    <string name="gps_altitude_label">Alt:</string>
-    <string name="gps_altitude_msl_label">Alt (MSL):</string>
-    <string name="gps_accuracy_label">E Acc:</string>
-    <string name="gps_hor_and_vert_accuracy_label">E H/V Acc:</string>
-    <string name="gps_speed_label">Speed:</string>
-    <string name="gps_speed_acc_label">S. Acc:</string>
-    <string name="gps_bearing_label">Bearing:</string>
-    <string name="gps_bearing_acc_label">B. Acc:</string>
-    <string name="gps_num_sats_label"># Sats:</string>
-    <string name="pdop_label">PDOP:</string>
-    <string name="hvdop_label">H/V DOP:</string>
-    <string name="gnss_not_available">Global Navigation Satellite System (GNSS) satellites not available</string>
-    <string name="sbas_not_available">Satellite-based Augmentation System (SBAS) satellites not available</string>
-    <plurals name="filter_signal_text">
-        <item quantity="one">Showing %1$d of %2$d signal</item>
-        <item quantity="other">Showing %1$d of %2$d signals</item>
-    </plurals>
-    <string name="filter_showall">(show all)</string>
-    <string name="gps_error_time_title">Your GNSS time is wrong</string>
-    <plurals name="gps_error_time_message">
-        <item quantity="one">The device GNSS time of:\n\n%1$s\n\n…is more than %2$d day different from your system clock. This can be caused by the GPS week rollover issue - ask your device manufacturer for details. See https://bit.ly/gps-week-rollover for more info.</item>
-        <item quantity="other">The device GNSS time of:\n\n%1$s\n\n…is more than %2$d days different from your system clock. This can be caused by the GPS week rollover issue - ask your device manufacturer for details. See https://bit.ly/gps-week-rollover for more info.</item>
-    </plurals>
-    <string name="notification_title">%1$d/%2$d sats | %3$d/%4$d signals</string>
 
-    <string name="gps_content_description">GPS</string>
-    <string name="glonass_content_description">GLONASS</string>
-    <string name="galileo_content_description">Galileo</string>
-    <string name="qzss_content_description">QZSS</string>
-    <string name="beidou_content_description">BeiDou</string>
-    <string name="irnss_content_description">IRNSS</string>
 
-    <string name="waas_content_description">WAAS</string>
-    <string name="egnos_content_description">EGNOS</string>
-    <string name="gagan_content_description">GAGAN</string>
-    <string name="msas_content_description">MSAS</string>
-    <string name="sdcm_content_description">SDCM</string>
-    <string name="snas_content_description">SNAS</string>
-    <string name="saccsa_content_description">SACCSA</string>
-    <string name="southpan_content_description">SouthPAN</string>
 
-    <string name="id_column_label">ID</string>
-    <string name="gps_cn0_column_label">C/N0</string>
-    <string name="avg_cn0_label">Avg</string>
-    <string name="menu_option_sort_by">Sort by</string>
-    <string name="menu_option_filter_content_description">Filter signals</string>
-    <string name="gps_elevation_column_label">Elev</string>
-    <string name="gps_azimuth_column_label">Azim</string>
-    <string name="flags_aeu_column_label">Flags</string>
-    <string name="copied_to_clipboard">Location copied to clipboard</string>
     <string name="value_copied_to_clipboard">Copied to clipboard</string>
 
-    <string name="filter_dialog_title">Show only these GNSS</string>
-    <string name="save">"Save"</string>
-    <string name="sbas">SBAS</string>
     <string name="unknown">Unknown</string>
 
     <!-- GNSS Sky View -->
-    <string name="sky_legend_title">Legend</string>
-    <string name="sky_legend_shape_gnss_title">Global Navigation Satellite Systems (GNSS)</string>
-    <string name="sky_legend_shape_navstar">NAVSTAR GPS (USA)</string>
-    <string name="sky_legend_shape_glonass">GLONASS (Russia)</string>
-    <string name="sky_legend_shape_galileo">Galileo (European Union)</string>
-    <string name="sky_legend_shape_qzss">QZSS (Japan)</string>
-    <string name="sky_legend_shape_beidou">BeiDou/COMPASS (China)</string>
-    <string name="sky_legend_shape_irnss">IRNSS (India)</string>
 
-    <string name="sky_legend_shape_sbas_title">Satellite-based Augmentation Systems (SBAS)</string>
-    <string name="sky_legend_shape_waas">WAAS (USA)</string>
-    <string name="sky_legend_shape_egnos">EGNOS (European Union)</string>
-    <string name="sky_legend_shape_gagan">GAGAN (India)</string>
-    <string name="sky_legend_shape_msas">MSAS (Japan)</string>
-    <string name="sky_legend_shape_sdcm">SDCM (Russia)</string>
-    <string name="sky_legend_shape_snas">SNAS (China)</string>
-    <string name="sky_legend_shape_saccsa">SACCSA (ICAO)</string>
-    <string name="sky_legend_shape_southpan">SouthPAN (Australia / New Zealand)</string>
 
-    <string name="sky_legend_shape_availability_title">Signal Availability</string>
-    <string name="sky_legend_shape_not_in_view">Not in view of device</string>
-    <string name="sky_legend_shape_in_view">In view</string>
-    <string name="sky_legend_shape_used_in_fix">Used in fix</string>
 
     <!-- Content descriptions -->
-    <string name="lock">lock</string>
-    <string name="usa_flag">USA flag</string>
-    <string name="russia_flag">Russia flag</string>
-    <string name="eu_flag">EU flag</string>
-    <string name="china_flag">China flag</string>
-    <string name="japan_flag">Japan flag</string>
-    <string name="india_flag">India flag</string>
-    <string name="icao_flag">ICAO flag</string>
-    <string name="southpan_flag">SouthPAN flag</string>
 
-    <string name="circle">circle</string>
-    <string name="square">square</string>
-    <string name="triangle">triangle</string>
-    <string name="pentagon">pentagon</string>
-    <string name="hexagon">hexagon</string>
-    <string name="oval">oval</string>
-    <string name="diamond">diamond</string>
-    <string name="empty_shape">empty shape</string>
-    <string name="filled_shape_no_border">filled shape no border</string>
-    <string name="filled_shape_with_border">filled shape with border</string>
 
-    <string name="gnss_nav_msg_status_loc_disabled">GNSS provider or Location is disabled, no updates until it\'s enabled</string>
-    <string name="gnss_nav_msg_status_not_supported">Device does not support tracking of GNSS Navigation Messages</string>
-    <string name="gnss_nav_msg_status_ready">GNSS Navigation Messages are successfully being tracked</string>
 
-    <string name="gnss_measurement_status_loc_disabled">GNSS provider or Location is disabled, no updates until it\'s enabled</string>
-    <string name="gnss_measurement_status_not_supported">Device does not support tracking of GNSS Measurements</string>
-    <string name="gnss_measurement_status_ready">GNSS Measurements are successfully being tracked</string>
 
-    <string name="gnss_status_unknown">Unknown status callback</string>
 
     <string name="ok">OK</string>
 
-    <string name="channel">Channel</string>
-    <string name="open_tower_map">Open Tower Map</string>
     <string name="sim_switch">Switch SIM Card</string>
-    <string name="qr_code">QR Code</string>
-    <string name="open_wifi_spectrum">Open Wi-Fi Spectrum View</string>
 
     <string name="cancel">Cancel</string>
 
     <!-- Survey Monitor Screen -->
-    <string name="survey_statistics_header">Survey Statistics</string>
-    <string name="records_captured_label">Records Captured</string>
-    <string name="help_dialog_title">Understanding Record Counts</string>
-    <string name="help_dialog_total_count">Total number of records captured during the current survey session.</string>
-    <string name="help_dialog_both_counts">• <b>Records Captured:</b> Total number of survey records being saved to files or sent to servers. Includes all data regardless of quality.\n\n• <b>Ready for Upload:</b> Records that meet quality standards for uploading to crowd-sourced databases.\n\nFilters applied:\n  - GPS accuracy must be &lt; 100 meters\n  - Device must move &gt; 35 meters between records\n  - Records must have complete tower/network info\n\nWhy the difference? Upload databases need high-quality data for accurate tower/network mapping.</string>
-    <string name="help_dialog_upload_only">This shows records ready for upload to crowd-sourced databases like OpenCellID and BeaconDB.\n\nOnly high-quality records are counted:\n  - GPS accuracy &lt; 100 meters\n  - Device moved &gt; 35 meters from last position\n  - Complete tower/network information\n\nRecords are filtered to ensure database quality.</string>
-    <string name="help_dialog_got_it">Got it</string>
 
     <!-- Battery Optimization -->
-    <string name="battery_optimization_title">Important: Disable Battery Optimization</string>
-    <string name="battery_optimization_message">Android\'s battery optimization can stop WirelessSignalMeter during data collection, especially while the screen is off.</string>
-    <string name="battery_optimization_recommendation">To keep collection running in the background, allow WirelessSignalMeter to run without battery restrictions.</string>
-    <string name="battery_optimization_device_specific">Device-Specific Instructions:</string>
-    <string name="battery_optimization_dont_show_again">Don\'t show this again</string>
-    <string name="battery_optimization_go_to_settings">Go to Settings</string>
-    <string name="battery_optimization_later">Later</string>
-    <string name="battery_optimization_settings_summary_enabled">Tap to disable battery optimization for better survey reliability</string>
-    <string name="battery_optimization_settings_summary_disabled">Battery optimization is disabled - surveys will run reliably</string>
-    <string name="battery_optimization_settings_title">Battery Optimization</string>
 
     <!-- Streaming Queue Management -->
     <string name="streaming_queue_limit_title">Streaming Queue Limit</string>
     <string name="streaming_queue_limit_mdm_description">Maximum pending messages before pausing scanning. Set to 0 to disable (unbounded queue). Valid range: 0-100000. Use this to prevent out-of-memory crashes when network connectivity is poor.</string>
 
     <!-- Queue Limit Warning Dialogs -->
-    <string name="disable_queue_limit_title">Disable Queue Limit?</string>
-    <string name="disable_queue_limit_message">Disabling the queue limit allows unlimited messages to queue when the network is slow or unavailable. This may cause the app to crash due to memory exhaustion if connectivity problems persist.\n\nAre you sure you want to disable the limit?</string>
-    <string name="disable_queue_limit_confirm">Disable</string>
-    <string name="high_queue_limit_title">High Queue Limit</string>
-    <string name="high_queue_limit_message">A queue limit above 50,000 may cause memory pressure on some devices. The recommended value is 20,000.\n\nContinue with this setting?</string>
-    <string name="high_queue_limit_use_recommended">Use Recommended</string>
-    <string name="high_queue_limit_keep_value">Keep Value</string>
 
     <!-- Battery Management -->
     <string name="battery_pause_title">Pause scanning on low battery</string>
@@ -906,218 +453,30 @@
     <string name="battery_management_disabled_description">Surveys will continue until battery is depleted</string>
     <string name="battery_pause_active_description">Surveys will pause when battery drops to %1$d%% or below</string>
     <string name="battery_threshold_summary">Pause when battery ≤ %1$d%%</string>
-    <string name="battery_status_paused_with_level">Paused (Battery: %1$d%% ≤ %2$d%%)</string>
     <string name="battery_paused_notification_text">Surveys paused - Battery low (%1$d%%)</string>
-    <string name="battery_warning_title">Battery Warning</string>
-    <string name="battery_paused_title">Surveys Paused - Low Battery</string>
-    <string name="battery_warning_message">Battery approaching pause threshold (%1$d%% remaining)</string>
-    <string name="battery_management_paused_description">All survey operations are paused to preserve battery. Operations will resume automatically when battery level rises above %1$d%% after charging.</string>
 
     <!-- Display Settings -->
-    <string name="display_settings_category">Display Settings</string>
-    <string name="measurement_units_title">Measurement Units</string>
 
     <!-- SSID Exclusion List -->
-    <string name="ssid_exclusion_list_title">SSID Exclusion List</string>
-    <string name="ssid_exclusion_list_description">Choose SSIDs to leave out of saved and uploaded survey data. Excluded networks still appear in the Wi-Fi list</string>
-    <string name="ssid_exclusion_list_empty">No SSIDs excluded</string>
-    <string name="ssid_added_to_exclusion">Added "%1$s" to exclusion list</string>
-    <string name="ssid_removed_from_exclusion">Removed "%1$s" from exclusion list</string>
-    <string name="ssid_already_excluded">"%1$s" is already in the exclusion list</string>
-    <string name="exclusion_list_full">Exclusion list is full (maximum 30 SSIDs)</string>
-    <string name="add_ssid_manually">Add SSID Manually</string>
-    <string name="enter_ssid">Enter SSID</string>
-    <string name="remove">Remove</string>
-    <string name="remove_format">Remove %1$s</string>
-    <string name="clear_all">Clear All</string>
-    <string name="confirm_clear_exclusion_list_title">Clear Exclusion List</string>
-    <string name="confirm_clear_exclusion_list_message">Are you sure you want to remove all SSIDs from the exclusion list?</string>
-    <string name="wifi_exclusion_info">Excluded SSIDs are not written to log files, uploaded, or streamed. They still appear in the Wi-Fi list with an Excluded tag</string>
-    <string name="ssid_exclusion_status_title">Excluded SSIDs</string>
-    <string name="ssid_exclusion_status_full_title">Exclusion list is full</string>
-    <string name="ssid_exclusion_section_count">Excluded · %1$d</string>
-    <string name="ssid_exclusion_add_sheet_title">Add to Exclusion List</string>
-    <string name="ssid_exclusion_add_confirm">Exclude SSID</string>
-    <string name="ssid_exclusion_remove_title">Remove Excluded SSID?</string>
-    <string name="ssid_exclusion_remove_message">Remove \"%1$s\" from the exclusion list? It will be included in survey data again.</string>
-    <string name="ssid_exclusion_match_note">Matching is exact and case sensitive.</string>
 
     <!-- Provider Color Overrides -->
-    <string name="provider_colors_category_title">Provider Colors</string>
-    <string name="provider_color_overrides_title">Color Overrides</string>
-    <string name="provider_color_overrides_summary">Assign custom colors to cellular providers</string>
-    <string name="provider_color_overrides_info">Customize provider colors on the map. You can also tap a provider\'s color dot in tower details to set a color directly.</string>
-    <string name="provider_color_add_title">Add Color Override</string>
-    <string name="provider_color_default_label">Default: %s</string>
-    <string name="provider_color_mcc_hint">MCC</string>
-    <string name="provider_color_mnc_hint">MNC</string>
-    <string name="provider_color_empty_state">No color overrides yet. Tap + to add one, or tap a provider\'s color dot in tower details.</string>
-    <string name="confirm_clear_overrides_title">Clear All Overrides?</string>
-    <string name="confirm_clear_overrides_message">This will reset all provider colors to their defaults.</string>
-    <string name="provider_color_reset_to_default">Reset to Default</string>
-    <string name="provider_color_status_title">Custom provider colors</string>
-    <string name="provider_color_status_full_title">Override limit reached</string>
-    <string name="provider_color_section_count">Overrides · %1$d</string>
-    <string name="provider_color_add_confirm">Add Override</string>
-    <string name="provider_color_remove_title">Remove Color Override?</string>
-    <string name="provider_color_remove_message">Remove the override for %1$s-%2$s and restore the default color?</string>
-    <string name="provider_color_sheet_color_label">Color</string>
-    <string name="provider_color_mcc_range">100–999</string>
-    <string name="provider_color_mnc_range">0–999</string>
-    <string name="mcc_mnc_format">MCC-MNC: %1$s-%2$s</string>
-    <string name="selected">Selected</string>
     <string name="navigate_back">Navigate back</string>
-    <string name="more_options">More options</string>
-    <plurals name="count_of_max_format">
-        <item quantity="one">%1$d of %2$d used</item>
-        <item quantity="other">%1$d of %2$d used</item>
-    </plurals>
 
     <!-- OUI manufacturer lookup -->
-    <string name="network_lookups_category">Network lookups</string>
-    <string name="settings_oui_title">Manufacturer lookup</string>
-    <string name="settings_oui_summary">Identifies device makers from MAC address prefixes. Sends observed 24-bit OUI prefixes to the backend NS service. No scan data is stored.</string>
-    <string name="settings_oui_mdm_description">When enabled, the app sends observed 24-bit OUI prefixes to the backend NS service to display manufacturer info in Wi-Fi and Bluetooth details screens.</string>
 
-    <string name="manufacturer_label">Manufacturer</string>
-    <string name="manufacturer_brand">Device brand</string>
-    <string name="manufacturer_service">Service vendor</string>
-    <string name="manufacturer_chipset">Chipset (OUI)</string>
-    <string name="manufacturer_loading">Looking up…</string>
-    <string name="manufacturer_all_unknown">Couldn\'t be identified</string>
-    <string name="manufacturer_randomized_bt">Randomized address - no vendor</string>
-    <string name="manufacturer_randomized_wifi">Randomized MAC - no vendor</string>
-    <string name="manufacturer_unknown">Vendor not identified</string>
-    <string name="manufacturer_private">Vendor withheld</string>
-    <string name="manufacturer_shared_block">Shared vendor block</string>
-    <string name="manufacturer_offline">Vendor - offline</string>
-    <string name="manufacturer_not_advertised">Not advertised</string>
-    <string name="manufacturer_none">None</string>
-    <string name="manufacturer_disabled_user">Manufacturer lookup is off - enable in Settings</string>
-    <string name="manufacturer_disabled_mdm">Manufacturer lookup is disabled by your administrator.</string>
-    <string name="manufacturer_lookup_disabled_short">Lookup disabled</string>
 
-    <string name="manufacturer_sheet_title">About manufacturer sources</string>
-    <string name="manufacturer_sheet_summary">We identify manufacturers from three signals. They usually agree.</string>
-    <string name="manufacturer_sheet_brand">From the Bluetooth advertisement\'s Company Identifier. Usually who sells the device, like Apple or Samsung.</string>
-    <string name="manufacturer_sheet_service">From service UUIDs the device advertises. Often a feature provider like Google Nearby.</string>
-    <string name="manufacturer_sheet_chipset">From the OUI (first 24 bits of the MAC address). Identifies the radio-chip maker. May differ from the brand.</string>
-    <string name="manufacturer_info_content_description">About manufacturer sources</string>
-    <string name="manufacturer_disagreement_hint">Sources disagree on this device. Tap the info icon to learn why.</string>
 
     <!-- PLMN Lookup screen -->
-    <string name="plmn_lookup_drawer_title">PLMN Lookup</string>
-    <string name="plmn_lookup_drawer_description">Look up operators and countries by MCC-MNC or name</string>
-    <string name="plmn_mode_search">Search</string>
-    <string name="plmn_mode_resolve">Resolve MCC-MNC</string>
-    <string name="plmn_lookup_search_placeholder">Country, operator, ISO, MCC…</string>
-    <string name="plmn_clear_search_a11y">Clear search</string>
-    <string name="plmn_lookup_results_meta_label">Results:</string>
-    <string name="plmn_lookup_live_label">Live search</string>
-    <string name="plmn_lookup_empty_line1">No PLMNs match.</string>
-    <string name="plmn_lookup_empty_line2">try a country name, operator brand, or MCC</string>
-    <plurals name="plmn_lookup_n_operators">
-        <item quantity="one">%1$d operator</item>
-        <item quantity="other">%1$d operators</item>
-    </plurals>
-    <string name="plmn_lookup_plmn_label">PLMN %1$s</string>
-    <string name="plmn_lookup_copied_toast">Copied PLMN</string>
-    <string name="plmn_lookup_truncated_hint">Showing first results. Refine to narrow.</string>
-    <string name="plmn_lookup_offline">Couldn\'t reach the lookup service. Check your connection.</string>
-    <string name="plmn_lookup_transient_failure">Lookup service is unavailable right now. Try again shortly.</string>
-    <string name="plmn_sort_mcc_mnc">MCC-MNC</string>
-    <string name="plmn_sort_country">Country</string>
-    <string name="plmn_sort_provider">Provider</string>
-    <string name="plmn_sort_label">Sort: %1$s</string>
-    <string name="plmn_sort_sheet_title">Sort by</string>
-    <string name="plmn_group_expand">Expand operators</string>
-    <string name="plmn_group_collapse">Collapse operators</string>
-    <string name="plmn_lookup_search_field_a11y">PLMN search</string>
-    <string name="plmn_lookup_mcc_field_a11y">Mobile country code</string>
-    <string name="plmn_lookup_mnc_field_a11y">Mobile network code</string>
-    <string name="plmn_row_open_details">Open PLMN details</string>
-    <string name="plmn_help_description">PLMN field information</string>
 
     <!-- PLMN Details screen -->
-    <string name="plmn_details_title">PLMN Details</string>
-    <string name="plmn_details_no_value">-</string>
-    <string name="plmn_details_section_identifiers">Identifiers</string>
-    <string name="plmn_details_section_provider">Provider</string>
-    <string name="plmn_details_section_location">Location</string>
-    <string name="plmn_details_copied_toast">Copied to clipboard</string>
 
-    <string name="plmn_field_plmn">PLMN</string>
-    <string name="plmn_field_mcc">MCC</string>
-    <string name="plmn_field_mnc">MNC</string>
-    <string name="plmn_field_tadig">TADIG</string>
-    <string name="plmn_field_brand">Brand</string>
-    <string name="plmn_field_operator">Operator</string>
-    <string name="plmn_field_brand_operator">Brand / Operator</string>
-    <string name="plmn_field_country">Country</string>
-    <string name="plmn_field_region">Region</string>
 
-    <string name="plmn_subtitle_plmn">Combined MCC+MNC identifier</string>
-    <string name="plmn_subtitle_mcc">Mobile Country Code</string>
-    <string name="plmn_subtitle_mnc">Mobile Network Code</string>
-    <string name="plmn_subtitle_tadig">GSMA operator identifier used for roaming settlement</string>
-    <string name="plmn_subtitle_brand">Consumer-facing name shown on handsets</string>
-    <string name="plmn_subtitle_operator">Licensed corporate entity that owns the network</string>
-    <string name="plmn_subtitle_brand_operator">Consumer brand and licensed operator (identical for this network)</string>
 
     <!-- PLMN Info bottom sheet -->
-    <string name="plmn_info_sheet_title">About PLMN fields</string>
-    <string name="plmn_info_section_plmn">PLMN</string>
-    <string name="plmn_info_plmn_desc">Public Land Mobile Network. The MCC + MNC pair that uniquely identifies a mobile network globally.</string>
-    <string name="plmn_info_section_codes">MCC and MNC</string>
-    <string name="plmn_info_mcc_desc">Mobile Country Code. A 3-digit code identifying the country (e.g. 310 for the US, 262 for Germany).</string>
-    <string name="plmn_info_mnc_desc">Mobile Network Code. A 2-3 digit code identifying the operator within a country.</string>
-    <string name="plmn_info_section_brand_operator">Brand vs Operator</string>
-    <string name="plmn_info_brand_label">Brand</string>
-    <string name="plmn_info_brand_desc">The consumer-visible name shown on handsets (e.g. Verizon, T-Mobile, Telekom).</string>
-    <string name="plmn_info_operator_label">Operator</string>
-    <string name="plmn_info_operator_desc">The licensed corporate entity that owns the spectrum and operates the network (e.g. Verizon Wireless).</string>
-    <string name="plmn_info_section_tadig">TADIG</string>
-    <string name="plmn_info_tadig_desc">Transferred Account Data Interchange Group. A 5-character GSMA identifier (3-char country + 2-char operator, e.g. USAVZ for Verizon Wireless). Used in roaming settlement files; useful as a stable operator key when MCC/MNC pairs change or are shared.</string>
 
     <!-- OUI Lookup screen -->
-    <string name="oui_lookup_drawer_title">OUI Lookup</string>
-    <string name="oui_lookup_drawer_description">Look up the manufacturer for a MAC address</string>
-    <string name="oui_lookup_search_placeholder">Enter MAC address</string>
-    <string name="oui_lookup_clear_content_description">Clear MAC address</string>
-    <string name="oui_lookup_search_content_description">Search</string>
-    <string name="oui_lookup_empty_title">Look up a MAC address</string>
-    <string name="oui_lookup_empty_body">Enter the first 6 hex characters or a full address to identify the manufacturer.</string>
-    <plurals name="oui_lookup_partial_remaining">
-        <item quantity="one">%d more hex character needed</item>
-        <item quantity="other">%d more hex characters needed</item>
-    </plurals>
-    <string name="oui_lookup_section_vendor">Vendor</string>
-    <string name="oui_lookup_section_mac_address">MAC address</string>
-    <string name="oui_lookup_legend_oui">OUI prefix</string>
-    <string name="oui_lookup_legend_nic">NIC suffix</string>
-    <string name="oui_lookup_copy_vendor">Copy vendor</string>
-    <string name="oui_lookup_copy_clip_label">Vendor</string>
-    <string name="oui_lookup_copy_toast">Vendor copied</string>
-    <string name="oui_lookup_not_found_title">No vendor match</string>
-    <string name="oui_lookup_not_found_body">This OUI prefix is not in the OUI database.</string>
-    <string name="oui_lookup_randomized_title">Randomized address</string>
-    <string name="oui_lookup_randomized_body">The locally administered bit is set, indicating a randomized (private) MAC. Devices rotate these for privacy.</string>
-    <string name="oui_lookup_randomized_pill">Randomized</string>
-    <string name="oui_lookup_loading_label">Looking up…</string>
-    <string name="oui_lookup_offline_title">Lookup unavailable</string>
-    <string name="oui_lookup_offline_body">OUI lookup is unavailable right now. Reconnect and try again.</string>
-    <string name="oui_lookup_disabled_user_title">Lookup disabled</string>
-    <string name="oui_lookup_disabled_user_body">OUI lookup is turned off.</string>
-    <string name="oui_lookup_disabled_user_action">Enable in Settings</string>
-    <string name="oui_lookup_disabled_admin_title">Lookup disabled</string>
-    <string name="oui_lookup_disabled_admin_body">OUI lookup has been disabled by your device administrator.</string>
-    <string name="oui_lookup_private_title">Private vendor</string>
-    <string name="oui_lookup_private_body">The vendor is registered with IEEE but has requested privacy.</string>
-    <string name="oui_lookup_shared_block_title">Shared vendor block</string>
-    <string name="oui_lookup_shared_block_body">This prefix is shared by multiple smaller vendor blocks. The specific vendor cannot be identified from the OUI alone.</string>
 
     <!-- Watchlist feature -->
-    <string name="watchlist_title">Watchlist</string>
 
     <!-- Watchlist notifications -->
     <string name="watchlist_alert_channel_name">Watchlist Alerts</string>
@@ -1126,60 +485,16 @@
     <string name="watchlist_alert_content">%1$s is nearby (%2$d dBm)</string>
 
     <!-- Watchlist management screen -->
-    <string name="watchlist_info">Add Wi-Fi networks to watch for. When one is seen during a survey, you\'ll get a notification and it will show up in your history.</string>
-    <string name="watchlist_empty">No watched networks yet. Add a network and we\'ll let you know when it\'s nearby.</string>
-    <string name="watchlist_add">Add to Watchlist</string>
-    <string name="watchlist_add_network">Add network</string>
     <string name="watchlist_history_action">History</string>
-    <string name="watchlist_status_active">Alerts on</string>
-    <string name="watchlist_status_disabled">Alerts are turned off</string>
-    <string name="watchlist_status_notifications_blocked">Notifications are blocked. Enable them in system settings.</string>
-    <string name="watchlist_enable_for">Enable alerts for %1$s</string>
-    <string name="watchlist_remove">Remove</string>
-    <string name="watchlist_delete_title">Remove from watchlist?</string>
-    <string name="watchlist_delete_message">Stop watching \"%1$s\"?</string>
     <string name="watchlist_navigate_back">Navigate back</string>
 
     <!-- Watchlist add dialog -->
-    <string name="watchlist_add_dialog_title">Add to Watchlist</string>
-    <string name="watchlist_field_ssid">Network name (SSID)</string>
-    <string name="watchlist_field_bssid">MAC address (BSSID)</string>
-    <string name="watchlist_bssid_helper">Watch a specific access point by its MAC address.</string>
-    <string name="watchlist_validation_bssid_format">Enter a valid MAC address (for example 12:34:56:78:9A:BC).</string>
-    <string name="watchlist_validation_duplicate">You\'re already watching this network.</string>
-    <string name="watchlist_added">Added \"%1$s\" to your watchlist</string>
-    <string name="watchlist_added_alerts_enabled">Added \"%1$s\" to your watchlist and turned on watchlist alerts</string>
 
     <!-- Watchlist import (deep link) -->
-    <string name="watchlist_import_title">Add \"%1$s\"?</string>
-    <string name="watchlist_import_title_generic">Add networks to your Watchlist?</string>
     <!-- Composed: %1$s is a newly-added count, %2$s is an already-saved count. -->
-    <string name="watchlist_import_summary">From a link. %1$s, %2$s.</string>
     <!-- Composed: %1$s is a newly-added count. -->
-    <string name="watchlist_import_summary_no_dupes">From a link. %1$s.</string>
-    <string name="watchlist_import_helper">Added networks can be removed anytime on the Watchlist screen.</string>
-    <string name="watchlist_import_confirm">Add %1$d</string>
-    <string name="watchlist_import_already_saved_tag">Already saved</string>
-    <string name="watchlist_import_all_saved_title">Already saved</string>
-    <string name="watchlist_import_done">Done</string>
-    <plurals name="watchlist_import_result">
-        <item quantity="one">Added %1$d network (%2$d already saved)</item>
-        <item quantity="other">Added %1$d networks (%2$d already saved)</item>
-    </plurals>
-    <plurals name="watchlist_import_result_no_skips">
-        <item quantity="one">Added %1$d network</item>
-        <item quantity="other">Added %1$d networks</item>
-    </plurals>
-    <plurals name="watchlist_import_all_saved_message">
-        <item quantity="one">This network is already in your watchlist.</item>
-        <item quantity="other">All %1$d networks in this link are already in your watchlist.</item>
-    </plurals>
 
     <!-- Watchlist clear all -->
-    <string name="watchlist_more_options">More options</string>
-    <string name="watchlist_clear_all">Clear all</string>
-    <string name="watchlist_clear_all_title">Clear watchlist?</string>
-    <string name="watchlist_clear_all_message">This removes all watched networks and their history. This can\'t be undone.</string>
 
     <!-- Watchlist history screen -->
     <string name="watchlist_history_empty">Nothing seen yet. Alerts will show up here.</string>
@@ -1187,21 +502,10 @@
     <string name="watchlist_history_clear_title">Clear history?</string>
     <string name="watchlist_history_clear_message">This removes all watchlist history. Your watched networks are kept.</string>
     <string name="watchlist_signal_dbm">%1$d dBm</string>
-    <string name="watchlist_signal_unknown">- dBm</string>
 
     <!-- Watchlist redesign: rows -->
-    <string name="watchlist_watched_count">Watched · %1$d</string>
-    <string name="watchlist_row_ssid_quoted">SSID \"%1$s\"</string>
-    <string name="watchlist_row_seen_times">seen %1$d×</string>
-    <string name="watchlist_row_not_seen">not seen yet</string>
-    <string name="watchlist_alerts_subtitle">Notify me during a survey</string>
 
     <!-- Watchlist redesign: add sheet -->
-    <string name="watchlist_match_by">Match by</string>
-    <string name="watchlist_match_by_name">Network name</string>
-    <string name="watchlist_match_by_ap">Specific AP</string>
-    <string name="watchlist_field_display_name">Display name</string>
-    <string name="watchlist_add_confirm">Add to watchlist</string>
 
     <!-- Watchlist redesign: history list + map -->
     <string name="watchlist_history_search_hint">Search networks</string>
@@ -1220,7 +524,6 @@
     <!-- Composed: %1$s is a sightings count, %2$s is how the network matched, %3$s is a relative time. -->
     <string name="watchlist_history_group_subtitle">%1$s · %2$s · %3$s</string>
     <string name="watchlist_history_map_no_locations">No sightings have a recorded location yet.</string>
-    <string name="watchlist_history_map_offline">Map needs a connection to load.</string>
     <!-- Composed: %1$s is a networks count, %2$s is a located-sightings count. -->
     <string name="watchlist_history_map_summary">%1$s · %2$s</string>
     <string name="watchlist_history_view_sightings">View sightings</string>
@@ -1248,70 +551,21 @@
         <item quantity="one">%d located sighting</item>
         <item quantity="other">%d located sightings</item>
     </plurals>
-    <plurals name="watchlist_import_new_count">
-        <item quantity="one">%d new</item>
-        <item quantity="other">%d new</item>
-    </plurals>
-    <plurals name="watchlist_import_saved_count">
-        <item quantity="one">%d already saved</item>
-        <item quantity="other">%d already saved</item>
-    </plurals>
     <string name="watchlist_detail_location_line">%1$s · via %2$s</string>
     <string name="watchlist_detail_latlng">%1$s, %2$s</string>
     <string name="watchlist_detail_clear_title">Clear this network\'s history?</string>
     <string name="watchlist_detail_clear_message">This removes the sightings for \"%1$s\". The watched network is kept.</string>
 
     <!-- Watchlist settings -->
-    <string name="watchlist_settings_title">Watchlist</string>
-    <string name="watchlist_settings_enable_title">Enable Watchlist</string>
-    <string name="watchlist_settings_enable_summary_on">Watching for your saved networks to trigger alerts</string>
-    <string name="watchlist_settings_enable_summary_off">Watchlist alerts are off</string>
 
     <!-- 工参管理 Engineering Parameters -->
     <string name="eng_param_title">工参管理</string>
-    <string name="eng_param_description">导入/查看基站工参数据</string>
-    <string name="eng_param_import">导入 CSV</string>
-    <string name="eng_param_clear">清空全部</string>
-    <string name="eng_param_count">共 %1$d 条工参</string>
-    <string name="eng_param_empty">尚未导入工参\n点击「导入 CSV」选择文件（小区名称/经纬度/频点/基站ID 为必填）</string>
-    <string name="eng_param_import_success">成功导入 %1$d 条工参</string>
-    <string name="eng_param_import_skipped">%1$d 条缺少必填字段已跳过</string>
-    <string name="eng_param_import_failed">导入失败：%1$s</string>
-    <string name="eng_param_clear_confirm">确定清空全部工参？此操作不可恢复。</string>
-    <string name="eng_param_cell_name">小区名称</string>
-    <string name="eng_param_site_name">基站名称</string>
-    <string name="eng_param_ci">CI</string>
-    <string name="eng_param_earfcn">频点</string>
-    <string name="eng_param_pci">PCI</string>
-    <string name="eng_param_band">频段</string>
-    <string name="eng_param_net_type">制式</string>
-    <string name="eng_param_mcc">MCC</string>
-    <string name="eng_param_mnc">MNC</string>
-    <string name="eng_param_lon">经度</string>
-    <string name="eng_param_lat">纬度</string>
-    <string name="eng_param_azimuth">方位角</string>
-    <string name="eng_param_tilt">倾角</string>
-    <string name="eng_param_lac">LAC</string>
-    <string name="eng_param_tac">TAC</string>
-    <string name="eng_param_gnb_id">基站ID</string>
-    <string name="eng_param_sector_id">小区ID</string>
 
     <!-- 网络测速 Speed Test -->
-    <string name="speed_test_title">网络测速</string>
-    <string name="speed_test_description">HTTP/FTP/WebDAV 下载测速</string>
-    <string name="upload_log">Upload Log</string>
     <string name="tool_signaling_title">Signaling</string>
-    <string name="tool_signaling_description">Live RRC, NAS and IMS signaling, and the process events derived from them</string>
-    <string name="diag_message_detail">Message details</string>
     <string name="diag_serving">Serving cells</string>
-    <string name="diag_serving_neighbors">Serving cell and neighbors</string>
-    <string name="diag_more_neighbors">Show %1$d more neighbors</string>
-    <string name="diag_fewer_neighbors">Show fewer neighbors</string>
-    <string name="diag_radio">Radio and beams</string>
-    <string name="diag_rach">Random access</string>
     <string name="diag_nas">NAS network configuration</string>
     <string name="diag_throughput">Throughput</string>
-    <string name="diag_app_traffic_scope">APP shows device-wide mobile IP traffic.</string>
     <string name="diag_scheduling">Physical layer scheduling</string>
     <string name="diag_duplex_mode">Duplex mode</string>
     <string name="diag_ssb_period">SSB period</string>
@@ -1335,6 +589,7 @@
     <string name="diag_bwp_rbs">RB %1$d · %2$d RBs</string>
     <string name="diag_max_dl_layers">Max DL layers</string>
     <string name="diag_last_nr_rar_ta">Last NR RAR TA</string>
+    <string name="diag_last_lte_rar_ta">Last LTE RAR TA</string>
     <string name="diag_parameter">Parameter</string>
     <string name="diag_uplink">Uplink</string>
     <string name="diag_downlink">Downlink</string>
@@ -1346,14 +601,10 @@
     <string name="cell_uplink_reference_frequency">Uplink reference frequency</string>
     <string name="diag_frequency_label">Frequency</string>
     <string name="diag_cell_details">Cell details</string>
-    <string name="diag_layers">Layers</string>
     <string name="diag_mimo_layers">MIMO Layers</string>
     <string name="diag_mimo_tx_mode">MIMO Tx Mode</string>
     <string name="diag_initial_bwp_cp">CP Type (Initial BWP)</string>
     <string name="diag_retransmission">Retransmitted byte ratio</string>
-    <string name="diag_last_rach">Last RACH event</string>
-    <string name="diag_ims">IMS / VoLTE / VoNR</string>
-    <string name="diag_no_metrics">Waiting for supported modem records</string>
     <string name="diag_no_messages">No signaling messages yet</string>
     <string name="diag_waiting_modem_packets">Connected to DIAG. Waiting for modem packets.</string>
     <string name="diag_modem_wait_timed_out">DIAG connected, but no modem data was received.</string>
@@ -1369,30 +620,12 @@
     <string name="diag_error_code">Diagnostic error %1$d</string>
     <string name="diag_pause">Stop modem listening</string>
     <string name="diag_retry">Retry Root</string>
-    <string name="diag_clear">Clear list</string>
-    <string name="diag_root_source">Root · DIAG</string>
     <string name="diag_band">Band</string>
-    <string name="diag_show_advanced">Show advanced parameters</string>
-    <string name="diag_hide_advanced">Hide advanced parameters</string>
     <string name="diag_filter_all">All</string>
     <string name="diag_session_purpose">Session purpose</string>
     <string name="diag_session_ims">IMS</string>
     <string name="diag_session_data">Data</string>
-    <string name="diag_state_unknown">Unknown</string>
-    <string name="diag_ims_registration">IMS registration</string>
-    <string name="diag_ims_registered">Registered</string>
-    <string name="diag_ims_registered_inferred">Registered (inferred)</string>
-    <string name="diag_ims_deregistered">Deregistered</string>
-    <string name="diag_ims_registration_failed">Registration failed</string>
-    <string name="diag_ims_bearer">IMS bearer</string>
-    <string name="diag_ims_bearer_active">Established</string>
-    <string name="diag_ims_bearer_unobserved">Not observed</string>
     <string name="diag_ims_inferred">Inferred from QoS</string>
-    <string name="diag_ims_call">Call status</string>
-    <string name="diag_ims_calling">Calling</string>
-    <string name="diag_ims_alerting">Ringing</string>
-    <string name="diag_ims_connected">Connected</string>
-    <string name="diag_ims_idle">Idle</string>
     <string name="diag_show_paging">Show Paging</string>
     <string name="diag_hide_paging">Hide Paging</string>
     <string name="diag_paging_hidden_count">Paging hidden: %1$d</string>
@@ -1403,7 +636,6 @@
     <string name="diag_detail_previous">Previous</string>
     <string name="diag_detail_next">Next</string>
     <string name="diag_quantity_index">Index %1$d</string>
-    <string name="diag_neighbor_channel_unknown">Channel not reported</string>
     <string name="signal_bar_colors">Signal bar colors</string>
     <string name="signal_bar_colors_subtitle">Set ranges and colors for NR and LTE</string>
     <string name="signal_bar_pick_color">Pick a bar color</string>
@@ -1419,7 +651,6 @@
     <string name="diag_filter_rrc">RRC</string>
     <string name="diag_follow_latest">Follow</string>
     <string name="diag_search_messages">Search message names</string>
-    <string name="diag_message_count">Showing %1$d of %2$d messages</string>
     <string name="diag_clear_short">Clear</string>
     <string name="diag_message_options">Signaling options</string>
     <string name="diag_show_diagnostics">Show unknown packets</string>
@@ -1442,7 +673,6 @@
     <string name="diag_no_events">No process events yet</string>
     <string name="diag_search_events">Search events</string>
     <string name="diag_event_evidence">Evidence</string>
-    <string name="diag_event_non_claim">Not claimed</string>
     <string name="diag_event_linked_missing">A linked signaling message is no longer in this session</string>
     <string name="diag_open_linked_message">Open signaling · %1$s</string>
     <string name="diag_phase_request">Request</string>
@@ -1529,8 +759,6 @@
     <string name="diag_nc_bye_abnormal_is_heuristic">Drop is a heuristic from the SIP Reason text (RTP, timeout, or selected cause values). It is not an operator drop counter.</string>
     <string name="diag_nc_not_a_success_rate">This records one procedure. The app does not show a success rate.</string>
     <string name="diag_no_matching_messages">No messages for this filter</string>
-    <string name="diag_packet_header">Packet header</string>
-    <string name="diag_decoded_message">Message structure</string>
     <string name="diag_identity_masked">Identifier masked</string>
     <string name="diag_paging_unsupported">Paging record list could not be decoded</string>
     <string name="diag_paging_extension">nonCriticalExtension: present</string>
@@ -1541,12 +769,6 @@
     <string name="diag_copy_raw_truncated">Copy raw bytes (first 16 KB)</string>
     <string name="diag_copy_raw_private_warning">The raw bytes cannot be masked and may contain identities such as IMSI, TMSI or phone numbers. Copy anyway?</string>
     <string name="diag_close">Close</string>
-    <string name="diag_waiting_data">Waiting for data</string>
-    <string name="diag_last_observed">Last reported %1$s</string>
-    <string name="diag_previous_sample">* Last reported rate</string>
-    <string name="diag_schedule_previous">Some values are from the last report</string>
-    <string name="diag_mac_ul_tb_scope">MAC UL counts first-transmission transport block bytes, including padding.</string>
-    <string name="diag_mac_dl_tb_scope">MAC DL counts CRC-passed transport block bytes, including padding.</string>
     <string name="diag_neighbors">Neighbor cells</string>
     <string name="diag_partial_decode">Some report fields could not be decoded</string>
     <string name="diag_settings_group">Diagnostics</string>
@@ -1566,9 +788,7 @@
     <string name="diag_export_privacy_body">Every saved segment from this device will be exported, not only the newest file. QMDL and DLF both contain complete RRC, NAS and possibly SIP messages with identifiers. The export also includes that task\'s location sidecars when they exist: GPX, CQT points, and a floor-plan file. Keep them on this device and do not share them.</string>
     <string name="diag_open_related_message">Open related message</string>
     <string name="diag_event_cell_change">Serving cell change</string>
-    <string name="diag_qmdl_starting">Starting QMDL recording…</string>
     <string name="diag_qmdl_recording">Recording %1$s · %2$d packets · %3$s</string>
-    <string name="diag_qmdl_stopping">Finishing QMDL recording…</string>
     <string name="diag_qmdl_saved">Recording saved</string>
     <string name="diag_qmdl_limit">Recording reached 128 MB</string>
     <string name="diag_qmdl_interrupted">Recording interrupted</string>
@@ -1577,10 +797,6 @@
     <string name="diag_qmdl_exported">Raw logs exported</string>
     <string name="diag_qmdl_exporting">Exporting raw logs · %1$d%%</string>
     <string name="diag_qmdl_export_failed">Could not export raw logs</string>
-    <string name="diag_air_starting">Starting %1$s recording…</string>
-    <string name="diag_air_stopping">Finishing %1$s recording…</string>
-    <string name="diag_control_hint">Start and stop recording only open or close the air-interface file, and the format is chosen first. Stop modem listening stops the whole DIAG listener. It does not only pause writing.</string>
-    <string name="diag_record_needs_task">Recording cannot start without a test task. Live view does not create an air-interface file.</string>
     <string name="diag_export_subtitle">Recent signaling and decoder status</string>
     <string name="diag_export_explanation">Save the recent diagnostic records as a local JSONL file. The standard export omits subscriber and cell identifiers. Raw QMDL recordings are not redacted.</string>
     <string name="diag_export_include_mr">Include raw RRC and DIAG neighbor samples (may contain cell identifiers)</string>
@@ -1588,7 +804,6 @@
     <string name="diag_export_saved">Diagnostic log saved</string>
     <string name="diag_export_failed">Could not save the diagnostic log</string>
     <string name="diag_neighbor_distance">%1$d m</string>
-    <string name="diag_neighbor_beam_sinr">%1$s beam SINR</string>
     <string name="diag_neighbor_android_source">Android system</string>
     <string name="diag_mr_failed">The measurement fields could not be decoded. Export the diagnostic log to investigate this report.</string>
     <string name="diag_mr_no_neighbors">This report contains no neighbor measurements</string>
@@ -1598,13 +813,10 @@
 
     <string name="diag_bg_notification_listening">Listening for modem data</string>
     <string name="diag_bg_stop">Stop modem listening</string>
-    <string name="diag_bg_title">Background collection</string>
-    <string name="diag_bg_subtitle">Keep modem listening on when the app leaves the screen. This setting does not start air-interface recording.</string>
     <string name="diag_overlay_title">Collection overlay</string>
     <string name="diag_overlay_subtitle">Show a small, draggable status window. This needs the system overlay permission; it is not opened automatically.</string>
     <string name="diag_overlay_need_permission">The overlay stays off until you grant “Display over other apps” in system settings. This app will not open that page by itself.</string>
     <string name="diag_overlay_open_settings">Open system settings</string>
-    <string name="diag_overlay_collecting">Collecting</string>
     <string name="diag_overlay_dropped">Decode drops: %1$d</string>
     <string name="diag_overlay_show_rf">Show radio measurements</string>
     <string name="diag_overlay_show_ims">Show IMS status</string>
@@ -1628,7 +840,6 @@
     <string name="diag_capability_telephony">Android signal</string>
     <string name="diag_capability_root">Root</string>
     <string name="diag_capability_diag">Qualcomm DIAG</string>
-    <string name="diag_capability_ims">IMS sources</string>
     <string name="diag_capability_lock">Band lock</string>
     <string name="diag_cap_available">Available</string>
     <string name="diag_cap_degraded">Limited</string>
@@ -1652,7 +863,6 @@
     <string name="diag_reason_no_samsung_ims_tags">Samsung IMS log tags were not observed</string>
     <string name="diag_reason_no_backend">No backend is implemented</string>
     <string name="diag_reason_logcat_exited">The logcat reader exited and will reconnect</string>
-    <string name="diag_ims_providers">IMS: %1$s</string>
     <string name="diag_ims_line">IMS · %1$s</string>
     <string name="diag_ims_headline_unknown_samsung_ready">Unknown · Samsung log source is ready, no registration evidence yet</string>
     <string name="diag_ims_headline_unknown_waiting">Unknown · Waiting for registration evidence</string>
@@ -1672,7 +882,6 @@
     <string name="diag_ims_call_calling">Call originating</string>
     <string name="diag_ims_call_alerting">Ringing</string>
     <string name="diag_ims_call_connected">In call</string>
-    <string name="diag_overlay_task_collecting">Collecting task data</string>
     <string name="diag_overlay_task_open">Task in progress</string>
     <string name="diag_overlay_recording">Recording raw log</string>
     <string name="diag_overlay_listening">Live view</string>

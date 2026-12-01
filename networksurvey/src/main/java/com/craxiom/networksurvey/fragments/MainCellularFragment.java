@@ -48,6 +48,17 @@ public class MainCellularFragment extends AServiceDataFragment
     private final FragmentTopBarScroll topBarScroll = new FragmentTopBarScroll();
 
     private final MutableLiveData<CellularViewModel> cellularModel = new MutableLiveData<>();
+    private final MutableLiveData<Boolean> detailsVisible = new MutableLiveData<>(false);
+
+    public LiveData<Boolean> getDetailsVisible()
+    {
+        return detailsVisible;
+    }
+
+    public void setDetailsVisible(boolean visible)
+    {
+        if (!Boolean.valueOf(visible).equals(detailsVisible.getValue())) detailsVisible.setValue(visible);
+    }
 
     public LiveData<CellularViewModel> getCellularModel()
     {
@@ -256,13 +267,5 @@ public class MainCellularFragment extends AServiceDataFragment
     protected void onSurveyServiceDisconnecting(NetworkSurveyService service)
     {
         super.onSurveyServiceDisconnecting(service);
-    }
-
-    /**
-     * Called by child fragments when neighbor data is updated.
-     */
-    public void onNeighborDataUpdated()
-    {
-        // Compose 自身接管列表滚动，此处无需原老版嵌套滚动补偿
     }
 }

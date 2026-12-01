@@ -8,17 +8,15 @@ import java.nio.charset.Charset
 /**
  * CSV 工参解析引擎（领域层）。
  *
- * 从 [CsvParamParser] 抽取的纯 Kotlin 逻辑，不依赖任何 Android 类，可在 JVM 上直接单元测试。
+ * 从旧 CsvParamParser（已删除）抽取的纯 Kotlin 逻辑，不依赖任何 Android 类，可在 JVM 上直接单元测试。
  * 职责边界：
  *  - 字节读取与编码探测（UTF-8 BOM / UTF-16LE/BE / 回退 GBK）
  *  - 分隔符探测（, ; Tab 中文逗号）
  *  - 表头 + 首条非空数据行示例抽取
  *  - 按「用户列映射」逐行构造 [EngineeringParam]，并校验必填字段
  *
- * 对外行为与旧 [CsvParamParser] 完全一致（字段 enum/常量、跳过逻辑、isValid 规则），
+ * 对外行为与旧 CsvParamParser 完全一致（字段 enum/常量、跳过逻辑、isValid 规则），
  * 仅内部实现更干净、可单测、异常可传播。
- *
- * @see com.craxiom.networksurvey.util.CsvParamParser 兼容的对外入口
  */
 object CsvParsingEngine {
 
@@ -263,12 +261,6 @@ object CsvParsingEngine {
             message = if (out.isEmpty()) "没有可导入的记录，已跳过 $skipped 行。请检查必填字段、制式和数值" else "成功解析 ${out.size} 条工参"
         )
     }
-
-    /**
-     * 自动匹配解析：先按表头关键词 autoMap，再按映射解析。
-     * 等价旧 CsvParamParser.parse(InputStream) 的「自动匹配」语义。
-     */
-    fun parseAuto(inputStream: InputStream): ParseResult = parseBytes(readAllBytes(inputStream), null, false)
 
     private fun parseRequiredFields(fields: List<String>, indices: IntArray): EngineeringParam? {
         fun value(col: Int) = fields.getOrNull(indices[col])?.trim().orEmpty()

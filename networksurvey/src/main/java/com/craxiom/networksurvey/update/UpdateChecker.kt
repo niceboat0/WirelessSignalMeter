@@ -9,7 +9,7 @@ import org.json.JSONObject
 
 /**
  * Update metadata is trusted only after an HTTPS request with platform TLS validation.
- * Update downloads never fall back to the legacy HTTP service used by other features.
+ * There is no HTTP fallback.
  */
 data class RemoteVersion(
     val versionCode: Long,
@@ -24,13 +24,9 @@ data class RemoteVersion(
 )
 
 object UpdateChecker {
-    // Legacy service discovery is shared by speed nodes and diagnostic log upload.
-    const val PRIMARY_URL = "http://47.108.209.162:9000/nsrebuild"
-    private val BACKUP_URLS: List<String> = listOf("http://rsrp.cn:9000/nsrebuild")
     private val SECURE_UPDATE_URLS = listOf("https://rsrp.cn/nsrebuild")
 
     private val VERSION_PATHS = listOf("/api/version", "/version.json")
-    internal const val LOG_PATH = "/api/log"
     private const val PREFS = "update_check_prefs"
     private const val KEY_LAST = "last_check_ts"
     private const val KEY_IGNORED = "ignored_version_code"
@@ -48,14 +44,6 @@ object UpdateChecker {
         data class Error(val msg: String) : CheckUiState
     }
     val checkState = mutableStateOf<CheckUiState>(CheckUiState.Idle)
-
-    /** Legacy endpoints for speed nodes and log upload only; never use for app updates. */
-    internal fun candidateUrls(): List<String> {
-        val set = LinkedHashSet<String>()
-        set.add(PRIMARY_URL.trimEnd('/'))
-        BACKUP_URLS.forEach { if (it.isNotBlank()) set.add(it.trimEnd('/')) }
-        return set.toList()
-    }
 
     fun check(context: Context, force: Boolean = false, manual: Boolean = false) {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

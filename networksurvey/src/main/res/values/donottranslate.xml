@@ -4,56 +4,15 @@
     <string name="app_name">无线无忧</string>
 
     <!-- Values and units display - Status -->
-    <string name="lat_or_lon">%1$.7f\u00B0</string>
-    <string name="gps_lat_dms_value">%1$s\t\u2007%2$02d\u00B0 %3$2d\' %4$05.2f\"</string>
-    <string name="gps_lon_dms_value">%1$s\t%2$03d\u00B0 %3$2d\' %4$05.2f\"</string>
-    <string name="gps_lat_ddm_value">%1$s\t\u2007%2$02d\u00B0 %3$06.3f</string>
-    <string name="gps_lon_ddm_value">%1$s\t%2$03d\u00B0 %3$06.3f</string>
-    <string name="gps_altitude_value_meters">%1$.1f m</string>
-    <string name="gps_accuracy_value_meters">%1$.1f m</string>
-    <string name="gps_hor_and_vert_accuracy_value_meters">%1$.1f/%2$.1f m</string>
-    <string name="gps_speed_value_kilometers_hour">%1$.1f km/h</string>
-    <string name="gps_speed_acc_value_km_hour">%1$.1f km/h</string>
     <!-- Imperial unit format strings -->
-    <string name="gps_altitude_value_feet">%1$.1f ft</string>
-    <string name="gps_accuracy_value_feet">%1$.1f ft</string>
-    <string name="gps_hor_and_vert_accuracy_value_feet">%1$.1f/%2$.1f ft</string>
-    <string name="gps_speed_value_mph">%1$.1f mph</string>
-    <string name="gps_speed_acc_value_mph">%1$.1f mph</string>
-    <string name="gps_bearing_value">%1$.1f\u00B0</string>
-    <string name="gps_bearing_acc_value">%1$.1f\u00B0</string>
-    <string name="gps_num_sats_value">%1$d/%2$d/%3$d</string>
-    <string name="pdop_value">%1$.1f</string>
-    <string name="hvdop_value">%1$.1f/%2$.1f</string>
-    <string name="gps_elevation_column_value">%1$.1f\u00B0</string>
-    <string name="gps_azimuth_column_value">%1$.1f\u00B0</string>
 
     <!-- Values and units display - Sky View -->
-    <string name="sky_legend_cn0_low">10</string>
-    <string name="sky_legend_cn0_low_middle">18</string>
-    <string name="sky_legend_cn0_middle">27</string>
-    <string name="sky_legend_cn0_middle_high">36</string>
-    <string name="sky_legend_cn0_high">45</string>
-    <string name="sky_legend_cn0_units">(dB-Hz)</string>
 
     <!-- Preference keys -->
-    <string name="pref_key_default_sat_sort">preference_default_sat_sort</string>
-    <string name="pref_key_default_sat_filter">preference_default_sat_filter</string>
-    <string name="pref_key_gps_min_time">gps_min_time</string>
-    <string name="pref_key_gps_min_distance">gps_min_distance</string>
-    <string name="pref_key_true_north">true_north</string>
     <string name="pref_key_language">preference_language</string>
-    <string name="pref_key_force_full_gnss_measurements">preference_force_full_gnss_measurements</string>
     <string name="pref_key_ignore_raw_gnss_failure">ignore_raw_gnss_failure</string>
 
     <!-- Device capabilities -->
-    <string name="capability_key_raw_measurements">capability_key_raw_measurements</string>
-    <string name="capability_key_nav_messages">capability_key_nav_messages</string>
-    <string name="capability_key_nmea">capability_key_nmea</string>
-    <string name="capability_key_measurement_automatic_gain_control">capability_key_measurement_automatic_gain_control</string>
-    <string name="capability_key_measurement_delta_range">capability_key_measurement_delta_range</string>
-    <string name="capability_key_num_antenna">capability_key_num_antenna</string>
-    <string name="capability_key_antenna_cf">capability_key_antenna_cf</string>
 
     <!-- Supported language codes, must stay in-order with language_entries -->
     <string-array name="language_values">
@@ -73,54 +32,13 @@
     </string-array>
 
     <!-- Coordinate formats -->
-    <string name="preferences_coordinate_format_dd_key">dd</string>
 
     <!-- Cellular parameter acronyms -->
-    <string name="arfcn_label">ARFCN</string>
-    <string name="bsic_label">BSIC</string>
-    <string name="rssi_label">RSSI</string>
-    <string name="lac_label">LAC</string>
-    <string name="uarfcn_label">UARFCN</string>
-    <string name="psc_label">PSC</string>
-    <string name="rscp_label">RSCP</string>
-    <string name="rnc_label">RNC ID</string>
-    <string name="mcc_mnc_label">MCC-MNC</string>
-    <string name="tac_label">TAC</string>
-    <string name="cid_label">CID</string>
-    <string name="enb_id_label">eNB ID</string>
-    <string name="earfcn_label">EARFCN</string>
-    <string name="pci_label">PCI</string>
-    <string name="ta_label">TA</string>
-    <string name="cqi_label">CQI</string>
-    <string name="rsrp_label">RSRP</string>
-    <string name="rsrq_label">RSRQ</string>
-    <string name="snr_label">SNR</string>
-    <string name="narfcn_label">NARFCN</string>
-    <string name="ss_rsrp_label">SS-RSRP</string>
-    <string name="ss_rsrq_label">SS-RSRQ</string>
-    <string name="ss_sinr_label">SS-SINR</string>
 
     <!-- Signal unit / format strings -->
-    <string name="mcc_mnc_value">%1$s-%2$s</string>
-    <string name="dbm_value_label">%1$s dBm</string>
-    <string name="db_value_label">%1$s dB</string>
     <string name="mhz_value_label">%1$s MHz</string>
 
     <!-- Wi-Fi / Bluetooth acronyms -->
-    <string name="bssid_clip_label">BSSID</string>
-    <string name="ssid_clip_label">SSID</string>
-
-    <!-- PLMN identifiers -->
-    <string name="plmn_lookup_clip_label">PLMN</string>
-    <string name="plmn_info_plmn_label">PLMN</string>
-    <string name="plmn_lookup_mcc_label">MCC</string>
-    <string name="plmn_lookup_mnc_label">MNC</string>
-    <string name="plmn_info_mcc_label">MCC</string>
-    <string name="plmn_info_mnc_label">MNC</string>
 
     <!-- GNSS / SBAS / CF flag acronyms -->
-    <string name="gnss_flag_image_label">GNSS</string>
-    <string name="sbas_flag_image_label">SBAS</string>
-    <string name="cf_column_label">CF</string>
-    <string name="gps_agc_column_label">AGC</string>
 </resources>

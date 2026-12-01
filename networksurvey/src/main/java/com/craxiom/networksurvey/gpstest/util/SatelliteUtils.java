@@ -115,20 +115,6 @@ public class SatelliteUtils
     }
 
     /**
-     * Returns true if this device supports the Sensor.TYPE_ORIENTATION sensor, false if it
-     * doesn't
-     *
-     * @return true if this device supports the Sensor.TYPE_ORIENTATION sensor, false if it
-     * doesn't
-     */
-    public static boolean isOrientationSensorSupported(Context context)
-    {
-        SensorManager sensorManager = (SensorManager) context
-                .getSystemService(Context.SENSOR_SERVICE);
-        return sensorManager.getDefaultSensor(Sensor.TYPE_ORIENTATION) != null;
-    }
-
-    /**
      * Returns true if the platform supports providing carrier frequencies for each satellite, false if it does not
      *
      * @return true if the platform supports providing carrier frequencies for each satellite, false if it does not
@@ -136,98 +122,6 @@ public class SatelliteUtils
     public static boolean isCfSupported()
     {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O;
-    }
-
-    /**
-     * Returns true if automatic gain control is supported for this GNSS measurement, false if it is not
-     *
-     * @param gnssMeasurement
-     * @return true if automatic gain control is supported for this GNSS measurement, false if it is not
-     */
-    public static boolean isAutomaticGainControlSupported(GnssMeasurement gnssMeasurement)
-    {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && gnssMeasurement.hasAutomaticGainControlLevelDb();
-    }
-
-    /**
-     * Returns true if carrier phase is supported for this GNSS measurement, false if it is not
-     *
-     * @param gnssMeasurement
-     * @return true if carrier phase is supported for this GNSS measurement, false if it is not
-     */
-    public static boolean isCarrierPhaseSupported(GnssMeasurement gnssMeasurement)
-    {
-        return isAccumulatedDeltaRangeStateValid(gnssMeasurement.getAccumulatedDeltaRangeState())
-                && gnssMeasurement.getAccumulatedDeltaRangeMeters() != 0.0d;
-    }
-
-    /**
-     * Returns the result of the GnssMeasurement.ADR_STATE_VALID bitmask being applied to the
-     * AccumulatedDeltaRangeState from a GnssMeasurement - true if the ADR state is valid,
-     * false if it is not
-     *
-     * @param accumulatedDeltaRangeState accumulatedDeltaRangeState from GnssMeasurement
-     * @return the result of the GnssMeasurement.ADR_STATE_VALID bitmask being applied to the
-     * * AccumulatedDeltaRangeState of the given GnssMeasurement - true if the ADR state is valid,
-     * * false if it is not
-     */
-    public static boolean isAccumulatedDeltaRangeStateValid(int accumulatedDeltaRangeState)
-    {
-        return (GnssMeasurement.ADR_STATE_VALID & accumulatedDeltaRangeState) == GnssMeasurement.ADR_STATE_VALID;
-    }
-
-    /**
-     * Returns true if the platform supports the Android GnssAntennaInfo (https://developer.android.com/reference/android/location/GnssAntennaInfo.Listener)
-     * , false if it does not
-     *
-     * @return true if the platform supports the Android GnssAntennaInfo (https://developer.android.com/reference/android/location/GnssAntennaInfo.Listener)
-     * , false if it does not
-     */
-    public static boolean isGnssAntennaInfoSupported(LocationManager manager)
-    {
-        if (manager == null)
-        {
-            return false;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-        {
-            return manager.getGnssCapabilities().hasAntennaInfo();
-        } else
-        {
-            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && manager.getGnssCapabilities().hasGnssAntennaInfo();
-        }
-    }
-
-    /**
-     * Returns true if "force full GNSS measurements" can be programmatically invoked, and false if not
-     *
-     * @return true if "force full GNSS measurements" can be programmatically invoked, and false if not
-     */
-    public static boolean isForceFullGnssMeasurementsSupported()
-    {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
-    }
-
-    /**
-     * Returns true if the platform supports GNSS measurements, false if it does not.
-     *
-     * @return true if the platform supports GNSS measurements, false if it does not
-     */
-    @RequiresApi(api = Build.VERSION_CODES.S)
-    public static boolean isMeasurementsSupported(LocationManager manager)
-    {
-        return manager != null && manager.getGnssCapabilities().hasMeasurements();
-    }
-
-    /**
-     * Returns true if the platform supports navigation messages, false if it does not.
-     *
-     * @return true if the platform supports navigation messages, false if it does not
-     */
-    @RequiresApi(api = Build.VERSION_CODES.S)
-    public static boolean isNavMessagesSupported(LocationManager manager)
-    {
-        return manager != null && manager.getGnssCapabilities().hasNavigationMessages();
     }
 
     /**
@@ -246,26 +140,6 @@ public class SatelliteUtils
         {
             // GNSS
             return status.getSvid() + " " + status.getGnssType();
-        }
-    }
-
-    /**
-     * Creates a unique key to identify a particular signal, or GnssStatus, from a satellite using a
-     * combination of both the svid and constellation type and carrier frequency
-     *
-     * @return a unique key to identify a particular signal, or GnssStatus, from a satellite using a
-     * combination of both the svid and constellation type and carrier frequency
-     */
-    public static String createGnssStatusKey(SatelliteStatus status)
-    {
-        String carrierLabel = CarrierFreqUtils.getCarrierFrequencyLabel(status);
-        if (status.getGnssType() == GnssType.SBAS)
-        {
-            return status.getSvid() + " " + status.getGnssType() + " " + status.getSbasType() + " " + carrierLabel;
-        } else
-        {
-            // GNSS
-            return status.getSvid() + " " + status.getGnssType() + " " + carrierLabel;
         }
     }
 }

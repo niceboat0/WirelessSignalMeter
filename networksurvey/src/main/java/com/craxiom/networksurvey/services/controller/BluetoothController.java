@@ -292,7 +292,6 @@ public class BluetoothController extends AController
             }
 
             surveyService.updateServiceNotification();
-            surveyService.notifyLoggingChangedListeners();
 
             final boolean newLoggingState = bluetoothLoggingEnabled.get();
 

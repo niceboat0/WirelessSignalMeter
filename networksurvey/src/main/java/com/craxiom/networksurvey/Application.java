@@ -66,11 +66,6 @@ public class Application extends android.app.Application
 
     private static LocaleManager mLocaleManager;
 
-    public static LocaleManager getLocaleManager()
-    {
-        return mLocaleManager;
-    }
-
     @Override
     public void onCreate()
     {

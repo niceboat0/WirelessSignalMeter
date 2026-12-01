@@ -21,6 +21,8 @@ static void layout_seen(uint16_t code, uint32_t ver, const uint8_t *b, int n) {}
 static void unknown_layout(uint16_t code, uint32_t ver, const uint8_t *b, int n, const char *why) {}
 static void layout_variant(uint16_t code, uint32_t ver, int blen, int records) {}
 
+static int g_cur_sim, g_sim_tags, g_in_rec;
+#define DIAG_SIM_COUNT 2
 #include "nr_config_under_test.inc"
 
 static struct { int pci; long arfcn; } g_nr = { 0, 627264 };

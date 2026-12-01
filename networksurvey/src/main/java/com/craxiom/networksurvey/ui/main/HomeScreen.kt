@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -59,6 +60,7 @@ import com.craxiom.networksurvey.ui.component.PagerSpringSpec
 import com.craxiom.networksurvey.ui.common.AppBottomNavigation
 import com.craxiom.networksurvey.ui.common.AppFloatingNavigation
 import com.craxiom.networksurvey.ui.common.AppNavigationItem
+import com.craxiom.networksurvey.ui.common.collectAsStateWhenVisible
 import com.craxiom.networksurvey.ui.main.appbar.AppBarAction
 import com.craxiom.networksurvey.ui.main.appbar.TitleBar
 import com.craxiom.networksurvey.ui.settings.SettingsScreen
@@ -164,7 +166,13 @@ fun HomeScreen(
                     overscrollEffect = null,
                 ) { page ->
                     when (HomeTab.entries[page]) {
-                        HomeTab.Signal -> SignalTab(rootDiag, bottomPadding, pagerState.settledPage == HomeTab.Signal.ordinal)
+                        HomeTab.Signal -> SignalTab(
+                            rootDiag,
+                            bottomPadding,
+                            active = pagerState.settledPage == HomeTab.Signal.ordinal,
+                            visible = pagerState.settledPage == HomeTab.Signal.ordinal ||
+                                currentPage == HomeTab.Signal.ordinal || targetPage == HomeTab.Signal.ordinal,
+                        )
                         HomeTab.Tools -> HomeTabPage(R.string.professional_tools_title) {
                             ToolsScreen(
                                 bottomPadding = bottomPadding,
@@ -244,7 +252,7 @@ private fun HomeTabPage(
 }
 
 @Composable
-private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Boolean) {
+private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Boolean, visible: Boolean) {
     var fragment by remember { mutableStateOf<MainCellularFragment?>(null) }
     var simCount by remember { mutableIntStateOf(0) }
     var subscriptionId by remember { mutableStateOf<Int?>(null) }
@@ -316,11 +324,12 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
                     root.visibility = if (useRoot) View.GONE else View.VISIBLE
                     val cellular = cellularFragmentContainerView.getFragment<MainCellularFragment>()
                     cellular.topBarScroll.connection = scrollBehavior.nestedScrollConnection
+                    cellular.setDetailsVisible(visible && !useRoot)
                     fragment = cellular
                 }
             }
             if (diagCells != null) {
-                RootSignalContent(rootDiag, bottomPadding, diagCells, active)
+                RootSignalContent(rootDiag, bottomPadding, diagCells, active, visible)
             } else if (diagLive && simCount > 1) {
                 Text(
                     stringResource(R.string.diag_dual_sim_unmapped),
@@ -345,7 +354,13 @@ private fun RootSignalContent(
     bottomPadding: Dp,
     androidCells: com.craxiom.networksurvey.fragments.model.CellularViewModel,
     active: Boolean,
+    visible: Boolean,
 ) {
-    val signal by rootDiag.signal.collectAsStateWithLifecycle()
-    RootSignalScreen(signal, rootDiag::chartFor, bottomPadding, androidCells, active)
+    val retainedState = rememberSaveableStateHolder()
+    if (visible) {
+        retainedState.SaveableStateProvider("diag-signal") {
+            val signal by rootDiag.signal.collectAsStateWhenVisible(visible = true)
+            RootSignalScreen(signal, rootDiag::chartFor, bottomPadding, androidCells, active)
+        }
+    }
 }
