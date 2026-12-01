@@ -1,6 +1,7 @@
 #include "../../main/cpp/diag_queue.c"
 #include "../../main/cpp/diag_recovery.h"
 #include "../../main/cpp/diag_event.h"
+#include "../../main/cpp/diag_dci_health.h"
 #include "../../main/cpp/lte_nas_parameters.h"
 #include <string.h>
 #ifndef DIAG_QUEUE_HOST_DLL
@@ -109,6 +110,25 @@ static int run_queue_tests(void) {
     CHECK(!diag_recovery_due(DIAG_RECOVERY_FIRST_MS + DIAG_RECOVERY_RETRY_MS - 1, 1));
     CHECK(diag_recovery_due(DIAG_RECOVERY_FIRST_MS + DIAG_RECOVERY_RETRY_MS, 1));
     CHECK(!diag_recovery_due(100000, DIAG_RECOVERY_MAX_ATTEMPTS));
+    CHECK(diag_dci_notice_state(0x10002) == DIAG_CHANNEL_OPEN);
+    CHECK(diag_dci_notice_state(0x20002) == DIAG_CHANNEL_CLOSED);
+    CHECK(diag_dci_notice_state(0x10004) == DIAG_CHANNEL_UNKNOWN); /* LPASS */
+    CHECK(diag_dci_notice_state(0x30002) == DIAG_CHANNEL_UNKNOWN); /* ambiguous */
+    CHECK(diag_dci_notice_state(2) == DIAG_CHANNEL_UNKNOWN);
+    CHECK(!diag_channel_recovery_allowed(DIAG_CHANNEL_CLOSED, 100, 99));
+    CHECK(!diag_channel_recovery_allowed(DIAG_CHANNEL_CLOSED, 100, 30099));
+    CHECK(diag_channel_recovery_allowed(DIAG_CHANNEL_CLOSED, 100, 30100));
+    CHECK(diag_channel_recovery_allowed(DIAG_CHANNEL_UNKNOWN, 100, 101));
+    CHECK(diag_channel_recovery_allowed(DIAG_CHANNEL_OPEN, 100, 101));
+    struct diag_dci_health before = {2, 3, 100, 200, 0}, after = {5, 4, 150, 250, 0}, delta;
+    CHECK(diag_dci_health_delta(&before, &after, &delta));
+    CHECK(delta.log_dropped == 3 && delta.event_dropped == 1 && delta.log_received == 50 &&
+          delta.event_received == 50 && delta.reset_status == 0);
+    after.event_received = 0;
+    CHECK(!diag_dci_health_delta(&before, &after, &delta));
+    before.log_received = UINT32_MAX;
+    after = (struct diag_dci_health){5, 4, 10, 250, 0};
+    CHECK(!diag_dci_health_delta(&before, &after, &delta));
 
     /* DIAG event framing: u16 item length, shortened time/literal payload, then full time/extended length. */
     uint8_t events[] = {
@@ -139,6 +159,33 @@ static int run_queue_tests(void) {
     CHECK(diag_event_next(actual_event, sizeof actual_event, &event_pos, &event) == 1);
     CHECK(event.id == 417 && event.time_bytes == 8 && event.payload_len == 1);
     CHECK(event.payload[0] == 5 && event_pos == (int)sizeof actual_event);
+    CHECK(!event.extended && !event.sim && !event.subscription);
+
+    uint8_t ext_event[] = {0x98, 1, 0, 0, 2, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff,
+                          0x0b, 0, 0xa1, 0x21, 0x54, 0x24, 0xe8, 0x11, 0xf0, 0xa9, 0x13, 1, 5};
+    for (int cut = 1; cut < (int)sizeof ext_event; cut++) {
+        event_pos = 0;
+        CHECK(diag_event_next(ext_event, cut, &event_pos, &event) == -1);
+        CHECK(event_pos == 0);
+    }
+    event_pos = 0;
+    CHECK(diag_event_next(ext_event, sizeof ext_event, &event_pos, &event) == 1);
+    CHECK(event.id == 417 && event.extended && event.subscription == 2 && event.sim == 2);
+    ext_event[4] = 7; /* retain event without assigning it to SIM 1 */
+    event_pos = 0;
+    CHECK(diag_event_next(ext_event, sizeof ext_event, &event_pos, &event) == 1);
+    CHECK(event.subscription == 7 && !event.sim);
+    ext_event[8] = 0xff; /* a log marker cannot be accepted as an event */
+    event_pos = 0;
+    CHECK(diag_event_next(ext_event, sizeof ext_event, &event_pos, &event) == -1);
+    ext_event[8] = 0xfe;
+    ext_event[1] = 2;
+    CHECK(diag_event_next(ext_event, sizeof ext_event, &event_pos, &event) == -1);
+    /* A legal standard item length of 0x98 must not be mistaken for an extended header. */
+    uint8_t long_event[154] = {0x98, 0, 0x47, 0xe6, 0, 0, 147};
+    event_pos = 0;
+    CHECK(diag_event_next(long_event, sizeof long_event, &event_pos, &event) == 1);
+    CHECK(event.payload_len == 147 && !event.extended);
 
     /* split-queue behaviour: a counter flood on the low priority queue must
        never evict a high-priority record, and the high queue drains first. */

@@ -39,19 +39,43 @@ internal object SipRecordDedupe {
         identity: (T) -> SipRecordIdentity,
     ): List<T> {
         val out = ArrayList<T>(records.size)
+        val byKey = HashMap<String, MutableList<IndexedValue<SipRecordIdentity>>>()
+        val removed = BooleanArray(records.size)
+        var hasRemovals = false
         for (record in records) {
             val incoming = identity(record)
-            val identities = out.map(identity)
-            when (val decision = decide(identities, incoming)) {
-                SipRecordDecision.Append -> out.add(record)
-                SipRecordDecision.Drop -> Unit
-                is SipRecordDecision.Replace -> {
-                    out[decision.indices.first()] = record
-                    for (index in decision.indices.drop(1).sortedDescending()) out.removeAt(index)
-                }
+            if (incoming.key.isBlank()) {
+                out.add(record)
+                continue
             }
+            val bucket = byKey[incoming.key]
+            if (incoming.source == "pcap" && bucket != null) {
+                // Keep stable slots until the final pass; removing rows here shifts every later index.
+                var replaced = false
+                val iterator = bucket.listIterator()
+                while (iterator.hasNext()) {
+                    val previous = iterator.next()
+                    if (previous.value.source != "logcat" || !matches(previous.value, incoming, WINDOW_MS)) continue
+                    if (!replaced) {
+                        out[previous.index] = record
+                        iterator.set(IndexedValue(previous.index, incoming))
+                        replaced = true
+                    } else {
+                        removed[previous.index] = true
+                        hasRemovals = true
+                        iterator.remove()
+                    }
+                }
+                if (replaced) continue
+            } else if (incoming.source != "pcap" && bucket?.any {
+                    it.value.source == "pcap" && matches(it.value, incoming, WINDOW_MS)
+                } == true) {
+                continue
+            }
+            byKey.getOrPut(incoming.key) { ArrayList() }.add(IndexedValue(out.size, incoming))
+            out.add(record)
         }
-        return out
+        return if (hasRemovals) out.filterIndexed { index, _ -> !removed[index] } else out
     }
 
     fun decide(
@@ -61,10 +85,7 @@ internal object SipRecordDedupe {
     ): SipRecordDecision {
         if (incoming.key.isBlank()) return SipRecordDecision.Append
         val candidates = existing.indices.filter { i ->
-            val row = existing[i]
-            row.key == incoming.key &&
-                abs(row.timeMs - incoming.timeMs) <= windowMs &&
-                callIdCompatible(row.callId, incoming.callId)
+            matches(existing[i], incoming, windowMs)
         }
         if (candidates.isEmpty()) return SipRecordDecision.Append
         if (incoming.source == "pcap") {
@@ -77,6 +98,11 @@ internal object SipRecordDedupe {
             SipRecordDecision.Append
         }
     }
+
+    private fun matches(row: SipRecordIdentity, incoming: SipRecordIdentity, windowMs: Long): Boolean =
+        row.key == incoming.key &&
+            abs(row.timeMs - incoming.timeMs) <= windowMs &&
+            callIdCompatible(row.callId, incoming.callId)
 
     private fun callIdCompatible(a: String, b: String): Boolean =
         a.isBlank() || b.isBlank() || a == b

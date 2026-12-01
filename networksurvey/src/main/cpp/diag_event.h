@@ -11,6 +11,8 @@ struct diag_event_view {
     uint64_t time_raw;
     const uint8_t *payload;
     unsigned payload_len;
+    unsigned extended, subscription;
+    unsigned sim; /* 1/2 when verified; zero means unknown, including untagged events. */
 };
 
 static inline uint16_t diag_event_rd16(const uint8_t *p) {
@@ -49,16 +51,31 @@ static inline int diag_event_parse_item(
     return 1;
 }
 
-/* DCI event callbacks use a u16 byte-count prefix followed by one standard item. */
+/* Version 1 DCI callbacks may prefix EACH event with the 8-byte extended API
+ * header (98 01 .. .. + u32 subscription) and the i32 event marker -2.
+ * Unlike logs (-1), the event's u16 length excludes its own two bytes. */
 static inline int diag_event_next(
     const uint8_t *buffer, int len, int *position, struct diag_event_view *out
 ) {
     if (!buffer || !position || !out || len < 0 || *position < 0 || *position >= len) return 0;
     int pos = *position;
     if (len - pos < 4) return -1;
+    int ext = 0;
+    unsigned subscription = 0;
+    if (buffer[pos] == 0x98 && buffer[pos + 1] == 1) {
+        if (len - pos < 16 || buffer[pos + 8] != 0xfe ||
+            buffer[pos + 9] != 0xff || buffer[pos + 10] != 0xff ||
+            buffer[pos + 11] != 0xff) return -1;
+        ext = 12;
+        for (int i = 3; i >= 0; i--) subscription = (subscription << 8) | buffer[pos + 4 + i];
+    }
+    pos += ext;
     int item_len = diag_event_rd16(buffer + pos);
     if (item_len < 4 || item_len > len - pos - 2) return -1;
     if (diag_event_parse_item(buffer + pos + 2, item_len, out) != 1) return -1;
+    out->extended = ext != 0;
+    out->subscription = subscription;
+    out->sim = ext && subscription >= 1 && subscription <= 2 ? subscription : 0;
     *position = pos + 2 + item_len;
     return 1;
 }

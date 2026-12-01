@@ -3,6 +3,7 @@ package com.craxiom.networksurvey.ui.rootdiag
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 /**
  * 列表层 SIP 跨源去重：logcat 摘要先到、抓包后到（以及反过来）都必须只留一行完整记录；
@@ -131,5 +132,75 @@ class SipRecordDedupeTest {
             listOf("capture"),
             SipRecordDedupe.apply(records) { it.identity }.map { it.name },
         )
+    }
+
+    @Test
+    fun fullSignalingHistoryReadsEachIdentityOnlyOnce() {
+        val records = List(4_000) { index ->
+            Row("rrc-$index", id("diag", "", index.toLong()))
+        } + listOf(
+            Row("summary", id("logcat", "invite", 4_000)),
+            Row("capture", id("pcap", "invite", 4_020)),
+        )
+        var identityReads = 0
+        val result = SipRecordDedupe.apply(records) {
+            identityReads++
+            it.identity
+        }
+        assertEquals(records.size, identityReads)
+        assertEquals(4_001, result.size)
+        assertEquals("capture", result.last().name)
+        assertEquals(records.take(4_000), result.take(4_000))
+    }
+
+    @Test
+    fun replacementsKeepTheirOriginalPositionAndAcceptLaterBatches() {
+        val records = listOf(
+            Row("summary-a1", id("logcat", "a", 1_000)),
+            Row("rrc-1", id("diag", "", 1_001)),
+            Row("summary-b", id("logcat", "b", 1_002)),
+            Row("summary-a2", id("logcat", "a", 1_003)),
+            Row("capture-a", id("pcap", "a", 1_004)),
+            Row("rrc-2", id("diag", "", 1_005)),
+            Row("capture-b", id("pcap", "b", 1_006)),
+            Row("summary-a3", id("logcat", "a", 1_007)),
+            Row("capture-a-retransmission", id("pcap", "a", 1_008)),
+        )
+        val firstBatch = SipRecordDedupe.apply(records.take(6)) { it.identity }
+        val result = SipRecordDedupe.apply(firstBatch + records.drop(6)) { it.identity }
+        assertEquals(
+            listOf("capture-a", "rrc-1", "capture-b", "rrc-2", "capture-a-retransmission"),
+            result.map { it.name },
+        )
+    }
+
+    @Test
+    fun indexedMergeMatchesDecisionsForMixedAndOutOfOrderMessages() {
+        val random = Random(73)
+        repeat(100) {
+            val records = List(100) { index ->
+                Row(
+                    index.toString(),
+                    id(
+                        src = listOf("logcat", "pcap", "diag")[random.nextInt(3)],
+                        key = listOf("", "invite", "register", "notify")[random.nextInt(4)],
+                        t = random.nextLong(20_000),
+                        call = listOf("", "call-a", "call-b")[random.nextInt(3)],
+                    ),
+                )
+            }
+            val expected = mutableListOf<Row>()
+            for (record in records) {
+                when (val decision = SipRecordDedupe.decide(expected.map { it.identity }, record.identity)) {
+                    SipRecordDecision.Append -> expected.add(record)
+                    SipRecordDecision.Drop -> Unit
+                    is SipRecordDecision.Replace -> {
+                        expected[decision.indices.first()] = record
+                        for (index in decision.indices.drop(1).asReversed()) expected.removeAt(index)
+                    }
+                }
+            }
+            assertEquals(expected, SipRecordDedupe.apply(records) { it.identity })
+        }
     }
 }

@@ -6,6 +6,27 @@
 #define DIAG_RECOVERY_FIRST_MS 8000LL
 #define DIAG_RECOVERY_RETRY_MS 30000LL
 #define DIAG_RECOVERY_MAX_ATTEMPTS 2
+#define DIAG_CHANNEL_CLOSED_GRACE_MS 30000LL
+#define DIAG_DCI_STATUS_OPEN 0x10000u
+#define DIAG_DCI_STATUS_CLOSED 0x20000u
+#define DIAG_DCI_MODEM 0x2u
+
+enum diag_channel_state { DIAG_CHANNEL_UNKNOWN = -1, DIAG_CHANNEL_CLOSED, DIAG_CHANNEL_OPEN };
+
+static inline int diag_dci_notice_state(uint32_t notice) {
+    unsigned flags = notice & (DIAG_DCI_STATUS_OPEN | DIAG_DCI_STATUS_CLOSED);
+    if (!(notice & DIAG_DCI_MODEM)) return DIAG_CHANNEL_UNKNOWN;
+    if (flags == DIAG_DCI_STATUS_OPEN) return DIAG_CHANNEL_OPEN;
+    if (flags == DIAG_DCI_STATUS_CLOSED) return DIAG_CHANNEL_CLOSED;
+    return DIAG_CHANNEL_UNKNOWN;
+}
+
+static inline int diag_channel_recovery_allowed(int state, int64_t closed_at, int64_t now) {
+    /* Missing/overflowed notifications fall back to the existing timeout.
+     * Repeated CLOSED notices must not extend this deadline. */
+    return state != DIAG_CHANNEL_CLOSED ||
+        (now >= closed_at && now - closed_at >= DIAG_CHANNEL_CLOSED_GRACE_MS);
+}
 
 static inline int diag_recovery_due(int64_t silent_ms, int attempts) {
     if (silent_ms < 0 || attempts < 0 || attempts >= DIAG_RECOVERY_MAX_ATTEMPTS) return 0;

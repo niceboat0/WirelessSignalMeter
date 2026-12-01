@@ -52,14 +52,14 @@ jobs:
       - name: Checkout the code
         uses: actions/checkout@v6
 
-      # Only diag_queue_test for now: it is self-contained and covers the
-      # priority-routing queue merged via PR #19. ims_logcat_test and
-      # diag_session_file_test have never executed anywhere; enable them
-      # after their first verified run instead of letting CI discover them.
+      # DCI fixtures use deterministic OS/vendor substitutes and need no phone.
       - name: Build and run diag_queue_test
         run: |
           cc -std=c11 -Wall -Wextra -Werror -O2 -o diag_queue_test networksurvey/src/test/cpp/diag_queue_test.c
           ./diag_queue_test
+          python3 networksurvey/src/test/cpp/extract_dci_test.py /tmp/wsm-dci-test
+          cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -O2 -I /tmp/wsm-dci-test -o diag_dci_test networksurvey/src/test/cpp/diag_dci_test.c
+          ./diag_dci_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -o nr_csf_window_test networksurvey/src/test/cpp/nr_csf_window_test.c
           ./nr_csf_window_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -o signal_hex_test networksurvey/src/test/cpp/signal_hex_test.c

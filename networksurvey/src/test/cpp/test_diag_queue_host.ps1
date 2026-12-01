@@ -23,6 +23,19 @@ $utilities = @(
     (Block 'struct pdsch_acc {' '/* LTE scheduling layouts'))
 [IO.File]::WriteAllText((Join-Path $target 'diag_epoch_worker_under_test.inc'),
     (Block 'static void nr_statistics_reset(' 'static void voice_update('))
+@{
+    'util' = ((Block '#define NA_I ' "`n") + "`n" +
+        (Block '#define NA_F ' "`n") + "`n" + (Block 'struct jb {' '#define QMDL_LIMIT '))
+    'state' = (Block 'static int g_dci_notice_pipe' 'static void emit_status_locked(')
+    'notify' = (Block 'static void dci_channel_signal(' 'static pthread_mutex_t g_health_mu')
+    'health' = (Block 'static pthread_mutex_t g_health_mu' 'static void dci_health_start(')
+    'drain' = (Block 'static int dci_drain_notifications(' 'static void qmdl_start(')
+    'event' = (Block 'static void on_event(' 'static void emit_serving_locked(')
+    'reopen' = (Block 'static void dci_resubscribe_open(' 'static int run_diag_router_restart_command(')
+    'recover' = (Block 'static void dci_resubscribe_base(' 'static void dci_stop(')
+}.GetEnumerator() | ForEach-Object {
+    [IO.File]::WriteAllText((Join-Path $target "diag_dci_$($_.Key)_under_test.inc"), $_.Value)
+}
 [IO.File]::WriteAllText((Join-Path $target 'string.h'),
     "#include <stddef.h>`nvoid *memset(void *, int, size_t);`nvoid *memcpy(void *, const void *, size_t);`nint strcmp(const char *, const char *);`n")
 $def = Join-Path $target 'msvcrt.def'
@@ -36,7 +49,7 @@ $stackLib = Join-Path $target 'kernelbase.lib'
 [IO.File]::WriteAllText($stackDef, "LIBRARY kernelbase.dll`nEXPORTS`n__chkstk`n")
 & "$bin/llvm-dlltool.exe" -m i386:x86-64 -d $stackDef -l $stackLib
 if ($LASTEXITCODE) { throw 'Stack-probe import generation failed' }
-foreach ($suite in 'diag_queue', 'diag_epoch') {
+foreach ($suite in 'diag_queue', 'diag_epoch', 'diag_dci') {
     $obj = Join-Path $target "${suite}_test.obj"
     $dll = Join-Path $target "${suite}_test.dll"
     & "$bin/clang.exe" --target=x86_64-pc-windows-msvc -ffreestanding -fno-stack-protector -fno-builtin `
@@ -53,6 +66,8 @@ public static class DiagQueueHostTests {
     public static extern int test_diag_queue();
     [DllImport(@"$(Join-Path $target 'diag_epoch_test.dll')", CallingConvention = CallingConvention.Cdecl)]
     public static extern int test_diag_epoch_worker();
+    [DllImport(@"$(Join-Path $target 'diag_dci_test.dll')", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int test_diag_dci();
 }
 "@
 $result = [DiagQueueHostTests]::test_diag_queue()
@@ -61,3 +76,6 @@ Write-Output 'PASS DIAG queue: FIFO, overflow, wraparound, priority isolation, e
 $result = [DiagQueueHostTests]::test_diag_epoch_worker()
 if ($result) { throw "DIAG epoch worker test failed at line $result" }
 Write-Output 'PASS production DIAG worker: cross-cell filtering, same-cell retention, untimed/equal packets, wrapped backlog, worker reset and A-B-A cumulative baseline reset'
+$result = [DiagQueueHostTests]::test_diag_dci()
+if ($result) { throw "DCI lifecycle test failed at line $result" }
+Write-Output 'PASS production DCI: signal isolation, ordered close/open, overflow fallback, mask restoration, optional health queries, counter resets and extended event callbacks'

@@ -118,6 +118,26 @@ internal data class DiagRecord(
     val decodedTree = data.optString("decoded_tree")
 }
 
+private class PublishStageTiming {
+    private var calls = 0L
+    private var wallMs = 0L
+    private var maxMs = 0L
+    private var overBudget = 0L
+
+    fun record(durationMs: Long) {
+        calls++
+        wallMs += durationMs
+        maxMs = maxOf(maxMs, durationMs)
+        if (durationMs > 16L) overBudget++
+    }
+
+    fun snapshot() = JSONObject()
+        .put("calls", calls)
+        .put("wall_ms", wallMs)
+        .put("max_ms", maxMs)
+        .put("over_16ms", overBudget)
+}
+
 internal data class RootSignalState(
     val status: RootDiagStatus = RootDiagStatus.Checking,
     val records: List<DiagRecord> = emptyList(),
@@ -626,6 +646,9 @@ class RootDiagViewModel internal constructor(
                 lastQmdlStatus = value
                 DiagJournal.append(app, redactDiagnostic(value))
             }
+            "dci_channel", "dci_health", "diag_recovery" -> {
+                DiagJournal.append(app, redactDiagnostic(value))
+            }
             "unknown_layout", "layout_seen" -> {
                 val key = type + ":" + value.optString("code") + ":" + value.optString("ver")
                 if (key !in layoutNotices && layoutNotices.size == 128) layoutNotices.remove(layoutNotices.keys.first())
@@ -715,13 +738,24 @@ class RootDiagViewModel internal constructor(
     }
 
     internal fun enterForeground() {
+        if (!foreground) recordCollectorVisibility(true)
         foreground = true
         applyCollectionPolicy()
     }
 
     internal fun leaveForeground() {
+        if (foreground) recordCollectorVisibility(false)
         foreground = false
         applyCollectionPolicy()
+    }
+
+    private fun recordCollectorVisibility(visible: Boolean) {
+        DiagJournal.append(app, JSONObject()
+            .put("type", "collector_visibility").put("t", System.currentTimeMillis())
+            .put("elapsed_ms", SystemClock.elapsedRealtime()).put("uptime_ms", SystemClock.uptimeMillis())
+            .put("clock_id", SurveyTaskStore.CLOCK_ID)
+            .put("collector_run", collectorRuns.lastOrNull()?.optLong("id") ?: JSONObject.NULL)
+            .put("foreground", visible).put("service_maintained", RootDiagCollectorService.isMaintained))
     }
 
     internal fun onCollectionPreferenceChanged() = applyCollectionPolicy()
@@ -1150,10 +1184,19 @@ class RootDiagViewModel internal constructor(
         var receiveWallMs = 0L
         var receiveWallMaxMs = 0L
         var receiveWallOverBudget = 0L
+        private var receiveBatchYields = 0L
+        private var receiveBatchMaxMs = 0L
+        private var readChunkMaxMs = 0L
+        private var pollGaps = 0L
+        private var pollGapMaxMs = 0L
         var publishCalls = 0L
         var publishWallMs = 0L
         var publishWallMaxMs = 0L
         var publishWallOverBudget = 0L
+        private val signalPublishTiming = PublishStageTiming()
+        private val ancillaryPublishTiming = PublishStageTiming()
+        private val chartPublishTiming = PublishStageTiming()
+        private val signalingPublishTiming = PublishStageTiming()
         var exitReason = "exception"
         val lastChartRecords = mutableMapOf<String, Long>()
         val lastEventStates = mutableMapOf<String, String>()
@@ -1199,16 +1242,62 @@ class RootDiagViewModel internal constructor(
             .put("receive_wall_ms", receiveWallMs)
             .put("receive_wall_max_ms", receiveWallMaxMs)
             .put("receive_wall_over_16ms", receiveWallOverBudget)
+            .put("receive_batch_yields", receiveBatchYields)
+            .put("receive_batch_max_ms", receiveBatchMaxMs)
+            .put("read_chunk_max_ms", readChunkMaxMs)
+            .put("poll_gaps", pollGaps)
+            .put("poll_gap_max_ms", pollGapMaxMs)
             .put("publish_calls", publishCalls)
             .put("publish_wall_ms", publishWallMs)
             .put("publish_wall_max_ms", publishWallMaxMs)
             .put("publish_wall_over_16ms", publishWallOverBudget)
+            .put("signaling_rows", signalingState.value.size)
+            .put("publish_stages", JSONObject()
+                .put("signal", signalPublishTiming.snapshot())
+                .put("ancillary", ancillaryPublishTiming.snapshot())
+                .put("chart", chartPublishTiming.snapshot())
+                .put("signaling", signalingPublishTiming.snapshot()))
 
         fun updatePerformanceSnapshot() {
             run.put("performance", performanceSnapshot())
         }
 
         private fun publish(now: Long) {
+            val publishStarted = SystemClock.elapsedRealtime()
+            var started = publishStarted
+            publishMeasurements(now)
+            signalPublishTiming.record(SystemClock.elapsedRealtime() - started)
+            if (lastAncillaryPublishAt == 0L || now - lastAncillaryPublishAt >= ANCILLARY_PUBLISH_INTERVAL_MS) {
+                started = SystemClock.elapsedRealtime()
+                publishOverlay(status, signalState.value.records)
+                publishCapability()
+                ancillaryPublishTiming.record(SystemClock.elapsedRealtime() - started)
+                lastAncillaryPublishAt = now
+            }
+            if (status == RootDiagStatus.Running &&
+                (lastChartSampleAt == 0L || now - lastChartSampleAt >= CHART_SAMPLE_INTERVAL_MS)) {
+                started = SystemClock.elapsedRealtime()
+                publishCharts()
+                chartPublishTiming.record(SystemClock.elapsedRealtime() - started)
+                lastChartSampleAt = now
+            }
+            if (pending.isNotEmpty()) {
+                started = SystemClock.elapsedRealtime()
+                publishSignaling()
+                signalingPublishTiming.record(SystemClock.elapsedRealtime() - started)
+            }
+            val cost = SystemClock.elapsedRealtime() - publishStarted
+            publishCalls++
+            publishWallMs += cost
+            publishWallMaxMs = maxOf(publishWallMaxMs, cost)
+            if (cost > PERFORMANCE_BUDGET_MS) publishWallOverBudget++
+            if (cost >= SLOW_LINE_MS) {
+                slowPublishes++
+                slowestPublishMs = maxOf(slowestPublishMs, cost)
+            }
+        }
+
+        private fun publishMeasurements(now: Long) {
             metrics.entries.removeAll { (_, record) ->
                 when (record.type) {
                     "nr_rach", "lte_rach" -> false
@@ -1251,41 +1340,34 @@ class RootDiagViewModel internal constructor(
                     readyAt?.let { now - it >= MODEM_WAIT_TIMEOUT } == true,
                 lastNeighborMeasurementAt = lastNeighborMeasurementAt.toMap(),
             )
-            if (lastAncillaryPublishAt == 0L || now - lastAncillaryPublishAt >= ANCILLARY_PUBLISH_INTERVAL_MS) {
-                publishOverlay(status, signalState.value.records)
-                publishCapability()
-                lastAncillaryPublishAt = now
-            }
-            if (status == RootDiagStatus.Running) {
-                if (lastChartSampleAt == 0L || now - lastChartSampleAt >= CHART_SAMPLE_INTERVAL_MS) {
-                    lastChartSampleAt = now
-                    for (rat in listOf("NR", "LTE")) {
-                        val record = metrics.values.filter {
-                            it.type == "serving" && it.data.optString("rat") == rat
-                        }.maxByOrNull { it.id } ?: continue
-                        if (lastChartRecords.put(rat, record.id) != record.id) {
-                            val protocol = if (rat == "NR") CellularProtocol.NR else CellularProtocol.LTE
-                            chartFor(rat).recordSignal(protocol, record.data.optDouble("rsrp").takeIf { it.isFinite() }?.toInt())
-                        }
-                    }
+        }
+
+        private fun publishCharts() {
+            for (rat in listOf("NR", "LTE")) {
+                val record = metrics.values.filter {
+                    it.type == "serving" && it.data.optString("rat") == rat
+                }.maxByOrNull { it.id } ?: continue
+                if (lastChartRecords.put(rat, record.id) != record.id) {
+                    val protocol = if (rat == "NR") CellularProtocol.NR else CellularProtocol.LTE
+                    chartFor(rat).recordSignal(protocol, record.data.optDouble("rsrp").takeIf { it.isFinite() }?.toInt())
                 }
             }
-            if (pending.isNotEmpty()) {
-                while (pending.isNotEmpty() && pending.first().id < firstVisibleMessageId) pending.removeFirst()
-                if (pending.isNotEmpty()) {
-                    var detailChars = 0
-                    val chronological = signalingState.value.asReversed() + pending
-                    signalingState.value = SipRecordDedupe.apply(chronological) { it.sipIdentity() }
-                        .asReversed().asSequence()
-                        .take(MAX_MESSAGES)
-                        .takeWhile { record ->
-                            detailChars += record.decodedTree.length +
-                                record.data.optString("decoded_tree_private").length
-                            detailChars <= MAX_DETAIL_CHARS
-                        }.toList()
-                }
-                pending.clear()
-            }
+        }
+
+        private fun publishSignaling() {
+            while (pending.isNotEmpty() && pending.first().id < firstVisibleMessageId) pending.removeFirst()
+            if (pending.isEmpty()) return
+            var detailChars = 0
+            val chronological = signalingState.value.asReversed() + pending
+            signalingState.value = SipRecordDedupe.apply(chronological) { it.sipIdentity() }
+                .asReversed().asSequence()
+                .take(MAX_MESSAGES)
+                .takeWhile { record ->
+                    detailChars += record.decodedTree.length +
+                        record.data.optString("decoded_tree_private").length
+                    detailChars <= MAX_DETAIL_CHARS
+                }.toList()
+            pending.clear()
         }
 
         fun storeMeasurement(key: String, record: DiagRecord) {
@@ -1399,7 +1481,8 @@ class RootDiagViewModel internal constructor(
                 "ims_provider" -> receiveImsProvider(value)
                 "ims_state", "ims_reg", "ims_call" -> receiveImsEvidence(value, type, isStateChange, now)
                 "qmdl" -> receiveQmdl(value)
-                "mr_sample", "neighbor_probe_sample", "unknown_layout", "layout_seen" -> Unit
+                "mr_sample", "neighbor_probe_sample", "unknown_layout", "layout_seen",
+                "dci_channel", "dci_health", "diag_recovery" -> Unit
                 "nr_ca_state" -> receiveCaState(value, now)
                 else -> receiveRadioRecord(value, messageRat, now, task, tasks, rawPdu, rawText)
             }
@@ -2349,14 +2432,24 @@ class RootDiagViewModel internal constructor(
 
         private suspend fun poll(running: Process): String {
             val stream = running.inputStream
+            var previousElapsed = SystemClock.elapsedRealtime()
+            var previousUptime = SystemClock.uptimeMillis()
             while (true) {
                 requestedExit()?.let { return it }
                 updateQmdl(running)
                 requestedExit()?.let { return it }
+                val readStarted = SystemClock.elapsedRealtime()
                 val (size, output) = readChunk(stream)
+                val readFinished = SystemClock.elapsedRealtime()
+                val readUptime = SystemClock.uptimeMillis()
+                val readWallMs = readFinished - readStarted
+                readChunkMaxMs = maxOf(readChunkMaxMs, readWallMs)
+                notePollGap(readFinished - previousElapsed, readUptime - previousUptime, readWallMs)
                 invalidLineCount += output.invalidLines
-                for (line in output.lines) receiveLine(line)
+                receiveBatch(output.lines)
                 val now = SystemClock.elapsedRealtime()
+                previousElapsed = now
+                previousUptime = SystemClock.uptimeMillis()
                 loopBeatAt = now
                 noteStatusGap(now)
                 publishIfDue(now)
@@ -2374,6 +2467,34 @@ class RootDiagViewModel internal constructor(
                 if (now - maxOf(lastHeartbeat, lastLineAt) >= timeout) return "heartbeat_timeout"
                 if (size < buffer.size) delay(40) else yield()
             }
+        }
+
+        private suspend fun receiveBatch(lines: List<String>) {
+            val started = SystemClock.uptimeMillis()
+            var sliceStarted = started
+            for ((index, line) in lines.withIndex()) {
+                receiveLine(line)
+                if (index < lines.lastIndex && SystemClock.uptimeMillis() - sliceStarted >= RECEIVE_SLICE_MS) {
+                    receiveBatchYields++
+                    yield()
+                    sliceStarted = SystemClock.uptimeMillis()
+                }
+            }
+            receiveBatchMaxMs = maxOf(receiveBatchMaxMs, SystemClock.uptimeMillis() - started)
+        }
+
+        private fun notePollGap(elapsedMs: Long, uptimeMs: Long, readWallMs: Long) {
+            pollGapMaxMs = maxOf(pollGapMaxMs, elapsedMs)
+            if (elapsedMs < POLL_GAP_DIAGNOSTIC_MS) return
+            pollGaps++
+            DiagJournal.append(app, JSONObject()
+                .put("type", "collector_poll_gap").put("t", System.currentTimeMillis())
+                .put("clock_id", SurveyTaskStore.CLOCK_ID).put("collector_run", run.optLong("id"))
+                .put("elapsed_gap_ms", elapsedMs).put("awake_gap_ms", uptimeMs)
+                .put("sleep_gap_ms", (elapsedMs - uptimeMs).coerceAtLeast(0))
+                .put("read_chunk_wall_ms", readWallMs).put("foreground", foreground)
+                .put("service_maintained", RootDiagCollectorService.isMaintained)
+                .put("qmdl_phase", qmdlState.value.phase.name).put("last_type", lastLineType))
         }
 
         private fun requestedExit(): String? = stopRequest?.trace?.takeIf {
@@ -2524,18 +2645,8 @@ class RootDiagViewModel internal constructor(
         private fun publishIfDue(now: Long) {
             if (now - lastFlush < PUBLISH_INTERVAL_MS) return
             phaseMarker = "publish"
-            val publishStarted = SystemClock.elapsedRealtime()
             publish(now)
-            val cost = SystemClock.elapsedRealtime() - publishStarted
             lastFlush = now
-            publishCalls++
-            publishWallMs += cost
-            publishWallMaxMs = maxOf(publishWallMaxMs, cost)
-            if (cost > PERFORMANCE_BUDGET_MS) publishWallOverBudget++
-            if (cost >= SLOW_LINE_MS) {
-                slowPublishes++
-                slowestPublishMs = maxOf(slowestPublishMs, cost)
-            }
             phaseMarker = "read"
         }
 
@@ -2650,6 +2761,8 @@ class RootDiagViewModel internal constructor(
         const val MODEM_WAIT_TIMEOUT = 20_000L
         const val QMDL_ACK_TIMEOUT = 8_000L
         const val PUBLISH_INTERVAL_MS = 500L
+        const val RECEIVE_SLICE_MS = 4L
+        const val POLL_GAP_DIAGNOSTIC_MS = 5_000L
         const val ANCILLARY_PUBLISH_INTERVAL_MS = 1_000L
         const val CHART_SAMPLE_INTERVAL_MS = 1_000L
         const val BAND_LOCK_DIAG_STOP_TIMEOUT_MS = 20_000L

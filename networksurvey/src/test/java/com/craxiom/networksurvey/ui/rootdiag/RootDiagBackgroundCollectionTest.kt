@@ -9,6 +9,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,6 +73,70 @@ class RootDiagBackgroundCollectionTest {
             dispatcher.scheduler.runCurrent()
             remaining -= step
         }
+    }
+
+    @Test
+    fun sipPublishKeepsFullDetailsAndRetransmissionsAndHonorsClear() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        val raw = "INVITE sip:100@example.invalid SIP/2.0\r\nCSeq: 1 INVITE\r\n\r\n"
+        fun emitSip(source: String, key: String = "invite") {
+            val row = JSONObject().put("type", "sip").put("src", source)
+                .put("sip_key", key).put("call_id", "test-call").put("method", "INVITE")
+            if (source == "pcap") row.put("raw_text_private", raw)
+            process.emit(row.toString())
+        }
+
+        emitSip("logcat")
+        advance(600)
+        assertEquals("logcat", model.signaling.value.single { it.type == "sip" }.source)
+
+        emitSip("pcap")
+        advance(600)
+        val complete = model.signaling.value.single { it.type == "sip" }
+        assertEquals("pcap", complete.source)
+        assertEquals(raw, complete.rawText)
+
+        emitSip("logcat")
+        emitSip("pcap")
+        advance(600)
+        val captures = model.signaling.value.filter { it.type == "sip" }
+        assertEquals(2, captures.size)
+        assertTrue(captures.all { it.source == "pcap" && it.rawText == raw })
+
+        model.clearSignaling()
+        advance(600)
+        assertTrue(model.signaling.value.isEmpty())
+        emitSip("pcap", "new-invite")
+        advance(600)
+        assertEquals("new-invite", model.signaling.value.single { it.type == "sip" }.data.optString("sip_key"))
+    }
+
+    @Test
+    fun collectorBurstAcrossReadChunksKeepsSipOrderAndDetails() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        val expected = (0 until 200).map { index ->
+            "INVITE sip:$index@example.invalid SIP/2.0\r\nCSeq: $index INVITE\r\n\r\n"
+        }
+        for ((index, raw) in expected.withIndex()) {
+            if (index % 11 == 0) process.emit("{malformed-json")
+            process.emit(JSONObject().put("type", "sip").put("src", "pcap")
+                .put("sip_key", "burst-$index").put("call_id", "burst-call-$index")
+                .put("method", "INVITE").put("raw_text_private", raw).toString())
+        }
+        process.heartbeat(packets = 200)
+        advance(2_000)
+
+        val messages = model.signaling.value.asReversed().filter { it.type == "sip" }
+        assertEquals(expected, messages.map { it.rawText })
+        assertEquals((0 until 200).map { "burst-$it" }, messages.map { it.data.optString("sip_key") })
+        assertTrue(model.signal.value.hasModemPackets)
+        assertEquals(1, collectors.size)
     }
 
     @Test

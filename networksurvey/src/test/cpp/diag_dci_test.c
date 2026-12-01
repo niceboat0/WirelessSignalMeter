@@ -1,0 +1,349 @@
+/* Runs production notification, health-query and event-callback functions with
+ * deterministic vendor/OS substitutes. No phone, root or vendor binary needed. */
+#include <stdint.h>
+#include <stddef.h>
+#include <stdarg.h>
+#include <string.h>
+#ifndef DIAG_QUEUE_HOST_DLL
+#include <stdio.h>
+#endif
+#include "../../main/cpp/diag_event.h"
+#include "../../main/cpp/diag_recovery.h"
+#include "../../main/cpp/diag_dci_health.h"
+
+#define CHECK(c) do { if (!(c)) return __LINE__; } while (0)
+int snprintf(char *, size_t, const char *, ...);
+int _vsnprintf(char *, size_t, const char *, va_list);
+#define vsnprintf _vsnprintf
+#ifdef DIAG_QUEUE_HOST_DLL
+int _fltused;
+typedef _Atomic(int) atomic_int;
+typedef _Atomic(unsigned) atomic_uint;
+typedef _Atomic(unsigned long) atomic_ulong;
+typedef _Atomic(long long) atomic_llong;
+#define ATOMIC_VAR_INIT(v) (v)
+#define ATOMIC_INT_LOCK_FREE 2
+#define memory_order_relaxed __ATOMIC_RELAXED
+#define atomic_load(p) __c11_atomic_load(p, __ATOMIC_SEQ_CST)
+#define atomic_store(p,v) __c11_atomic_store(p,v,__ATOMIC_SEQ_CST)
+#define atomic_fetch_add(p,v) __c11_atomic_fetch_add(p,v,__ATOMIC_SEQ_CST)
+#define atomic_store_explicit __c11_atomic_store
+#define atomic_load_explicit __c11_atomic_load
+#define atomic_fetch_add_explicit __c11_atomic_fetch_add
+#define atomic_exchange_explicit __c11_atomic_exchange
+#define DCI_EXPORT __declspec(dllexport)
+#else
+#include <stdatomic.h>
+#undef vsnprintf
+#define DCI_EXPORT
+#endif
+
+/* Keep substitutes separate from types exposed by a host libc's stdio.h. */
+#define pthread_mutex_t dci_test_mutex_t
+#define pthread_cond_t dci_test_cond_t
+#define pthread_t dci_test_thread_t
+#define ssize_t dci_test_ssize_t
+typedef int pthread_mutex_t;
+typedef int pthread_cond_t;
+typedef int pthread_t;
+typedef long long ssize_t;
+#define PTHREAD_MUTEX_INITIALIZER 0
+#define PTHREAD_COND_INITIALIZER 0
+#define SI_USER 0
+#define SI_TKILL -6
+#define SI_QUEUE -1
+#define SIGCONT 18
+#define SA_SIGINFO 4
+#define O_NONBLOCK 1
+#define O_CLOEXEC 2
+#define EINTR 4
+#define CLOCK_REALTIME 0
+#define DCI_OK 1001
+#define N_LIVE_BASE 7
+#define LIVE_MASK_ADD_DETAILS 1
+#define LIVE_MASK_ADD_OPTIONAL 2
+typedef struct { int si_code, si_int; } siginfo_t;
+struct sigaction { void (*sa_sigaction)(int, siginfo_t *, void *); int sa_flags, sa_mask; };
+struct timespec { long long tv_sec, tv_nsec; };
+static int g_mu, errno, g_stop, g_cur_sim, g_in_rec, g_sim_tags;
+static atomic_int g_diag_recovery_attempts;
+static atomic_int g_diag_recovery_last_rc;
+static atomic_llong g_diag_recovery_last_ms, g_diag_recovery_silent_ms;
+static atomic_ulong g_diag_recovery_callbacks;
+static int lock_depth, vendor_under_lock, close_calls, pipe_failure, action_failure;
+static int64_t clock_ms = 100;
+static int64_t mono_ms(void) { return clock_ms; }
+static int64_t pkt_now_ms(void) { return clock_ms; }
+static void pthread_mutex_lock(int *m) { if (m == &g_mu) lock_depth++; }
+static void pthread_mutex_unlock(int *m) { if (m == &g_mu) lock_depth--; }
+static void pthread_cond_signal(int *c) { (void)c; }
+static void sigemptyset(int *m) { *m = 0; }
+static int pipe2(int *fds, int flags) {
+    if (pipe_failure) { errno = 24; return -1; }
+    if (flags != (O_NONBLOCK | O_CLOEXEC)) return -1;
+    fds[0] = 3; fds[1] = 4; return 0;
+}
+static int close(int fd) { (void)fd; close_calls++; return 0; }
+static int sigaction(int signo, struct sigaction *a, void *old) {
+    (void)old;
+    if (action_failure) { errno = 22; return -1; }
+    return signo == SIGCONT && a->sa_flags == SA_SIGINFO ? 0 : -1;
+}
+static uint32_t pipe_records[64];
+static unsigned pipe_count, pipe_read;
+static ssize_t write(int fd, const void *data, size_t size) {
+    if (fd < 0 || size != 4 || pipe_count == 64) { errno = 11; return -1; }
+    pipe_records[pipe_count++] = *(const uint32_t *)data;
+    return 4;
+}
+static ssize_t read(int fd, void *data, size_t size) {
+    if (fd < 0 || pipe_read == pipe_count) { errno = 11; return -1; }
+    size_t count = pipe_count - pipe_read;
+    if (count > size / 4) count = size / 4;
+    memcpy(data, pipe_records + pipe_read, count * 4);
+    pipe_read += (unsigned)count;
+    return (ssize_t)(count * 4);
+}
+static char emitted[8][8192];
+static unsigned emitted_count;
+static void emit_locked(const char *line) {
+    if (emitted_count < 8) {
+        size_t i = 0;
+        while (line[i] && i < sizeof emitted[0] - 1) { emitted[emitted_count][i] = line[i]; i++; }
+        emitted[emitted_count][i] = 0;
+    }
+    emitted_count++;
+}
+static int contains(const char *line, const char *needle) {
+    for (; *line; line++) {
+        size_t i = 0;
+        while (needle[i] && needle[i] == line[i]) i++;
+        if (!needle[i]) return 1;
+    }
+    return 0;
+}
+#include "diag_dci_util_under_test.inc"
+#include "diag_dci_state_under_test.inc"
+#include "diag_dci_notify_under_test.inc"
+
+static int fake_health_rc = DCI_OK, mutate_generation, health_calls;
+static struct diag_dci_health fake_health = {3, 4, 100, 200, 0};
+static int (*p_health)(int, struct diag_dci_health *, int);
+static int g_client = 7;
+static int clock_gettime(int clock, struct timespec *t) { (void)clock; t->tv_sec = 1; t->tv_nsec = 0; return 0; }
+static void pthread_cond_wait(int *c, int *m);
+static void pthread_cond_timedwait(int *c, int *m, const struct timespec *t) {
+    (void)c; (void)m; (void)t; clock_ms += 5000;
+}
+#include "diag_dci_health_under_test.inc"
+static void pthread_cond_wait(int *c, int *m) { (void)c; (void)m; g_health_exit = 1; }
+static int query_health(int client, struct diag_dci_health *s, int peripheral) {
+    health_calls++;
+    if (lock_depth) vendor_under_lock++;
+    if (client != 7 || peripheral != 0 || s->reset_status) return 1008;
+    *s = fake_health;
+    if (mutate_generation) atomic_fetch_add(&g_dci_channel_generation, 1);
+    g_health_exit = 1;
+    clock_ms += 25;
+    return fake_health_rc;
+}
+static void health_once(void) {
+    g_health_exit = 0;
+    g_health_pending = DCI_HEALTH_PERIODIC;
+    dci_health_worker(NULL);
+}
+
+#include "diag_dci_drain_under_test.inc"
+static atomic_ulong g_event_callbacks, g_event_packets, g_event_bad_frames;
+static atomic_ulong g_event_extended, g_event_unknown_subscription;
+static atomic_int g_events_enabled;
+#include "diag_dci_event_under_test.inc"
+
+static uint16_t g_codes[N_LIVE_BASE];
+struct dci_mask_result { int count, batch_rc, accepted; };
+static struct dci_mask_result g_base_mask;
+static int g_dci_support_rc, g_dci_support_mask, g_dci_stream_rc;
+static int support_calls, stream_calls, base_calls, details_calls, optional_calls;
+static int support_result = DCI_OK, stream_result = DCI_OK, close_during_stream;
+static int query_support(int proc, uint16_t *mask) { (void)proc; support_calls++; *mask = 2; return support_result; }
+static int (*p_support)(int, uint16_t *) = query_support;
+static int g_proc;
+static int (*p_stream_proc)(int, void (*)(unsigned char *, int), void (*)(unsigned char *, int));
+static int p_stream(void (*log)(unsigned char *, int), void (*event)(unsigned char *, int)) {
+    (void)log; (void)event; stream_calls++;
+    if (close_during_stream) {
+        atomic_fetch_add(&g_dci_channel_generation, 1);
+        atomic_store(&g_dci_channel, DIAG_CHANNEL_CLOSED);
+    }
+    return stream_result;
+}
+static void on_log(unsigned char *p, int len) { (void)p; (void)len; }
+static int dci_enable_logs(uint16_t *codes, int count, struct dci_mask_result *status) {
+    (void)codes;
+    if (status) *status = (struct dci_mask_result){count, DCI_OK, count};
+    base_calls++;
+    return count;
+}
+static void dci_enable_live_details(void) { details_calls++; }
+static void dci_enable_optional_live(void) { optional_calls++; }
+#include "diag_dci_reopen_under_test.inc"
+
+static int g_diag_router_restart_rc, restart_calls, restart_result, restarting_status;
+static int g_event_subscribe_rc, g_events_accepted;
+static int restart_vendor_diag_router(void) { restart_calls++; return restart_result; }
+static void elog(const char *format, ...) { (void)format; }
+static void emit_status_locked(const char *state, int rc) {
+    if (contains(state, "restarting") && rc == 7) restarting_status++;
+}
+#include "diag_dci_recover_under_test.inc"
+
+DCI_EXPORT int test_diag_dci(void) {
+    pipe_failure = 1;
+    dci_start_notifications();
+    CHECK(g_dci_notice_rc == -24 && g_dci_notice_pipe[0] == -1);
+    pipe_failure = 0; action_failure = 1;
+    dci_start_notifications();
+    CHECK(g_dci_notice_rc == -22 && close_calls == 2 && g_dci_notice_pipe[1] == -1);
+    action_failure = 0;
+    dci_start_notifications();
+    CHECK(!g_dci_notice_rc);
+    siginfo_t info = {SI_USER, 0x20002};
+    errno = 123;
+    dci_channel_signal(SIGCONT, &info, NULL);
+    CHECK(errno == 123 && !pipe_count);
+    info.si_code = SI_QUEUE; info.si_int = 0x20004; /* LPASS does not close MPSS */
+    dci_channel_signal(SIGCONT, &info, NULL);
+    CHECK(!dci_drain_notifications() && atomic_load(&g_dci_channel) == DIAG_CHANNEL_UNKNOWN);
+    info.si_int = 0x20002;
+    dci_channel_signal(SIGCONT, &info, NULL);
+    CHECK(dci_drain_notifications() && atomic_load(&g_dci_channel) == DIAG_CHANNEL_CLOSED);
+    CHECK(g_dci_closes == 1 && atomic_load(&g_dci_closed_at) == 100);
+    clock_ms = 200;
+    dci_channel_signal(SIGCONT, &info, NULL);
+    CHECK(!dci_drain_notifications() && atomic_load(&g_dci_closed_at) == 100);
+    info.si_int = 0x10002;
+    dci_channel_signal(SIGCONT, &info, NULL);
+    CHECK(dci_drain_notifications() && atomic_load(&g_dci_channel) == DIAG_CHANNEL_OPEN && g_dci_reopen_pending);
+    info.si_int = 0x20002;
+    dci_channel_signal(SIGCONT, &info, NULL);
+    info.si_int = 0x10002;
+    dci_channel_signal(SIGCONT, &info, NULL);
+    CHECK(dci_drain_notifications() && g_dci_opens == 2 && g_dci_closes == 2);
+    for (unsigned i = 0; i < 65; i++) dci_channel_signal(SIGCONT, &info, NULL);
+    CHECK(atomic_load(&g_dci_notice_overflow));
+    dci_drain_notifications();
+    CHECK(atomic_load(&g_dci_channel) == DIAG_CHANNEL_UNKNOWN && !g_dci_reopen_pending);
+    CHECK(g_dci_notice_overflows == 1 && !lock_depth);
+    dci_health_request(DCI_HEALTH_CHANNEL);
+    CHECK(!g_health_pending); /* unsupported/unavailable worker is optional */
+
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_CLOSED);
+    dci_resubscribe_open();
+    CHECK(!support_calls && !stream_calls && !base_calls);
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_OPEN);
+    support_result = 1008; /* optional support query failure does not block masks */
+    atomic_store(&g_live_requested, LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_OPTIONAL);
+    dci_resubscribe_open();
+    CHECK(support_calls == 1 && stream_calls == 1 && base_calls == 1 && details_calls == 1 && optional_calls == 1);
+    stream_result = 1008;
+    dci_resubscribe_open();
+    CHECK(base_calls == 1 && details_calls == 1);
+    stream_result = DCI_OK; close_during_stream = 1;
+    dci_resubscribe_open();
+    CHECK(details_calls == 1 && optional_calls == 1); /* superseded open */
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_OPEN);
+    int previous_support_calls = support_calls;
+    g_stop = 1;
+    dci_resubscribe_open();
+    CHECK(stream_calls == 3 && support_calls == previous_support_calls);
+    g_stop = 0;
+
+    p_health = query_health;
+    emitted_count = 0;
+    health_once();
+    CHECK(g_health.valid && g_health.queries == 1 && !g_health.failures);
+    CHECK(g_health.counters.log_received == 100 && g_health.duration_ms == 25 && !vendor_under_lock);
+    CHECK(contains(emitted[0], "\"delta_valid\":false") && contains(emitted[0], "\"reset_requested\":false"));
+    struct jb health_status;
+    for (int i = 0; i < 100; i++) {
+        jb_init(&health_status, "status");
+        dci_health_status_locked(&health_status, mono_ms());
+        jb_add(&health_status, "}");
+    }
+    CHECK(health_calls == 1 && contains(health_status.b, "\"reason_flags\":2"));
+    CHECK(contains(health_status.b, "\"dci_router_log_drops\":3"));
+    CHECK(contains(health_status.b, "\"dci_router_event_drops\":4"));
+    fake_health.log_dropped += 2; fake_health.log_received += 20;
+    emitted_count = 0;
+    health_once();
+    CHECK(contains(emitted[0], "\"log_drop_delta\":2") && contains(emitted[0], "\"log_receive_delta\":20"));
+    fake_health_rc = 1008;
+    health_once();
+    CHECK(g_health.failures == 1 && g_health.counters.log_received == 120 && g_health.rc == 1008);
+    fake_health_rc = DCI_OK; fake_health.log_received = 1;
+    emitted_count = 0;
+    health_once();
+    CHECK(contains(emitted[0], "\"delta_valid\":false") && g_health.counters.log_received == 1);
+    atomic_fetch_add(&g_dci_channel_generation, 1);
+    fake_health.log_received = 2;
+    emitted_count = 0;
+    health_once();
+    CHECK(contains(emitted[0], "\"delta_valid\":false"));
+    mutate_generation = 1;
+    emitted_count = 0;
+    health_once();
+    CHECK(contains(emitted[0], "\"delta_valid\":false") && !atomic_load(&g_health_query_at));
+
+    /* A confirmed closed modem must not trigger the shared router restart,
+     * even after the bounded CLOSED grace period has expired. */
+    g_health_started = 1;
+    g_health_pending = 0;
+    int previous_base_calls = base_calls;
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_CLOSED);
+    emitted_count = 0;
+    dci_resubscribe_base(1);
+    CHECK(!restart_calls && base_calls == previous_base_calls + 1 && !g_stop);
+    CHECK(contains(emitted[0], "\"channel\":\"closed\""));
+    CHECK(g_health_pending == (DCI_HEALTH_BEFORE_RECOVERY | DCI_HEALTH_AFTER_RECOVERY));
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_OPEN);
+    dci_resubscribe_base(1);
+    CHECK(restart_calls == 1 && restarting_status == 1 && g_stop);
+    CHECK(base_calls == previous_base_calls + 1);
+    g_stop = 0;
+    restart_result = 1; /* restart cooldown: keep the existing base-mask fallback */
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_UNKNOWN);
+    dci_resubscribe_base(1);
+    CHECK(restart_calls == 2 && base_calls == previous_base_calls + 2 && !g_stop);
+    dci_resubscribe_base(2);
+    CHECK(restart_calls == 2 && base_calls == previous_base_calls + 3);
+    g_health_started = 0;
+
+    uint8_t events[] = {0x0b, 0, 0xa1, 0x21, 0x54, 0x24, 0xe8, 0x11, 0xf0, 0xa9, 0x13, 1, 5,
+        0x98, 1, 0, 0, 2, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff,
+        0x0b, 0, 0xa1, 0x21, 0x54, 0x24, 0xe8, 0x11, 0xf0, 0xa9, 0x13, 1, 5};
+    emitted_count = 0;
+    on_event(events, sizeof events);
+    CHECK(!emitted_count && !atomic_load(&g_event_packets)); /* disabled */
+    atomic_store(&g_events_enabled, 1);
+    on_event(events, sizeof events);
+    CHECK(emitted_count == 2 && atomic_load(&g_event_packets) == 2);
+    CHECK(!contains(emitted[0], "\"sim\":") && contains(emitted[1], "\"sim\":2"));
+    events[17] = 7;
+    emitted_count = 0;
+    on_event(events, sizeof events);
+    CHECK(emitted_count == 2 && !contains(emitted[1], "\"sim\":") && contains(emitted[1], "\"subscription_id\":7"));
+    CHECK(atomic_load(&g_event_unknown_subscription) == 1);
+    on_event(events, sizeof events - 1);
+    CHECK(atomic_load(&g_event_packets) == 4 && atomic_load(&g_event_bad_frames) == 1);
+    CHECK(!lock_depth);
+    return 0;
+}
+
+#ifndef DIAG_QUEUE_HOST_DLL
+int main(void) {
+    int result = test_diag_dci();
+    if (result) fprintf(stderr, "diag_dci_test failed at line %d\n", result);
+    else puts("diag_dci_test ok");
+    return result != 0;
+}
+#endif

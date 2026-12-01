@@ -55,6 +55,10 @@ JSON 会记录实际接受数量以及是否为部分启用。
 
 一个 callback 可以包含多个连续的 event report item：
 
+2026-12-01 增加版本 1 扩展事件支持：每项可带 `98 01` 扩展 API 头、
+订阅编号和 `-2` 事件标记。格式证据、边界与回归用例见
+[DCI-CHANNEL-HEALTH.md](DCI-CHANNEL-HEALTH.md)。
+
 ```text
 u16 item_length
 u16 header

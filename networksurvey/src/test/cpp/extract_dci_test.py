@@ -1,0 +1,30 @@
+"""Extract production C blocks for the freestanding DCI lifecycle test."""
+import pathlib
+import sys
+
+root = pathlib.Path(__file__).resolve().parents[4]
+source = (root / "networksurvey/src/main/cpp/root_diag.c").read_text(encoding="utf-8")
+target = pathlib.Path(sys.argv[1])
+target.mkdir(parents=True, exist_ok=True)
+
+
+def block(start, end):
+    first = source.index(start)
+    return source[first:source.index(end, first)]
+
+
+blocks = {
+    "util": "\n".join([
+        block("#define NA_I ", "\n"), block("#define NA_F ", "\n"),
+        block("struct jb {", "#define QMDL_LIMIT "),
+    ]),
+    "state": block("static int g_dci_notice_pipe", "static void emit_status_locked("),
+    "notify": block("static void dci_channel_signal(", "static pthread_mutex_t g_health_mu"),
+    "health": block("static pthread_mutex_t g_health_mu", "static void dci_health_start("),
+    "drain": block("static int dci_drain_notifications(", "static void qmdl_start("),
+    "event": block("static void on_event(", "static void emit_serving_locked("),
+    "reopen": block("static void dci_resubscribe_open(", "static int run_diag_router_restart_command("),
+    "recover": block("static void dci_resubscribe_base(", "static void dci_stop("),
+}
+for name, content in blocks.items():
+    (target / f"diag_dci_{name}_under_test.inc").write_text(content, encoding="utf-8")

@@ -7,6 +7,11 @@ cc="${CC:-cc}"
 flags=(-std=c11 -Wall -Wextra -Werror -O2)
 "$cc" "${flags[@]}" -o /tmp/diag_queue_test "$root/networksurvey/src/test/cpp/diag_queue_test.c"
 /tmp/diag_queue_test
+# Extract the same production blocks as the Windows host harness.
+python3 "$root/networksurvey/src/test/cpp/extract_dci_test.py" /tmp/wsm-dci-test
+"$cc" "${flags[@]}" -Wno-unused-function -Wno-unused-variable -I /tmp/wsm-dci-test \
+    -o /tmp/diag_dci_test "$root/networksurvey/src/test/cpp/diag_dci_test.c"
+/tmp/diag_dci_test
 "$cc" "${flags[@]}" -o /tmp/ims_logcat_test "$root/networksurvey/src/test/cpp/ims_logcat_test.c"
 /tmp/ims_logcat_test
 "$cc" "${flags[@]}" -o /tmp/diag_session_file_test "$root/networksurvey/src/test/cpp/diag_session_file_test.c"
