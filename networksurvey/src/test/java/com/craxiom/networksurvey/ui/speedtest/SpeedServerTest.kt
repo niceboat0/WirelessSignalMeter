@@ -2,6 +2,7 @@ package com.craxiom.networksurvey.ui.speedtest
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpeedServerTest {
@@ -61,5 +62,29 @@ class SpeedServerTest {
         var saved = mergeSavedServer(listOf(named), plain)
         saved = mergeSavedServer(saved, plain)
         assertEquals(2, saved.size)
+    }
+
+    @Test
+    fun timeoutDefaultsToSixtySecondsAndClamps() { // #75
+        assertEquals(60, SpeedServer(SpeedProtocol.FTP).timeout())
+        assertEquals(60, SpeedServer(SpeedProtocol.FTP, timeoutSeconds = 0).timeout())
+        assertEquals(10, SpeedServer(SpeedProtocol.FTP, timeoutSeconds = 3).timeout())
+        assertEquals(45, SpeedServer(SpeedProtocol.FTP, timeoutSeconds = 45).timeout())
+        assertEquals(120, SpeedServer(SpeedProtocol.FTP, timeoutSeconds = 999).timeout())
+    }
+
+    @Test
+    fun watchdogsLeaveRoomForAFullLengthConnect() { // #75
+        for (timeout in listOf(10, 60, 120)) {
+            assertTrue(firstByteDeadlineSeconds(timeout) > timeout)
+            assertTrue(runDeadlineSeconds(timeout) >= timeout + 180)
+        }
+    }
+
+    @Test
+    fun savingKeepsTheNewTimeout() {
+        val first = SpeedServer(SpeedProtocol.FTP, "10.0.0.1", name = "慢服务器", timeoutSeconds = 30)
+        val saved = mergeSavedServer(listOf(first), first.copy(timeoutSeconds = 90))
+        assertEquals(listOf(90), saved.map { it.timeoutSeconds })
     }
 }

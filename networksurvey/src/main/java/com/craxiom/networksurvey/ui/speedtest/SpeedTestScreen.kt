@@ -389,6 +389,10 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                                 }
                             }
                         }
+                        NumericSpeedField(if (server.timeoutSeconds > 0) server.timeoutSeconds.toString() else "",
+                            { edit(server.copy(timeoutSeconds = it.toIntOrNull() ?: 0)) },
+                            "超时秒数 · $MIN_SPEED_TIMEOUT_SECONDS–$MAX_SPEED_TIMEOUT_SECONDS，留空为 $DEFAULT_SPEED_TIMEOUT_SECONDS",
+                            !busy, Modifier.fillMaxWidth())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = ::check, enabled = !busy && loaded) { Text("检查连接") }
                             TextButton(onClick = {
@@ -675,12 +679,14 @@ private class SpeedProfiles(context: Context) {
         .put("protocol", server.protocol.name).put("address", server.address)
         .put("download", server.downloadPath).put("upload", server.uploadPath)
         .put("user", server.user).put("password", server.password).put("passive", server.passive)
-        .put("name", server.name).put("upload_mode", server.uploadMode).toString())
+        .put("name", server.name).put("upload_mode", server.uploadMode)
+        .put("timeout", server.timeoutSeconds).toString())
 
     private fun decode(value: String?): SpeedServer? = runCatching {
         val json = JSONObject(crypto.decrypt(value) ?: return null)
         SpeedServer(parseProtocol(json.getString("protocol")), json.optString("address"), json.optString("download"),
             json.optString("upload"), json.optString("user"), json.optString("password"), json.optBoolean("passive", true),
-            json.optString("name"), json.optBoolean("upload_mode", false))
+            json.optString("name"), json.optBoolean("upload_mode", false),
+            json.optInt("timeout", DEFAULT_SPEED_TIMEOUT_SECONDS))
     }.getOrNull()
 }

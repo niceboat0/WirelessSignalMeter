@@ -46,7 +46,16 @@ internal data class SpeedServer(
     val name: String = "",
     /** Whether this profile was saved for an upload test (FTP/WebDAV). */
     val uploadMode: Boolean = false,
+    /**
+     * Connect and transfer timeout in seconds as the user typed it; 0 or out-of-range values
+     * fall back through [timeout]. Slow FTP servers can take ~40 s to answer (#75).
+     */
+    val timeoutSeconds: Int = DEFAULT_SPEED_TIMEOUT_SECONDS,
 ) {
+    /** The timeout actually used, in seconds: blank means the default, others clamp to 10–120. */
+    fun timeout(): Int = if (timeoutSeconds <= 0) DEFAULT_SPEED_TIMEOUT_SECONDS
+        else timeoutSeconds.coerceIn(MIN_SPEED_TIMEOUT_SECONDS, MAX_SPEED_TIMEOUT_SECONDS)
+
     fun http(): HttpUrl {
         val url = bracketIpv6(address).let { if ("://" in it) it else "https://$it" }.toHttpUrlOrNull()
         require(url != null && url.username.isEmpty() && url.password.isEmpty()) { "请输入有效的 HTTP(S) 地址" }
@@ -87,6 +96,17 @@ internal data class SpeedServer(
     fun dav(path: String): HttpUrl = http().newBuilder().encodedPath(path
         .replace(" ", "%20").replace("#", "%23").replace("?", "%3F")).query(null).build()
 }
+
+internal const val DEFAULT_SPEED_TIMEOUT_SECONDS = 60
+internal const val MIN_SPEED_TIMEOUT_SECONDS = 10
+internal const val MAX_SPEED_TIMEOUT_SECONDS = 120
+
+/**
+ * How long [SpeedTransport] waits for the first byte and for the whole run. Both allow for a
+ * connect that uses the full timeout before any data flows.
+ */
+internal fun firstByteDeadlineSeconds(timeout: Int) = timeout + 20
+internal fun runDeadlineSeconds(timeout: Int) = 180 + timeout
 
 /** The host to dial: a URI keeps an IPv6 literal in brackets, a socket wants it bare. */
 internal fun URI.dialHost(): String = host.removePrefix("[").removeSuffix("]")
@@ -147,12 +167,13 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
     private val calls = ConcurrentHashMap.newKeySet<Call>()
     private val sockets = ConcurrentHashMap.newKeySet<Closeable>()
     private val origin = if (server.protocol == SpeedProtocol.FTP) null else server.http()
+    private val timeout = server.timeout()
     private val client = OkHttpClient.Builder()
         .followRedirects(false)
         .retryOnConnectionFailure(false)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(timeout.toLong(), TimeUnit.SECONDS)
+        .readTimeout(timeout.toLong(), TimeUnit.SECONDS)
+        .writeTimeout(timeout.toLong(), TimeUnit.SECONDS)
         .build()
 
     override fun close() {
@@ -237,14 +258,14 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
             require(listOf(server.user, server.password).none { value ->
                 value.any { it == '\r' || it == '\n' || it == '\u0000' }
             }) { "FTP 凭据含有无效字符" }
-            ftp.connectTimeout = 8_000
-            ftp.defaultTimeout = 8_000
-            ftp.setDataTimeout(Duration.ofSeconds(8))
+            ftp.connectTimeout = timeout * 1_000
+            ftp.defaultTimeout = timeout * 1_000
+            ftp.setDataTimeout(Duration.ofSeconds(timeout.toLong()))
             ftp.controlEncoding = "UTF-8"
             ftp.setAutodetectUTF8(true)
             ftp.connect(uri.dialHost(), if (uri.port >= 0) uri.port else 21)
             checkOpen()
-            ftp.soTimeout = 8_000
+            ftp.soTimeout = timeout * 1_000
             if (!FTPReply.isPositiveCompletion(ftp.replyCode) ||
                 !ftp.login(server.user.ifEmpty { "anonymous" }, server.password.ifEmpty {
                     if (server.user.isEmpty()) "anonymous@" else ""
@@ -449,7 +470,8 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
                 if (tasks.all { it.isCompleted }) break
                 if (seconds != null && firstByte.get() > 0 && (now - firstByte.get()) / 1e9 >= seconds) break
                 if ((seconds == null && error.get() != null) ||
-                    (firstByte.get() == 0L && (now - started) / 1e9 >= 20) || (now - started) / 1e9 >= 180) {
+                    (firstByte.get() == 0L && (now - started) / 1e9 >= firstByteDeadlineSeconds(timeout)) ||
+                    (now - started) / 1e9 >= runDeadlineSeconds(timeout)) {
                     throw error.get() ?: IOException("测速超时")
                 }
             }
@@ -473,6 +495,6 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
 internal fun speedError(error: Throwable): String = when (error) {
     is javax.net.ssl.SSLHandshakeException, is javax.net.ssl.SSLPeerUnverifiedException ->
         "HTTPS 证书验证失败，请检查服务器证书和域名"
-    is java.net.SocketTimeoutException -> "连接或数据传输超时"
+    is java.net.SocketTimeoutException -> "连接或数据传输超时，可在服务器设置里调大超时"
     else -> error.message.orEmpty().ifBlank { "测速失败" }.take(140)
 }
