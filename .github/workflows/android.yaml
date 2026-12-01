@@ -57,6 +57,9 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -O2 -o diag_queue_test networksurvey/src/test/cpp/diag_queue_test.c
           ./diag_queue_test
+          python3 networksurvey/src/test/cpp/extract_dci_health_test.py /tmp/wsm-health-test
+          cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -O2 -I /tmp/wsm-health-test -o diag_dci_health_test networksurvey/src/test/cpp/diag_dci_health_test.c
+          ./diag_dci_health_test
           python3 networksurvey/src/test/cpp/extract_dci_test.py /tmp/wsm-dci-test
           cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -O2 -I /tmp/wsm-dci-test -o diag_dci_test networksurvey/src/test/cpp/diag_dci_test.c
           ./diag_dci_test
