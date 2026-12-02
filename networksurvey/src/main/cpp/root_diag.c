@@ -2881,6 +2881,9 @@ static void emit_nr_snr(const char *source, uint32_t version, int pci, long arfc
 }
 
 /* --- 0xB8D8 NR LL1 LOG Serving SNR --- */
+struct scc_sinr_stats { unsigned long seen, filtered, invalid, limited, emitted; int64_t last_emit; };
+static struct scc_sinr_stats g_scc_sinr[DIAG_SIM_COUNT][16];
+
 static void parse_nr_b8d8(const uint8_t *b, int n) {
     if (n < 4) return;
     uint32_t version = rd32(b);
@@ -2904,15 +2907,17 @@ static void parse_nr_b8d8(const uint8_t *b, int n) {
     if (sample_at == 12) trs = b[8] & 1;
     if (carrier != 0) {
         /* 3.2 SCC frames carry CC and PCI but no ARFCN. Join to the live config in the app. */
-        if (version != 0x30002 || n != 28 || carrier >= 16 || pci > 1007 || trs) return;
+        if (carrier >= 16) return;
+        struct scc_sinr_stats *stats = &g_scc_sinr[g_cur_sim][carrier];
+        stats->seen++;
+        if (version != 0x30002 || n != 28 || pci > 1007 || trs) { stats->filtered++; return; }
         int valid, invalid;
         double snr = snr_q10_max(b + 12, 4, 4, &valid, &invalid);
-        if (!valid || snr < -23.0 || snr > 40.0) return;
-        static int64_t last_by_sim[DIAG_SIM_COUNT][16];
-        int64_t *last = last_by_sim[g_cur_sim];
+        if (!valid || snr < -23.0 || snr > 40.0) { stats->invalid++; return; }
         int64_t now = mono_ms();
-        if (last[carrier] && now - last[carrier] < 500) return;
-        last[carrier] = now;
+        if (stats->last_emit && now - stats->last_emit < 500) { stats->limited++; return; }
+        stats->last_emit = now;
+        stats->emitted++;
         struct jb j; jb_init(&j, "nr_snr");
         jb_add(&j, ",\"rat\":\"NR\",\"src\":\"B8D8\",\"ver\":\"3.2\",\"rs\":\"SSB\","
                    "\"pci\":%d,\"carrier\":%d,\"tentative\":0", pci, carrier);
@@ -6743,6 +6748,19 @@ static void emit_status_locked(const char *state, int rc) {
     if (g_snap_lock_ms > 0) jb_add(&j, ",\"snap_lock_ms\":%lld", g_snap_lock_ms);
     if (g_snap_qmdl_ms > 0) jb_add(&j, ",\"snap_qmdl_ms\":%lld", g_snap_qmdl_ms);
     if (g_nr_ca_subscribe_attempted) jb_i(&j, "b9a7_subscribe_rc", g_nr_ca_subscribe_rc);
+    {
+        int emitted_rows = 0;
+        int64_t now = mono_ms();
+        for (int sim = 0; sim < DIAG_SIM_COUNT; sim++) for (int cc = 1; cc < 16; cc++) {
+            const struct scc_sinr_stats *s = &g_scc_sinr[sim][cc];
+            if (!s->seen) continue;
+            jb_add(&j, "%s[%d,%d,%lu,%lu,%lu,%lu,%lu,%lld]", emitted_rows++ ? "," :
+                ",\"b8d8_scc\":{\"columns\":[\"sim\",\"cc\",\"seen\",\"filtered\",\"invalid\",\"rate_limited\",\"emitted\",\"last_emit_age_ms\"],\"rows\":[",
+                g_sim_tags ? sim + 1 : 0, cc, s->seen, s->filtered, s->invalid, s->limited, s->emitted,
+                s->last_emit ? (long long)(now - s->last_emit) : -1LL);
+        }
+        if (emitted_rows) jb_add(&j, "]}");
+    }
     jb_add(&j, ",\"log_counts\":{");
     const char *separator = "";
     for (int i = 0; i < g_nstats; i++) {

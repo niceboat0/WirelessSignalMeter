@@ -1207,6 +1207,8 @@ class RootDiagViewModel internal constructor(
         var previousCaPacket = ""
         var previousCaPacketAt = 0L
         var previousCaCounts = 0 to 0
+        private var previousSinrSim: Int? = null
+        private var previousSinrRows = emptyMap<Int, NrCarrier>()
         private var lastChartSampleAt = 0L
         private var lastAncillaryPublishAt = 0L
 
@@ -1317,6 +1319,7 @@ class RootDiagViewModel internal constructor(
             }
             val radioSim = metrics.values.filter { it.type == "serving" }.maxByOrNull { it.id }?.data?.diagSim() ?: 0
             val carriers = if (status == RootDiagStatus.Running) nrCarriersBySim[radioSim]?.snapshot(now).orEmpty() else emptyList()
+            publishSccSinrDiagnostics(radioSim, carriers, now)
             val retained = carriers.count { it.lastObservation() }
             val caCounts = carriers.size - retained to retained
             if (caCounts != previousCaCounts) {
@@ -1635,6 +1638,40 @@ class RootDiagViewModel internal constructor(
                 qmdlCommand = null
                 withContext(NonCancellable) { finishQmdl(result) }
             }
+        }
+
+        private fun publishSccSinrDiagnostics(sim: Int, carriers: List<NrCarrier>, now: Long) {
+            val rows = carriers.filter { it.index() > 0 }.associateBy { it.index() }
+            val previousSim = previousSinrSim
+            fun visibility(row: NrCarrier?): String = when {
+                row == null -> "absent"
+                row.lastObservation() -> "retained"
+                row.signal().sinr() == null -> "missing"
+                else -> "available"
+            }
+            fun record(sub: Int, cc: Int, old: NrCarrier?, row: NrCarrier?, override: String? = null) {
+                val before = visibility(old)
+                val after = visibility(row)
+                if (before == after && old?.identity() == row?.identity()) return
+                val entry = nrCarriersBySim[sub]?.sinrDiagnostic(cc, row, now) ?: JSONObject()
+                if (override != null) entry.put("reason", override)
+                val identity = (row ?: old)?.identity()
+                recordNrCaObservation(entry.put("type", "root_scc_sinr_transition")
+                    .put("t", System.currentTimeMillis()).put("elapsed_ms", now)
+                    .put("collector_run", run.optLong("id")).put("clock_id", SurveyTaskStore.CLOCK_ID)
+                    .put("sim", sub).put("cc", cc).put("from", before).put("to", after)
+                    .put("pci", identity?.pci()).put("ssb_arfcn", identity?.arfcn()))
+            }
+            if (previousSim != null && previousSim != sim) {
+                previousSinrRows.forEach { (cc, old) -> record(previousSim, cc, old, null, "display_subscription_changed") }
+            }
+            val previous = if (previousSim == sim) previousSinrRows else emptyMap()
+            for (cc in previous.keys + rows.keys) {
+                val reason = if (status != RootDiagStatus.Running) "collector_not_running" else null
+                record(sim, cc, previous[cc], rows[cc], reason)
+            }
+            previousSinrRows = rows
+            previousSinrSim = sim
         }
 
         private fun receiveCaState(value: JSONObject, now: Long) {

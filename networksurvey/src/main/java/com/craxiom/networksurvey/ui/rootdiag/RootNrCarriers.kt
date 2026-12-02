@@ -34,18 +34,46 @@ internal class RootNrCarriers {
     private val scheduled = mutableMapOf<Int, Long>()
     private val powers = mutableMapOf<Int, Sample>()
     private val ratios = mutableMapOf<Int, Sample>()
+    private val sinrOutcomes = mutableMapOf<Int, MutableMap<String, Long>>()
+    private var sampleResetReason = "no_configuration"
 
-    private fun resetSamples() {
+    private fun noteSinr(cc: Int, reason: String) {
+        if (cc !in 1..15) return
+        val counts = sinrOutcomes.getOrPut(cc) { mutableMapOf() }
+        counts[reason] = (counts[reason] ?: 0L) + 1
+    }
+
+    /** Read only on a published visibility transition, not on each modem sample. */
+    fun sinrDiagnostic(cc: Int, row: NrCarrier?, now: Long): JSONObject {
+        val sample = ratios[cc]
+        val reason = when {
+            row?.signal()?.sinr() != null -> "available"
+            row?.lastObservation() == true -> "serving_stale"
+            row == null && config == null -> sampleResetReason
+            row == null && config?.rows?.none { it.carrier.index() == cc } == true -> "carrier_removed"
+            row == null -> "carrier_not_live"
+            sample != null && now - sample.observed !in 0..SIGNAL_MS -> "sample_expired"
+            sample != null -> "invalid_sample"
+            else -> sampleResetReason
+        }
+        return JSONObject().put("reason", reason)
+            .put("sample_age_ms", sample?.let { now - it.observed } ?: JSONObject.NULL)
+            .put("power_age_ms", powers[cc]?.let { now - it.observed } ?: JSONObject.NULL)
+            .put("outcomes", JSONObject(sinrOutcomes[cc].orEmpty()))
+    }
+
+    private fun resetSamples(reason: String) {
+        sampleResetReason = reason
         caState = null
         scheduled.clear()
         powers.clear()
         ratios.clear()
     }
 
-    private fun clear(time: Long) {
+    private fun clear(time: Long, reason: String) {
         config = null
         pendingCa = null
-        resetSamples()
+        resetSamples(reason)
         boundary = maxOf(boundary, time)
     }
 
@@ -56,11 +84,11 @@ internal class RootNrCarriers {
             "cell_change" -> if (rat == "NR" || rat == "LTE") {
                 val target = Identity(data.optInt("to_pci", -1), data.optInt("to_arfcn", -1))
                 // The target may be the DL frequency of the same primary or a config already received.
-                if (rat != "NR" || config?.matches(target) != true) clear(time)
+                if (rat != "NR" || config?.matches(target) != true) clear(time, "cell_change")
             }
-            "event" -> if ((rat == "NR" || rat == "LTE") && data.optString("event") in resetEvents) clear(time)
+            "event" -> if ((rat == "NR" || rat == "LTE") && data.optString("event") in resetEvents) clear(time, data.optString("event"))
             "rrc" -> if ((rat == "NR" || rat == "LTE") &&
-                data.optString("display_msg").ifBlank { data.optString("msg") } in resetMessages) clear(time)
+                data.optString("display_msg").ifBlank { data.optString("msg") } in resetMessages) clear(time, "rrc_reset")
             "serving" -> if (rat == "NR") {
                 val identity = data.identity("arfcn")
                 val age = data.optLong("seen_age_ms", -1)
@@ -68,13 +96,13 @@ internal class RootNrCarriers {
                 val cid = data.optLong("cid")
                 val previous = serving
                 if (previous != null && now - previous.observed > CONFIG_HOLD_MS && config?.confirmed == true)
-                    clear(time)
+                    clear(time, "serving_expired")
                 val sameCell = previous != null && (previous.identity == identity ||
                     (config?.matches(previous.identity) == true && config?.matches(identity) == true))
                 val cidChanged = sameCell && previous != null && cid > 0 && previous.cid > 0 && cid != previous.cid
                 if (previous != null && (!sameCell || cidChanged)) {
                     // A config for the new cell can arrive before its first serving heartbeat.
-                    if (config?.matches(identity) != true || cidChanged) clear(time)
+                    if (config?.matches(identity) != true || cidChanged) clear(time, "serving_changed")
                 }
                 serving = Serving(identity, cid.takeIf { it > 0 }
                     ?: previous?.takeIf { sameCell }?.cid ?: 0,
@@ -89,7 +117,7 @@ internal class RootNrCarriers {
                 if (time <= boundary || time < (config?.since ?: 0L)) return
                 if (!data.verified("B825")) return
                 if (data.optString("state") != "connected") {
-                    if (data.optString("state") == "idle") clear(time)
+                    if (data.optString("state") == "idle") clear(time, "configuration_idle")
                     return
                 }
                 val entries = data.optJSONArray("cells")
@@ -111,14 +139,14 @@ internal class RootNrCarriers {
                 if (primary == null || primary != data.identity("ssb_arfcn") ||
                     rows.map { it.carrier.index() }.toSet().size != rows.size ||
                     rows.map { it.carrier.identity() }.toSet().size != rows.size) {
-                    clear(time)
+                    clear(time, "configuration_invalid")
                     return
                 }
                 val previous = config
                 val currentServing = serving
                 val same = previous?.rows == rows &&
                     (previous.confirmed || now - previous.received in 0..PENDING_CONFIG_MS)
-                if (!same) resetSamples()
+                if (!same) resetSamples("configuration_changed")
                 val anchorAge = currentServing?.let { now - it.observed } ?: -1L
                 config = Configuration(rows, now, previous?.since?.takeIf { same } ?: time,
                     currentServing != null && rows.first().matches(currentServing.identity) &&
@@ -137,9 +165,11 @@ internal class RootNrCarriers {
                 }
             }
             "nr_meas", "nr_snr" -> {
-                val current = config ?: return
-                if (time < current.since || time <= boundary || data.optInt("guess") != 0 ||
-                    data.optInt("tentative") != 0 || data.optInt("truncated") != 0) return
+                val sinrCc = if (data.optString("type") == "nr_snr") data.optInt("carrier", -1) else -1
+                val current = config ?: return noteSinr(sinrCc, "no_configuration")
+                if (time < current.since || time <= boundary) return noteSinr(sinrCc, "before_configuration")
+                if (data.optInt("guess") != 0 || data.optInt("tentative") != 0 || data.optInt("truncated") != 0)
+                    return noteSinr(sinrCc, "unverified")
                 val identity = data.identity("arfcn")
                 if (data.optString("type") == "nr_meas") {
                     if (data.optString("src") != "B97F" || data.optInt("serving", 1) != 1) return
@@ -150,20 +180,25 @@ internal class RootNrCarriers {
                     val rsrq = data.optDouble("rsrq").takeUnless { it == -43.0 } ?: Double.NaN
                     powers[cc] = Sample(Signal.ss(rsrp, rsrq, Double.NaN), time, now)
                 } else {
-                    if (data.optString("rs") != "SSB" || data.optString("src") !in ssSinrSources) return
-                    val cc = data.optInt("carrier", -1)
-                    val row = current.rows.firstOrNull { it.carrier.index() == cc } ?: return
-                    if (data.optInt("pci", -1) != row.carrier.identity().pci() ||
-                        time < (ratios[cc]?.time ?: 0L)) return
+                    val cc = sinrCc
+                    if (data.optString("rs") != "SSB" || data.optString("src") !in ssSinrSources)
+                        return noteSinr(cc, "not_ssb_source")
+                    val row = current.rows.firstOrNull { it.carrier.index() == cc }
+                        ?: return noteSinr(cc, "carrier_not_configured")
+                    if (data.optInt("pci", -1) != row.carrier.identity().pci()) return noteSinr(cc, "pci_mismatch")
+                    if (time < (ratios[cc]?.time ?: 0L)) return noteSinr(cc, "out_of_order")
                     if (cc == 0) {
                         if (!row.matches(identity)) return
                     } else {
-                        val power = powers[cc] ?: return
-                        if (data.optString("src") != "B8D8" || data.optString("ver") != "3.2" ||
-                            data.has("arfcn") || now - power.observed !in 0..SIGNAL_JOIN_MS ||
-                            time - power.time !in 0..SIGNAL_JOIN_MS) return
+                        val power = powers[cc] ?: return noteSinr(cc, "no_power_sample")
+                        if (data.optString("src") != "B8D8" || data.optString("ver") != "3.2" || data.has("arfcn"))
+                            return noteSinr(cc, "unsupported_join_source")
+                        if (now - power.observed !in 0..SIGNAL_JOIN_MS) return noteSinr(cc, "power_receipt_window")
+                        if (time - power.time !in 0..SIGNAL_JOIN_MS) return noteSinr(cc, "power_packet_window")
                     }
-                    ratios[cc] = Sample(Signal.ss(Double.NaN, Double.NaN, data.optDouble("sinr")), time, now)
+                    val signal = Signal.ss(Double.NaN, Double.NaN, data.optDouble("sinr"))
+                    ratios[cc] = Sample(signal, time, now)
+                    noteSinr(cc, if (signal.sinr() == null) "invalid_value" else "accepted")
                 }
             }
             "nr_dl_sched" -> {
