@@ -212,8 +212,19 @@ class NrCarrierTest {
         assertNull(state.snapshot(1_600)[0].signal().sinr())
         state.accept(snr(1, aux, 104_000), 4_000)
         assertNull(state.snapshot(6_601)[1].signal().sinr())
+        val diagnostic = state.sinrDiagnostic(1, state.snapshot(6_601)[1], 6_601)
+        assertEquals("sample_expired", diagnostic.getString("reason"))
+        assertEquals(5_001L, diagnostic.getLong("sample_age_ms"))
+        val outcomes = diagnostic.getJSONObject("outcomes")
+        for (reason in listOf("no_power_sample", "unsupported_join_source", "pci_mismatch",
+            "not_ssb_source", "accepted", "power_receipt_window")) {
+            assertEquals(reason, 1L, outcomes.getLong(reason))
+        }
         state.accept(config(t = 105_000, rows = arrayOf(rows[0], row(1, secondary, 80))), 6_700)
         assertEquals(Signal.EMPTY, state.snapshot(6_700)[1].signal())
+        assertEquals("configuration_changed", state.sinrDiagnostic(1, state.snapshot(6_700)[1], 6_700).getString("reason"))
+        state.accept(config(t = 106_000).put("state", "idle"), 6_800)
+        assertEquals("configuration_idle", state.sinrDiagnostic(1, null, 6_800).getString("reason"))
     }
 
     @Test fun androidHoldsMissingCarriersWithoutRepeatingMeasurementsAndExpiresWithoutCallbacks() {
