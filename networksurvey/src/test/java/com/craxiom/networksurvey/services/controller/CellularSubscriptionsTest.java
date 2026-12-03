@@ -45,7 +45,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, application = Application.class)
+@Config(sdk = {30, 31, 33}, application = Application.class)
 public class CellularSubscriptionsTest
 {
     private CellularController controller;

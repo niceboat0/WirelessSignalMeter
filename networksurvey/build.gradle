@@ -146,6 +146,9 @@ abstract class CompileRootDiag extends DefaultTask {
     @Input
     abstract Property<String> getNdkVersion()
 
+    @Input
+    abstract Property<Integer> getAndroidApiLevel()
+
     @OutputDirectory
     abstract DirectoryProperty getOutputDirectory()
 
@@ -163,11 +166,15 @@ abstract class CompileRootDiag extends DefaultTask {
         def binary = outputDirectory.file("arm64-v8a/${binaryName.get()}").get().asFile
         binary.parentFile.mkdirs()
         execOperations.exec {
-            commandLine clang, "--target=aarch64-linux-android33", "-std=gnu17", "-O2", "-fPIE", "-pie",
+            commandLine clang, "--target=aarch64-linux-android${androidApiLevel.get()}", "-std=gnu17", "-O2", "-fPIE", "-pie",
                 "-Wl,-z,max-page-size=16384", "-Wl,-z,relro,-z,now", sourceFile.get().asFile,
                 "-o", binary, "-ldl", "-llog", "-lm"
         }
     }
+}
+
+tasks.withType(CompileRootDiag).configureEach {
+    androidApiLevel.set(android.defaultConfig.minSdkVersion.apiLevel)
 }
 
 def compileRootDiag = tasks.register("compileRootDiag", CompileRootDiag) {

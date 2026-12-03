@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
+import android.os.Build
 import java.io.File
 import org.mockito.kotlin.any
 import org.mockito.kotlin.eq
@@ -22,7 +23,8 @@ import org.robolectric.shadow.api.Shadow
 
 /** Exercises package metadata and current-signer extraction with controlled package-manager results. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [30, 31, 33, 34])
+@Suppress("DEPRECATION")
 class ApkUpdateVerifierTest {
     private lateinit var context: Context
     private lateinit var packageManager: PackageManager
@@ -41,8 +43,13 @@ class ApkUpdateVerifierTest {
             setLongVersionCode(INSTALLED_VERSION)
             signingInfo = signers(SIGNER_A)
         }
-        whenever(packageManager.getPackageInfo(eq(PACKAGE_NAME), any<PackageManager.PackageInfoFlags>()))
-            .thenAnswer { installedPackage }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            whenever(packageManager.getPackageInfo(eq(PACKAGE_NAME), any<PackageManager.PackageInfoFlags>()))
+                .thenAnswer { installedPackage }
+        } else {
+            whenever(packageManager.getPackageInfo(eq(PACKAGE_NAME), eq(PackageManager.GET_SIGNING_CERTIFICATES)))
+                .thenAnswer { installedPackage }
+        }
     }
 
     @Test
@@ -139,9 +146,15 @@ class ApkUpdateVerifierTest {
             setLongVersionCode(versionCode)
             this.signingInfo = signingInfo
         }
-        whenever(packageManager.getPackageArchiveInfo(
-            eq(candidate.absolutePath), any<PackageManager.PackageInfoFlags>(),
-        )).thenReturn(info)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            whenever(packageManager.getPackageArchiveInfo(
+                eq(candidate.absolutePath), any<PackageManager.PackageInfoFlags>(),
+            )).thenReturn(info)
+        } else {
+            whenever(packageManager.getPackageArchiveInfo(
+                eq(candidate.absolutePath), eq(PackageManager.GET_SIGNING_CERTIFICATES),
+            )).thenReturn(info)
+        }
     }
 
     private fun signers(vararg certificates: Signature): SigningInfo =

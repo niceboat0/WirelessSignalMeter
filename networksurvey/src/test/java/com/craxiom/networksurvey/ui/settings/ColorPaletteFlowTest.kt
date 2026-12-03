@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.preference.PreferenceManager
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.ui.theme.ActiveThemeColors
@@ -88,7 +89,7 @@ class ColorPaletteFlowTest {
         fun newView() = ComposeView(activity).apply {
             setParentCompositionContext(recomposer)
             setContent {
-                NsTheme {
+                NsTheme(window = activity.window) {
                     val scheme = MaterialTheme.colorScheme
                     val miuixScheme = MiuixTheme.colorScheme
                     SideEffect {
@@ -124,6 +125,7 @@ class ColorPaletteFlowTest {
             settleTheme()
             assertEquals(ThemePref.SEED_GREEN, ThemePref.getSeed(context))
             assertFalse(ThemePref.isMonet(context))
+            assertSystemBars(activity, background, darkIcons = true)
             capture(activity, "palette-green-light")
             assertNotEquals("Miuix did not apply the new seed", originalPrimary, miuixPrimary)
             assertNotEquals("Preset did not replace the wallpaper accent", wallpaperPrimary, miuixPrimary)
@@ -160,6 +162,7 @@ class ColorPaletteFlowTest {
             settleTheme()
             assertEquals(ThemePref.MODE_DARK, ThemePref.get(context))
             assertNotEquals(lightBackground, background)
+            assertSystemBars(activity, background, darkIcons = false)
             assertNotEquals(lightCard, card)
             assertEquals(miuixCard, card)
             capture(activity, "palette-green-dark")
@@ -173,6 +176,7 @@ class ColorPaletteFlowTest {
             settleTheme()
             assertEquals(selectedPrimary, primary)
             assertEquals(Color.Black, background)
+            assertSystemBars(activity, background, darkIcons = false)
             assertFalse(ThemePref.isFloatingNavigationEnabled(context))
             assertFalse(ThemePref.isLiquidGlassEnabled(context))
             click(remountedView, activity.getString(R.string.floating_navigation))
@@ -193,12 +197,14 @@ class ColorPaletteFlowTest {
     }
 
     @Test
+    @Config(sdk = [30, 31, 33, 34])
     fun materialContentInMiuixContainersFollowsLightAndDarkThemes() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val activity = controller.get()
         val context = activity.applicationContext
         var iconTint = Color.Unspecified
         var expectedColor = Color.Unspecified
+        var background = Color.Unspecified
         val frameClock = BroadcastFrameClock()
         val recomposer = Recomposer(Dispatchers.Main.immediate)
         val recomposition = CoroutineScope(Dispatchers.Main.immediate + frameClock)
@@ -206,8 +212,9 @@ class ColorPaletteFlowTest {
         val view = ComposeView(activity).apply {
             setParentCompositionContext(recomposer)
             setContent {
-                NsTheme(dynamicColor = false) {
+                NsTheme(dynamicColor = false, window = activity.window) {
                     expectedColor = MaterialTheme.colorScheme.onBackground
+                    background = MaterialTheme.colorScheme.background
                     Scaffold {
                         Column {
                             Card {
@@ -226,6 +233,7 @@ class ColorPaletteFlowTest {
             settle(activity, frameClock)
             assertEquals(expectedColor, iconTint)
             assertTrue(rendersColor(activity, expectedColor))
+            assertSystemBars(activity, background, darkIcons = true)
 
             val lightColor = expectedColor
             ThemePref.set(context, ThemePref.MODE_DARK)
@@ -234,6 +242,7 @@ class ColorPaletteFlowTest {
             assertNotEquals(lightColor, expectedColor)
             assertEquals(expectedColor, iconTint)
             assertTrue(rendersColor(activity, expectedColor))
+            assertSystemBars(activity, background, darkIcons = false)
         } finally {
             PreferenceManager.getDefaultSharedPreferences(context).edit().clear().commit()
             ThemePref.apply(context)
@@ -241,6 +250,61 @@ class ColorPaletteFlowTest {
             recomposer.cancel()
             recomposition.cancel()
         }
+    }
+
+    @Test
+    @Config(sdk = [30, 31, 32])
+    fun liquidGlassRemainsVisibleButDisabledOnOlderAndroid() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        val activity = controller.get()
+        val context = activity.applicationContext
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        prefs.edit().clear().commit()
+        ThemePref.setFloatingNavigationEnabled(context, true)
+        ThemePref.setLiquidGlassEnabled(context, true)
+        val frameClock = BroadcastFrameClock()
+        val recomposer = Recomposer(Dispatchers.Main.immediate)
+        val recomposition = CoroutineScope(Dispatchers.Main.immediate + frameClock)
+            .launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val view = ComposeView(activity).apply {
+            setParentCompositionContext(recomposer)
+            setContent {
+                NsTheme(dynamicColor = false, window = activity.window) {
+                    ColorPaletteScreen({})
+                }
+            }
+        }
+        try {
+            activity.setContentView(view)
+            settle(activity, frameClock)
+            val label = activity.getString(R.string.liquid_glass)
+            assertTrue("Liquid glass must remain visible and disabled", root(view).hasDisabledLabel(label))
+            assertTrue("The floating bar must still render", root(view).actionFor(
+                activity.getString(R.string.home_tools),
+            ) != null)
+            capture(activity, "palette-disabled-glass")
+        } finally {
+            controller.pause().stop().destroy()
+            recomposer.cancel()
+            recomposition.cancel()
+            prefs.edit().clear().commit()
+            ThemePref.apply(context)
+        }
+    }
+
+    private fun assertSystemBars(activity: ComponentActivity, background: Color, darkIcons: Boolean) {
+        assertNotEquals(Color.Unspecified, background)
+        assertEquals(android.graphics.Color.TRANSPARENT, activity.window.statusBarColor)
+        assertEquals(android.graphics.Color.TRANSPARENT, activity.window.navigationBarColor)
+        val insets = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        assertEquals(darkIcons, insets.isAppearanceLightStatusBars)
+        assertEquals(darkIcons, insets.isAppearanceLightNavigationBars)
+    }
+
+    private fun SemanticsNode.hasDisabledLabel(label: String, parentDisabled: Boolean = false): Boolean {
+        val disabled = parentDisabled || config.contains(SemanticsProperties.Disabled)
+        return (disabled && config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }) ||
+            children.any { it.hasDisabledLabel(label, disabled) }
     }
 
     private fun rendersColor(activity: ComponentActivity, color: Color): Boolean {
