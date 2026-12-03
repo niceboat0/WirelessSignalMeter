@@ -180,7 +180,22 @@ internal fun mergeSavedServer(saved: List<SpeedServer>, server: SpeedServer, lim
 }
 
 internal fun parentDirectory(path: String) = path.trimEnd('/').substringBeforeLast('/', "") + "/"
-internal data class SpeedEntry(val name: String, val path: String, val directory: Boolean)
+/** [link] marks an FTP symbolic link: it may point at a directory or a file, so it is resolved on tap. */
+internal data class SpeedEntry(val name: String, val path: String, val directory: Boolean, val link: Boolean = false)
+
+/**
+ * One FTP LIST entry. Mirrors such as ftp.belnet.be publish most top-level folders as symlinks
+ * (pub -> mirror), which commons-net reports as not-a-directory; keep those as links (#91).
+ */
+internal fun ftpEntry(directory: String, name: String, isDirectory: Boolean, isSymbolicLink: Boolean): SpeedEntry =
+    when {
+        isDirectory -> SpeedEntry(name, "$directory$name/", directory = true)
+        isSymbolicLink -> SpeedEntry(name, directory + name, directory = false, link = true)
+        else -> SpeedEntry(name, directory + name, directory = false)
+    }
+
+internal fun sortEntries(entries: List<SpeedEntry>): List<SpeedEntry> =
+    entries.sortedWith(compareByDescending<SpeedEntry> { it.directory || it.link }.thenBy { it.name.lowercase() })
 internal data class SpeedSample(val bytes: Long, val bitsPerSecond: Long)
 internal data class SpeedResult(val bytes: Long, val seconds: Double, val peak: Long) {
     val average get() = speedRate(bytes, seconds)
@@ -358,14 +373,21 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
             val files = ftp.listFiles()
             if (!FTPReply.isPositiveCompletion(ftp.replyCode)) throw IOException("FTP 无法列目录（${ftp.replyCode}）")
             files.filter { it.name != "." && it.name != ".." }.map {
-                SpeedEntry(it.name, directory + it.name + if (it.isDirectory) "/" else "", it.isDirectory)
+                ftpEntry(directory, it.name, it.isDirectory, it.isSymbolicLink)
             }
         } else read(server.dav(directory), sameServer = true, build = { header("Depth", "1").method("PROPFIND", propfind) }) { response, url ->
             response.success()
             if (response.code != 207) throw IOException("WebDAV 目录预期返回 HTTP 207")
             parseDav(requireNotNull(response.body).byteStream(), url)
         }
-        entries.sortedWith(compareByDescending<SpeedEntry> { it.directory }.thenBy { it.name.lowercase() })
+        sortEntries(entries)
+    }
+
+    /** True when an FTP path (typically a symlink) can be entered as a directory. */
+    suspend fun isFtpDirectory(path: String): Boolean = withContext(Dispatchers.IO) {
+        val directory = path.trimEnd('/') + "/"
+        require(directory.none { it == '\r' || it == '\n' || it == '\u0000' }) { "服务器路径含有无效字符" }
+        ftp { it.changeWorkingDirectory(directory) }
     }
 
     private fun parseDav(stream: InputStream, root: HttpUrl): List<SpeedEntry> {

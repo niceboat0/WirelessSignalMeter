@@ -164,6 +164,34 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         }
     }
 
+    fun openLink(target: ServerBrowser, entry: SpeedEntry) {
+        if (busy || !loaded) return
+        browsing = true
+        scope.launch {
+            try {
+                val isDirectory = SpeedTransport(server).use { client ->
+                    helper = client
+                    client.isFtpDirectory(entry.path)
+                }
+                helper = null
+                browsing = false
+                when {
+                    browser != target -> Unit
+                    isDirectory -> browse(target.copy(path = entry.path.trimEnd('/') + "/"))
+                    target.upload -> message = "${entry.name} 不是目录"
+                    else -> { edit(server.copy(downloadPath = entry.path)); browser = null }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (browser == target) message = speedError(error)
+            } finally {
+                helper = null
+                browsing = false
+            }
+        }
+    }
+
     fun check() {
         if (busy || !loaded) return
         scope.launch {
@@ -588,14 +616,19 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     if (target.upload) TextButton(onClick = { edit(server.copy(uploadPath = target.path)); browser = null },
                         enabled = !browsing) { Text("使用当前目录") }
                 }
-                val shown = if (target.upload) entries.filter { it.directory } else entries
+                val shown = if (target.upload) entries.filter { it.directory || it.link } else entries
                 if (!browsing && shown.isEmpty()) Text("此处没有可选项", Modifier.padding(vertical = 14.dp))
                 LazyColumn(Modifier.heightIn(max = 400.dp)) {
                     items(shown) { entry ->
                         TextButton(onClick = {
-                            if (entry.directory) browse(target.copy(path = entry.path))
-                            else { edit(server.copy(downloadPath = entry.path)); browser = null }
-                        }, modifier = Modifier.fillMaxWidth()) { Text(entry.name + if (entry.directory) "  ›" else "") }
+                            when {
+                                entry.directory -> browse(target.copy(path = entry.path))
+                                entry.link -> openLink(target, entry)
+                                else -> { edit(server.copy(downloadPath = entry.path)); browser = null }
+                            }
+                        }, enabled = !browsing, modifier = Modifier.fillMaxWidth()) {
+                            Text(entry.name + when { entry.directory -> "  ›"; entry.link -> "  ↪"; else -> "" })
+                        }
                     }
                 }
             }
