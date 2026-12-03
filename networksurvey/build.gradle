@@ -46,7 +46,8 @@ android {
     defaultConfig {
         buildConfigField "String", "MESSAGING_API_VERSION", "\"${libs.versions.networkSurveyMessaging.get()}\""
         applicationId "com.wireless.signalmeter.new"
-        minSdkVersion 33
+        // Android 11 (API 30) runs the same APK; API 31+ calls must be SDK_INT-guarded (lint NewApi).
+        minSdkVersion 30
         targetSdkVersion 37
         versionCode 121
         versionName appVersion
@@ -105,6 +106,8 @@ android {
 
     lint {
         abortOnError = false
+        // One APK for API 30+: an unguarded newer-API call is a crash on Android 11.
+        error += "NewApi"
     }
 
     testOptions {

@@ -38,6 +38,16 @@ jobs:
           -PnsApiKey=$NS_API_KEY
           -PocidApiKey=$OCID_API_KEY
 
+      - name: Check API 30 compatibility (lint NewApi)
+        run: |
+          ./gradlew lintCdrDebug
+          report=$(ls networksurvey/build/reports/lint-results-cdrDebug.xml)
+          if grep -q 'id="NewApi"' "$report"; then
+            grep -A6 'id="NewApi"' "$report"
+            echo "::error::Unguarded API call above minSdk 30 (lint NewApi)"
+            exit 1
+          fi
+
       - name: Upload CDR APK
         uses: actions/upload-artifact@v6
         with:

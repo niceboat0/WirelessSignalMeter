@@ -32,6 +32,7 @@ import com.craxiom.networksurvey.services.RootDiagCollectorService
 import com.craxiom.networksurvey.ui.bandlock.BandLockProfile
 import com.craxiom.networksurvey.ui.bandlock.LockSupportLevel
 import com.craxiom.networksurvey.ui.bandlock.QmiLockRunner
+import com.craxiom.networksurvey.util.DeviceSoc
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
@@ -673,8 +674,8 @@ class RootDiagViewModel internal constructor(
                 .put("model", Build.MODEL)
                 .put("manufacturer", Build.MANUFACTURER)
                 .put("hardware", Build.HARDWARE)
-                .put("soc_manufacturer", Build.SOC_MANUFACTURER)
-                .put("soc_model", Build.SOC_MODEL)
+                .put("soc_manufacturer", DeviceSoc.manufacturer)
+                .put("soc_model", DeviceSoc.model)
                 .put("baseband", Build.getRadioVersion().orEmpty())
                 .put("collector_state", snapshot.status.name)
                 .put("frame_performance", FramePerformanceDiagnostics.snapshot())
@@ -1190,7 +1191,7 @@ class RootDiagViewModel internal constructor(
             supportedAbis = Build.SUPPORTED_ABIS,
             manufacturer = Build.MANUFACTURER,
             model = Build.MODEL,
-            soc = Build.SOC_MODEL,
+            soc = DeviceSoc.model,
             hardware = Build.HARDWARE,
             simCount = simCount,
             selectedSubscriptionId = selectedSubscriptionId,

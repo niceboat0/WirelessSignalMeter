@@ -2,6 +2,7 @@ package com.craxiom.networksurvey.model;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -91,6 +92,6 @@ public final class AndroidNrCarriers
 
     public static synchronized List<Batch> diagnostics()
     {
-        return List.copyOf(DIAGNOSTICS);
+        return Collections.unmodifiableList(new ArrayList<>(DIAGNOSTICS));
     }
 }

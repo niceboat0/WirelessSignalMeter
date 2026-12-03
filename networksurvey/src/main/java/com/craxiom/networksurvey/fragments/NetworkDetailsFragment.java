@@ -1021,7 +1021,7 @@ public class NetworkDetailsFragment extends AServiceDataFragment implements ICel
             return builder.build();
         }).sorted().collect(Collectors.toCollection(TreeSet::new));
 
-        viewModel.setLteNeighbors(List.copyOf(lteNeighbors));
+        viewModel.setLteNeighbors(Collections.unmodifiableList(new ArrayList<>(lteNeighbors)));
     }
 
     /**
@@ -1043,7 +1043,7 @@ public class NetworkDetailsFragment extends AServiceDataFragment implements ICel
             return builder.build();
         }).sorted().collect(Collectors.toCollection(TreeSet::new));
 
-        viewModel.setNrNeighbors(List.copyOf(nrNeighbors));
+        viewModel.setNrNeighbors(Collections.unmodifiableList(new ArrayList<>(nrNeighbors)));
     }
     /**
      * Displays a dialog explaining what a 5G NR secondary cell is, plus the terms shown on the
