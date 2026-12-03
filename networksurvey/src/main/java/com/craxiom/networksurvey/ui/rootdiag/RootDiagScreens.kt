@@ -263,6 +263,10 @@ internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
         appendLine("记录数: ${ordered.size}")
         appendLine("时间顺序: 升序")
         appendLine("隐私字段: 已包含解析树和原始码流，请勿分享")
+        val simCounts = ordered.groupingBy { it.exportSimLabel() }.eachCount()
+        appendLine("来源SIM: " + listOf("SIM1", "SIM2", "未知")
+            .mapNotNull { label -> simCounts[label]?.let { "$label $it 条" } }
+            .joinToString("，").ifBlank { "—" })
         for ((index, record) in ordered.withIndex()) {
             if (index > 0) appendLine()
             appendLine("*".repeat(80))
@@ -279,6 +283,11 @@ internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
                     "task=${record.taskId}".takeIf { record.taskId != null },
                 ).joinToString("  "),
             )
+            appendLine("SIM: ${record.exportSimLabel()}")
+            // Same packet header the detail page shows above the decoded tree (#92).
+            if (record.type != "process_event") {
+                record.packetHeader(showPrivateFields = true).trim().takeIf(String::isNotBlank)?.let(::appendLine)
+            }
             val tree = record.selectedDecodedTree(showPrivateFields = true).trim().ifBlank {
                 record.messageTree(
                     masked = "已隐藏",
@@ -297,6 +306,13 @@ internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
         appendLine()
         appendLine("*".repeat(80))
     }
+}
+
+/** Source SIM from the collector's per-record DCI tag; untagged records stay unknown rather than guessed. */
+internal fun DiagRecord.exportSimLabel(): String = when (data.diagSim()) {
+    1 -> "SIM1"
+    2 -> "SIM2"
+    else -> "未知"
 }
 
 internal fun DiagRecord.selectedDecodedTree(showPrivateFields: Boolean): String =
