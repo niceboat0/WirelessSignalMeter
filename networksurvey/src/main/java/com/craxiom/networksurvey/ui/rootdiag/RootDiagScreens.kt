@@ -284,10 +284,8 @@ internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
                 ).joinToString("  "),
             )
             appendLine("SIM: ${record.exportSimLabel()}")
-            // Same packet header the detail page shows above the decoded tree (#92).
-            if (record.type != "process_event") {
-                record.packetHeader(showPrivateFields = true).trim().takeIf(String::isNotBlank)?.let(::appendLine)
-            }
+            // The list row's second line for RRC (#92); NAS and IMS have none.
+            record.rrcExportInfo().takeIf(String::isNotBlank)?.let(::appendLine)
             val tree = record.selectedDecodedTree(showPrivateFields = true).trim().ifBlank {
                 record.messageTree(
                     masked = "已隐藏",
@@ -306,6 +304,25 @@ internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
         appendLine()
         appendLine("*".repeat(80))
     }
+}
+
+/** The RRC list row's info line, e.g. `DL-CCCH-Message  PCI 32  EARFCN 6200  23 B`. Blank for other types. */
+internal fun DiagRecord.rrcExportInfo(): String {
+    if (type != "rrc") return ""
+    val rat = data.optString("rat")
+    return buildList {
+        channelLabel.takeIf(String::isNotBlank)?.let(::add)
+        data.optInt("pci", -1).takeIf { it >= 0 }?.let { add("PCI $it") }
+        data.optInt("arfcn", -1).takeIf { it >= 0 }?.let {
+            val label = when (rat) {
+                "NR" -> "NR-ARFCN"
+                "LTE" -> "EARFCN"
+                else -> "ARFCN"
+            }
+            add("$label $it")
+        }
+        data.optInt("reassembled_len", data.optInt("len", -1)).takeIf { it >= 0 }?.let { add("$it B") }
+    }.joinToString("  ")
 }
 
 /** Source SIM from the collector's per-record DCI tag; untagged records stay unknown rather than guessed. */
