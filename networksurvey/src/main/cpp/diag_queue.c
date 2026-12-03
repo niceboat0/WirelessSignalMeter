@@ -6,7 +6,7 @@ int diag_q_empty(const struct diag_queue *q) { return q->count == 0; }
 unsigned diag_q_count(const struct diag_queue *q) { return q->count; }
 
 int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len, uint8_t sim) {
-    if (!data || !len) return 0;
+    if (!data || !len || sim >= DIAG_SIM_STATES) return 0;
     if (q->count >= DIAG_Q_SLOTS) {
         q->stats.dropped++;
         q->stats.dropped_bytes += len;
@@ -70,7 +70,7 @@ void diag_latest_drop_epoch(struct diag_latest_set *s, uint16_t len) {
    the counters are absolute, so the next parsed frame still yields the delta. */
 int diag_latest_push(struct diag_latest_set *s, uint16_t code, const uint8_t *data, uint16_t len, uint8_t sim) {
     /* len is uint16_t and the slot is DIAG_Q_SLOT bytes, so it always fits. */
-    if (!s || !data || !len || !diag_code_coalesce(code)) return 0;
+    if (!s || !data || !len || sim >= DIAG_SIM_STATES || !diag_code_coalesce(code)) return 0;
     struct diag_latest *slot = NULL;
     for (int i = 0; i < DIAG_LATEST_SLOTS; i++) {
         if (s->slot[i].occupied && s->slot[i].code == code && s->slot[i].sim == sim) {

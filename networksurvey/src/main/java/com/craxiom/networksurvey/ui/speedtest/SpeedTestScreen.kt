@@ -1,6 +1,8 @@
 package com.craxiom.networksurvey.ui.speedtest
 
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -80,9 +82,11 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var seconds by rememberSaveable { mutableStateOf("10") }
     var streams by rememberSaveable { mutableStateOf("4") }
     var size by rememberSaveable { mutableStateOf("10") }
+    var uploadByTime by rememberSaveable { mutableStateOf(true) }
     var repeats by rememberSaveable { mutableStateOf("1") }
     var interval by rememberSaveable { mutableStateOf("5") }
     var showSaved by rememberSaveable { mutableStateOf(false) }
+    var exportPasswords by rememberSaveable { mutableStateOf(false) }
     var showNodes by rememberSaveable { mutableStateOf(false) }
     var nodes by remember { mutableStateOf(emptyList<SpeedNode>()) }
     var browser by remember { mutableStateOf<ServerBrowser?>(null) }
@@ -187,10 +191,11 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         val count = repeats.toIntOrNull()?.takeIf { it in 1..20 }
         val wait = interval.toIntOrNull()?.takeIf { it in 1..120 }
         val connections = streams.toIntOrNull()?.takeIf { it in 1..8 }
-        val duration = seconds.toIntOrNull()?.takeIf { it in 3..60 }
+        val duration = seconds.toIntOrNull()?.takeIf { it in MIN_SPEED_SECONDS..MAX_SPEED_SECONDS }
         val uploadSize = size.toIntOrNull()?.takeIf { it in 1..500 }
+        val timed = !isUpload || uploadByTime
         if (count == null || wait == null || connections == null || (isUpload && uploadSize == null) ||
-            (!isUpload && duration == null)) {
+            (timed && duration == null)) {
             message = "请检查测速参数的取值范围"
             advanced = true
             return
@@ -223,8 +228,10 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                             sample = it
                             values = (values + it.bitsPerSecond).takeLast(120)
                         }
-                        if (isUpload) client.upload(requireNotNull(uploadSize) * 1_000_000L, connections, report)
-                        else client.download(requireNotNull(duration), connections, report)
+                        if (!isUpload) client.download(requireNotNull(duration), connections, report)
+                        else if (timed) client.uploadFor(requireNotNull(duration), requireNotNull(uploadSize) * 1_000_000L,
+                            connections, report)
+                        else client.upload(requireNotNull(uploadSize) * 1_000_000L, connections, report)
                     }
                     result = reading
                     records = withContext(Dispatchers.IO) {
@@ -359,6 +366,13 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                         SpeedField(server.address, { edit(server.copy(address = it)) },
                             if (protocol == SpeedProtocol.HTTP) "测速文件链接" else "服务器地址",
                             !busy, if (protocol == SpeedProtocol.FTP) "ftp://服务器:21 或 [IPv6]:21" else "https://服务器/路径")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("域名解析", style = MaterialTheme.typography.bodyMedium)
+                            IpFamily.entries.forEach { family ->
+                                FilterChip(server.ipFamily == family, { edit(server.copy(ipFamily = family)) },
+                                    { Text(family.label) }, enabled = !busy)
+                            }
+                        }
                         if (protocol != SpeedProtocol.HTTP) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilterChip(!isUpload, { upload = false }, { Text("下载") }, enabled = !busy)
@@ -416,12 +430,21 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     SpeedPanel("测速参数", icon = R.drawable.ic_settings, action = {
                         TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "收起" else "调整") }
                     }) {
-                        Text(if (isUpload) "$size MB · $streams 路并发" else "$seconds 秒 · $streams 路并发",
-                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                        Text(when {
+                            !isUpload -> "$seconds 秒 · $streams 路并发"
+                            uploadByTime -> "$seconds 秒 · 每个文件 $size MB · $streams 路并发"
+                            else -> "$size MB · $streams 路并发"
+                        }, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                         if (advanced) {
+                            if (isUpload) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(uploadByTime, { uploadByTime = true }, { Text("按时长") }, enabled = !busy)
+                                FilterChip(!uploadByTime, { uploadByTime = false }, { Text("按大小") }, enabled = !busy)
+                            }
+                            val secondsLabel = "秒数 · $MIN_SPEED_SECONDS–$MAX_SPEED_SECONDS"
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (isUpload) NumericSpeedField(size, { size = it }, "大小 MB · 1–500", !busy, Modifier.weight(1f))
-                                else NumericSpeedField(seconds, { seconds = it }, "秒数 · 3–60", !busy, Modifier.weight(1f))
+                                if (!isUpload || uploadByTime) NumericSpeedField(seconds, { seconds = it }, secondsLabel, !busy, Modifier.weight(1f))
+                                if (isUpload) NumericSpeedField(size, { size = it },
+                                    if (uploadByTime) "每个文件 MB · 1–500" else "大小 MB · 1–500", !busy, Modifier.weight(1f))
                                 NumericSpeedField(streams, { streams = it }, "并发 · 1–8", !busy, Modifier.weight(1f))
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -470,8 +493,56 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             }
         }
     }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = exportSpeedServers(saved, exportPasswords)
+        scope.launch {
+            message = try {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                        ?: error("无法写入文件")
+                }
+                "已导出 ${saved.size} 个服务器" + if (exportPasswords) "（含密码，请妥善保管文件）" else "（不含密码）"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                "导出失败"
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            message = try {
+                val (imported, merged) = withContext(Dispatchers.IO) {
+                    val text = context.contentResolver.openInputStream(uri)?.use { input ->
+                        readSpeedServerImport(input)
+                    } ?: throw SpeedImportException("无法读取文件")
+                    val servers = importSpeedServers(text)
+                    servers to profiles.importAll(servers)
+                }
+                saved = merged
+                "已导入 ${imported.size} 个服务器"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: SpeedImportException) {
+                failure.message
+            } catch (_: Exception) {
+                "导入失败"
+            }
+        }
+    }
     AppBottomSheet(show = showSaved, title = "已保存的服务器", onDismissRequest = { showSaved = false }) {
         Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                    enabled = !busy && loaded) { Text("导入") }
+                OutlinedButton(onClick = { exportLauncher.launch("wsm-speed-servers.json") },
+                    enabled = !busy && loaded && saved.isNotEmpty()) { Text("导出") }
+                Spacer(Modifier.weight(1f))
+                Text("含密码", style = MaterialTheme.typography.bodySmall)
+                Switch(exportPasswords, { exportPasswords = it })
+            }
             if (saved.isEmpty()) Text("暂无保存的服务器", Modifier.padding(vertical = 16.dp))
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 items(saved) { profile ->
@@ -659,6 +730,9 @@ private class SpeedProfiles(context: Context) {
     fun add(server: SpeedServer): List<SpeedServer> = persist(mergeSavedServer(saved(), server))
 
     @Synchronized
+    fun importAll(servers: List<SpeedServer>): List<SpeedServer> = persist(mergeImportedServers(saved(), servers).take(50))
+
+    @Synchronized
     fun remove(server: SpeedServer): List<SpeedServer> = persist(saved().filterNot { it == server })
 
     private fun persist(profiles: List<SpeedServer>): List<SpeedServer> {
@@ -680,13 +754,14 @@ private class SpeedProfiles(context: Context) {
         .put("download", server.downloadPath).put("upload", server.uploadPath)
         .put("user", server.user).put("password", server.password).put("passive", server.passive)
         .put("name", server.name).put("upload_mode", server.uploadMode)
-        .put("timeout", server.timeoutSeconds).toString())
+        .put("timeout", server.timeoutSeconds).put("ip_family", server.ipFamily.name).toString())
 
     private fun decode(value: String?): SpeedServer? = runCatching {
         val json = JSONObject(crypto.decrypt(value) ?: return null)
         SpeedServer(parseProtocol(json.getString("protocol")), json.optString("address"), json.optString("download"),
             json.optString("upload"), json.optString("user"), json.optString("password"), json.optBoolean("passive", true),
             json.optString("name"), json.optBoolean("upload_mode", false),
-            json.optInt("timeout", DEFAULT_SPEED_TIMEOUT_SECONDS))
+            json.optInt("timeout", DEFAULT_SPEED_TIMEOUT_SECONDS),
+            IpFamily.entries.firstOrNull { it.name == json.optString("ip_family") } ?: IpFamily.AUTO)
     }.getOrNull()
 }

@@ -216,6 +216,7 @@ static void on_sig(int signo) {
 }
 
 #include "diag_queue.c"
+#include "diag_log.h"
 #include "diag_recovery.h"
 #include "diag_event.h"
 #include "diag_dci_health.h"
@@ -260,12 +261,13 @@ static struct code_stat g_stats[MAX_CODES];
 static int g_nstats;
 static unsigned long g_total_pkts;
 static atomic_ulong g_dci_callbacks, g_dci_bad_frames;
-/* Dual SIM: with the DCI extended header (diag_dci_set_version 1) every log
-   names its subscription (1 = SIM 1, 2 = SIM 2). Without the header everything
-   is SIM 1, exactly as before. */
+/* The DCI extended header names the primary/secondary modem subscription,
+   not an Android card slot. Android resolves the slots through UIM. */
 static int g_sim_tags;             /* the extended header was granted */
-static int g_cur_sim;              /* SIM index of the record being decoded */
-static unsigned long g_sim_pkts[2];
+static atomic_ulong g_sim_tagged_logs;
+static atomic_ulong g_sim_untagged_logs, g_sim_unsupported_logs;
+static int g_cur_sim = DIAG_SIM_UNKNOWN;
+static unsigned long g_sim_pkts[DIAG_SIM_STATES];
 static atomic_int g_events_enabled = ATOMIC_VAR_INIT(0);
 static int g_events_partial, g_events_accepted, g_event_subscribe_rc = -1;
 static atomic_ulong g_event_callbacks, g_event_packets, g_event_bad_frames;
@@ -331,14 +333,20 @@ struct serving {
 };
 /* Decode state is selected under g_mu; switching subscriptions never reuses
    another SIM's serving identity or cumulative-counter baseline. */
-static struct serving g_lte_by_sim[DIAG_SIM_COUNT] = {{
+static struct serving g_lte_by_sim[DIAG_SIM_STATES] = {{
+    .rat = "LTE", .pci = NA_I, .arfcn = -1, .rsrp = NA_F, .rsrq = NA_F, .rssi = NA_F, .sinr = NA_F,
+    .tac = -1, .mcc = -1, .mnc = -1, .bw_mhz = -1,
+}, {
     .rat = "LTE", .pci = NA_I, .arfcn = -1, .rsrp = NA_F, .rsrq = NA_F, .rssi = NA_F, .sinr = NA_F,
     .tac = -1, .mcc = -1, .mnc = -1, .bw_mhz = -1,
 }, {
     .rat = "LTE", .pci = NA_I, .arfcn = -1, .rsrp = NA_F, .rsrq = NA_F, .rssi = NA_F, .sinr = NA_F,
     .tac = -1, .mcc = -1, .mnc = -1, .bw_mhz = -1,
 }};
-static struct serving g_nr_by_sim[DIAG_SIM_COUNT] = {{
+static struct serving g_nr_by_sim[DIAG_SIM_STATES] = {{
+    .rat = "NR", .pci = NA_I, .arfcn = -1, .rsrp = NA_F, .rsrq = NA_F, .rssi = NA_F, .sinr = NA_F,
+    .tac = -1, .mcc = -1, .mnc = -1, .bw_mhz = -1,
+}, {
     .rat = "NR", .pci = NA_I, .arfcn = -1, .rsrp = NA_F, .rsrq = NA_F, .rssi = NA_F, .sinr = NA_F,
     .tac = -1, .mcc = -1, .mnc = -1, .bw_mhz = -1,
 }, {
@@ -351,11 +359,19 @@ static struct serving g_nr_by_sim[DIAG_SIM_COUNT] = {{
 /* JSON helpers */
 /* Keep the maximum collector JSON line within the Android reader's 8 KiB limit. */
 struct jb { char b[8192]; int n; };
+static void jb_subscription(struct jb *j, int sim) {
+    int verified = sim >= 0 && sim < DIAG_SIM_COUNT;
+    j->n += snprintf(j->b + j->n, sizeof(j->b) - (size_t)j->n,
+                     ",\"sim\":%d,\"dci_source\":\"%s\"", verified ? sim + 1 : 0,
+                     verified ? "tagged" : "untagged");
+    if (verified)
+        j->n += snprintf(j->b + j->n, sizeof(j->b) - (size_t)j->n,
+                         ",\"dci_extended\":true,\"subscription_id\":%d", sim + 1);
+}
 static void jb_init(struct jb *j, const char *type) {
     long long t = (long long)pkt_now_ms();
     j->n = snprintf(j->b, sizeof(j->b), "{\"t\":%lld,\"type\":\"%s\"", t, type);
-    if (g_in_rec && g_sim_tags)
-        j->n += snprintf(j->b + j->n, sizeof(j->b) - (size_t)j->n, ",\"sim\":%d", g_cur_sim + 1);
+    if (g_in_rec) jb_subscription(j, g_cur_sim);
 }
 static void jb_add(struct jb *j, const char *fmt, ...) {
     if (j->n >= (int)sizeof(j->b) - 2) return;
@@ -580,8 +596,8 @@ static double q7(uint32_t v) {
 /* Recent measurement-report triggers, kept so a following handover can be
    attributed to the report whose best neighbor it switched to. */
 struct mr_recent { int rat; int meas; int best_pc; long long t; };
-static struct mr_recent g_mr_recent_by_sim[DIAG_SIM_COUNT][8];
-static int g_mr_head_by_sim[DIAG_SIM_COUNT];
+static struct mr_recent g_mr_recent_by_sim[DIAG_SIM_STATES][8];
+static int g_mr_head_by_sim[DIAG_SIM_STATES];
 #define g_mr_recent (g_mr_recent_by_sim[g_cur_sim])
 #define g_mr_head (g_mr_head_by_sim[g_cur_sim])
 
@@ -927,8 +943,8 @@ static uint64_t meas_config_fingerprint(int nr, const struct sd_meas_config *m) 
    network asked the UE to measure (A1-A6 / B1-B2 thresholds, hysteresis, TTT
    and the A3/A6 offset). */
 static void emit_meas_config_events(int nr, const struct sd_meas_config *m) {
-    static uint64_t last_fingerprint[DIAG_SIM_COUNT][2];
-    static int have_fingerprint[DIAG_SIM_COUNT][2];
+    static uint64_t last_fingerprint[DIAG_SIM_STATES][2];
+    static int have_fingerprint[DIAG_SIM_STATES][2];
     if (!m->reports_present) return;
     uint64_t fp = meas_config_fingerprint(nr, m);
     if (have_fingerprint[g_cur_sim][nr] && fp == last_fingerprint[g_cur_sim][nr]) return;
@@ -988,7 +1004,7 @@ struct mr_out {
 
 /* Current MeasConfig applied by the network, kept across messages so a
    measurementReport can be matched to the trigger that defined it. */
-static struct sd_meas_config g_meas_cfg_by_sim[DIAG_SIM_COUNT][2];
+static struct sd_meas_config g_meas_cfg_by_sim[DIAG_SIM_STATES][2];
 #define g_meas_cfg (g_meas_cfg_by_sim[g_cur_sim])
 
 static void meas_state_apply(int nr, const struct sd_meas_config *src) {
@@ -1074,8 +1090,8 @@ static void emit_mr_trigger(int nr, const struct mr_out *mr) {
 /* Broadcast reselection parameters: emit one event per changed set of
    SIB3/5 (LTE) or SIB2/4/5 (NR) parameters, with the serving cell context. */
 static void emit_reselection_event(int nr, const struct sd_sib_info *sib, int pci) {
-    static uint64_t last_fingerprint[DIAG_SIM_COUNT][2];
-    static int have_fingerprint[DIAG_SIM_COUNT][2];
+    static uint64_t last_fingerprint[DIAG_SIM_STATES][2];
+    static int have_fingerprint[DIAG_SIM_STATES][2];
     const struct sd_reselection *rs = &sib->resel;
     uint64_t fp = 1469598103934665603ULL ^ (uint64_t)(nr + 1) ^ ((uint64_t)sib->mask << 5);
     fp = fp * 31 + (uint64_t)rs->q_hyst + (rs->has_q_hyst ? 199 : 0);
@@ -1236,7 +1252,7 @@ struct signal_segments {
     long arfcn;
     int64_t updated;
 };
-static struct signal_segments g_signal_segments_by_sim[DIAG_SIM_COUNT][2][2];
+static struct signal_segments g_signal_segments_by_sim[DIAG_SIM_STATES][2][2];
 #define g_signal_segments (g_signal_segments_by_sim[g_cur_sim])
 
 static int join_signal_segments(int nr, int seg, int ch, int pci, long arfcn, int rbid,
@@ -2197,7 +2213,7 @@ static void parse_lte_b17f(const uint8_t *b, int n) {
    state still updates on every packet; the lte_meas JSON line is limited to one per cell every 500 ms with the mean
    RSRP/RSRQ/RSSI/SINR over the window. The raw QMDL keeps every packet. */
 struct lm_acc { int used, pci, cc, n, sinr_count; long earfcn; int64_t t_emit; double rsrp, rsrq, rssi, sinr; };
-static struct lm_acc g_lm_by_sim[DIAG_SIM_COUNT][16];
+static struct lm_acc g_lm_by_sim[DIAG_SIM_STATES][16];
 #define g_lm (g_lm_by_sim[g_cur_sim])
 static struct lm_acc *lm_get(int pci, long earfcn, int cc) {
     struct lm_acc *o = NULL;
@@ -2806,7 +2822,7 @@ static void nr_set_sinr(double v, const char *src, int prio, int pci) {
     snprintf(g_nr.sinr_src, sizeof(g_nr.sinr_src), "%s", src);
 }
 
-static int64_t g_snr_line_t_by_sim[DIAG_SIM_COUNT][8];
+static int64_t g_snr_line_t_by_sim[DIAG_SIM_STATES][8];
 #define g_snr_line_t (g_snr_line_t_by_sim[g_cur_sim])
 static int snr_throttle(int idx) {
     int64_t now = mono_ms();
@@ -2908,7 +2924,7 @@ static void parse_nr_b8d8(const uint8_t *b, int n) {
         int valid, invalid;
         double snr = snr_q10_max(b + 12, 4, 4, &valid, &invalid);
         if (!valid || snr < -23.0 || snr > 40.0) return;
-        static int64_t last_by_sim[DIAG_SIM_COUNT][16];
+        static int64_t last_by_sim[DIAG_SIM_STATES][16];
         int64_t *last = last_by_sim[g_cur_sim];
         int64_t now = mono_ms();
         if (last[carrier] && now - last[carrier] < 500) return;
@@ -2981,7 +2997,7 @@ static struct {
     int pci;
     long arfcn;
     uint32_t version;
-} g_pd_by_sim[DIAG_SIM_COUNT];
+} g_pd_by_sim[DIAG_SIM_STATES];
 #define g_pd_prev (g_pd_by_sim[g_cur_sim].prev)
 #define g_pd_base (g_pd_by_sim[g_cur_sim].base)
 #define g_pd_t (g_pd_by_sim[g_cur_sim].time)
@@ -3103,7 +3119,7 @@ struct lte_schedule_window {
     int pci, channel, version;
     struct lte_schedule_carrier carrier[8];
 };
-static struct lte_schedule_window g_lte_schedule_by_sim[DIAG_SIM_COUNT][LTE_SCHEDULE_KINDS];
+static struct lte_schedule_window g_lte_schedule_by_sim[DIAG_SIM_STATES][LTE_SCHEDULE_KINDS];
 #define g_lte_schedule (g_lte_schedule_by_sim[g_cur_sim])
 
 static void lte_schedule_emit(struct lte_schedule_window *window, enum lte_schedule_kind kind, int64_t now) {
@@ -3333,7 +3349,7 @@ struct lte_rank_window {
     struct lte_rank_acc cc[8];
 };
 
-static struct lte_rank_window g_lte_rank_by_sim[DIAG_SIM_COUNT];
+static struct lte_rank_window g_lte_rank_by_sim[DIAG_SIM_STATES];
 #define g_lte_rank (g_lte_rank_by_sim[g_cur_sim])
 
 static void lte_rank_emit(struct lte_rank_window *w, int64_t now) {
@@ -3404,7 +3420,7 @@ static void parse_lte_b126(const uint8_t *b, int n) {
     }
 }
 
-static struct { unsigned long long sig; int have_sig; int64_t emit_ms; } g_lte_ca_by_sim[DIAG_SIM_COUNT];
+static struct { unsigned long long sig; int have_sig; int64_t emit_ms; } g_lte_ca_by_sim[DIAG_SIM_STATES];
 #define g_lte_ca_sig (g_lte_ca_by_sim[g_cur_sim].sig)
 #define g_lte_ca_have_sig (g_lte_ca_by_sim[g_cur_sim].have_sig)
 #define g_lte_ca_emit_ms (g_lte_ca_by_sim[g_cur_sim].emit_ms)
@@ -3593,7 +3609,7 @@ static void parse_lte_csf(uint16_t code, const uint8_t *b, int n) {
     if (lebits(b, 8, 4) > 9 || g_lte.pci < 0 || g_lte.arfcn < 0 ||
         !g_lte.t_seen || mono_ms() - g_lte.t_seen > 3000) return;
     int cc = lebits(b, cc_bit, 4), cqi = lebits(b, cqi_bit, 4);
-    static struct { int64_t last[2][16]; int pci; long arfcn; } history[DIAG_SIM_COUNT];
+    static struct { int64_t last[2][16]; int pci; long arfcn; } history[DIAG_SIM_STATES];
     if (history[g_cur_sim].pci != g_lte.pci || history[g_cur_sim].arfcn != g_lte.arfcn) {
         memset(history[g_cur_sim].last, 0, sizeof(history[g_cur_sim].last));
         history[g_cur_sim].pci = g_lte.pci;
@@ -3769,7 +3785,7 @@ struct layer_snapshot {
     uint64_t bytes[LAYER_MAX_RECORDS];
     uint16_t bearer[LAYER_MAX_RECORDS];
 };
-static struct layer_snapshot g_nr_layer_by_sim[DIAG_SIM_COUNT][sizeof(NR_LAYER_LAYOUTS) / sizeof(NR_LAYER_LAYOUTS[0])];
+static struct layer_snapshot g_nr_layer_by_sim[DIAG_SIM_STATES][sizeof(NR_LAYER_LAYOUTS) / sizeof(NR_LAYER_LAYOUTS[0])];
 #define g_nr_layer (g_nr_layer_by_sim[g_cur_sim])
 
 static void layer_rate(struct layer_snapshot *previous, const struct layer_snapshot *next,
@@ -3844,7 +3860,7 @@ static const struct {
     { 0xB0B4,  1, 13, 8, 0xff, 253, 25, 4, 197,  3, 0, "PDCP", "UL" },
     { 0xB0B4,  1, 13, 8, 0xff, 293, 25, 8, 197, 26, 0, "PDCP", "UL" },
 };
-static struct layer_snapshot g_lte_layer_by_sim[DIAG_SIM_COUNT][sizeof(LTE_LAYER_LAYOUTS) / sizeof(LTE_LAYER_LAYOUTS[0])];
+static struct layer_snapshot g_lte_layer_by_sim[DIAG_SIM_STATES][sizeof(LTE_LAYER_LAYOUTS) / sizeof(LTE_LAYER_LAYOUTS[0])];
 #define g_lte_layer (g_lte_layer_by_sim[g_cur_sim])
 
 static void parse_lte_layer_stats(uint16_t code, const uint8_t *b, int n) {
@@ -3981,7 +3997,7 @@ static int lte_mac_legacy_bytes(uint16_t code, const uint8_t *b, int n, uint64_t
 }
 
 static void emit_lte_mac_control(const struct lte_mac_control *control, int64_t now) {
-    static struct { int pci; long earfcn; int64_t last[2]; } history[DIAG_SIM_COUNT];
+    static struct { int pci; long earfcn; int64_t last[2]; } history[DIAG_SIM_STATES];
     int pci = history[g_cur_sim].pci;
     long earfcn = history[g_cur_sim].earfcn;
     int64_t *last = history[g_cur_sim].last;
@@ -4028,7 +4044,7 @@ static void parse_lte_mac_tb(uint16_t code, const uint8_t *b, int n) {
         int version, pci;
         long earfcn;
     };
-    static struct lte_mac_window windows_by_sim[DIAG_SIM_COUNT][2];
+    static struct lte_mac_window windows_by_sim[DIAG_SIM_STATES][2];
     struct lte_mac_window *windows = windows_by_sim[g_cur_sim];
     int64_t now = pkt_now_ms();
     if (control.phr >= 0 || control.bsr_mask) emit_lte_mac_control(&control, now);
@@ -4069,7 +4085,7 @@ static int pos_fits(int off, int bits, int nbytes) { return off + bits <= nbytes
 
 /* --- 0xB8A7 NR5G ML1 CSF report (RI, CRI, CQI, carrier ID; v3.5 matched run3/run4 samples) ---
    The versioned walk lives in nr_csf_window.h and keeps one CQI/Rank window per carrier. */
-static struct nr_csf_window g_csf_by_sim[DIAG_SIM_COUNT];
+static struct nr_csf_window g_csf_by_sim[DIAG_SIM_STATES];
 #define g_csf (g_csf_by_sim[g_cur_sim])
 static void parse_nr_b8a7(const uint8_t *b, int n) {
     struct nr_csf_packet info;
@@ -4104,8 +4120,8 @@ static const struct b825_l B825_L[] = {
     { 0x30008, 72, 536, 544, 552, 26, 1, 1 }, { 0x30009, 72, 536, 544, 552, 26, 1, 1 }, { 0x3000a, 72, 536, 544, 552, 29, 1, 1 },
 };
 enum { B825_MAX_CELLS = 16, B825_KEY_BYTES = 128 + B825_MAX_CELLS * 128 };
-static char g_b825_last_by_sim[DIAG_SIM_COUNT][B825_KEY_BYTES];
-static int64_t g_b825_emitted_by_sim[DIAG_SIM_COUNT];
+static char g_b825_last_by_sim[DIAG_SIM_STATES][B825_KEY_BYTES];
+static int64_t g_b825_emitted_by_sim[DIAG_SIM_STATES];
 #define g_b825_last (g_b825_last_by_sim[g_cur_sim])
 #define g_b825_emitted (g_b825_emitted_by_sim[g_cur_sim])
 static void parse_nr_b825(const uint8_t *b, int n) {
@@ -4248,7 +4264,7 @@ static struct {
     int pci, bad, other_rnti;
     long arfcn;
     uint32_t version;
-} g_dl_by_sim[DIAG_SIM_COUNT];
+} g_dl_by_sim[DIAG_SIM_STATES];
 #define g_dl (g_dl_by_sim[g_cur_sim].cc)
 #define g_dl_t (g_dl_by_sim[g_cur_sim].time)
 #define g_dl_last (g_dl_by_sim[g_cur_sim].last)
@@ -4391,7 +4407,7 @@ static struct {
     uint32_t version;
     int pci;
     long arfcn;
-} g_ul_by_sim[DIAG_SIM_COUNT];
+} g_ul_by_sim[DIAG_SIM_STATES];
 #define g_ul (g_ul_by_sim[g_cur_sim].cc)
 #define g_ul_t (g_ul_by_sim[g_cur_sim].time)
 #define g_ul_ver (g_ul_by_sim[g_cur_sim].version)
@@ -4524,7 +4540,7 @@ static struct {
     uint32_t version;
     int pci, bad;
     long arfcn;
-} g_us_by_sim[DIAG_SIM_COUNT];
+} g_us_by_sim[DIAG_SIM_STATES];
 #define g_us (g_us_by_sim[g_cur_sim].cc)
 #define g_us_t (g_us_by_sim[g_cur_sim].time)
 #define g_us_ver (g_us_by_sim[g_cur_sim].version)
@@ -5133,12 +5149,12 @@ struct psi_st {
     char dnn[24];
     int qfi5qi[64];
 };
-static struct psi_st g_psi[2][16];   /* [SIM] */
+static struct psi_st g_psi[DIAG_SIM_STATES][16];
 struct ebi_st { int used, ims, qci, linked; };
-static struct ebi_st g_ebi[2][16];    /* [SIM] */
+static struct ebi_st g_ebi[DIAG_SIM_STATES][16];
 static void update_ims_bearer(const char *why) {
     int inferred = 0, established = 0;
-    for (int sim = 0; sim < 2; sim++)
+    for (int sim = 0; sim < DIAG_SIM_STATES; sim++)
     for (int i = 0; i < 16; i++) {
         if (g_psi[sim][i].used) {
             established |= g_psi[sim][i].ims == 1;
@@ -5875,7 +5891,7 @@ static void nr_statistics_reset(void) {
 static void *decode_worker(void *arg) {
     (void)arg;
     uint8_t tmp[DIAG_Q_SLOT];
-    struct diag_epoch_barrier nr_epochs[DIAG_SIM_COUNT] = {0};
+    struct diag_epoch_barrier nr_epochs[DIAG_SIM_STATES] = {0};
     /* Let cumulative snapshots through often enough to keep a PHY rate, without
        putting them ahead of signalling or ahead of a short run of CQI/TB samples. */
     int samples_since_cumulative = 0;
@@ -5908,7 +5924,7 @@ static void *decode_worker(void *arg) {
         uint16_t n = it.len;
         memcpy(tmp, it.data, n);
         uint64_t timestamp = n >= 12 ? rd64(tmp + 4) : 0;
-        int sim = it.sim < DIAG_SIM_COUNT ? it.sim : 0;
+        int sim = diag_sim_state(it.sim);
         struct diag_epoch_barrier *nr_epoch = &nr_epochs[sim];
         if (!high && !diag_epoch_allows(nr_epoch, timestamp)) {
             if (coalesced) diag_latest_drop_epoch(&g_latest, n);
@@ -5981,7 +5997,7 @@ static double ambr_mbps(const uint8_t *field) {
  * and plain 5GSM (0xB800/0xB801) for Release Command (0xD3) and Release
  * Complete (0xD4), which previously emitted 4 identical nas_release events.
  * Cleared on fresh session establishment (0xC2 / 0xC1 / 0xC5). */
-static int64_t g_last_nas_release_ms[2][2][16];   /* [NR?][SIM][session id] */
+static int64_t g_last_nas_release_ms[2][DIAG_SIM_STATES][16];
 static void emit_nas_release(int nr, int id) {
     int64_t now = mono_ms();
     int64_t *last = (id >= 0 && id < 16) ? &g_last_nas_release_ms[nr ? 1 : 0][g_cur_sim][id] : NULL;
@@ -6316,7 +6332,7 @@ static int nr_rach_ta(const uint8_t *body, int len) {
 static void handle_record(const uint8_t *rec, int len, int sim) {
     /* log record: len(2) code(2) ts(8) body */
     if (len < 12) return;
-    g_cur_sim = (sim >= 0 && sim < 2) ? sim : 0;
+    g_cur_sim = diag_sim_state(sim);
     g_sim_pkts[g_cur_sim]++;
     uint16_t code = rd16(rec + 2);
     const uint8_t *body = rec + 12;
@@ -6438,29 +6454,23 @@ static void on_log(unsigned char *ptr, int len) {
         atomic_fetch_add_explicit(&g_dci_bad_frames, 1, memory_order_relaxed);
         return;
     }
-    int pos = 0;
-    while (len - pos >= 12) {
-        /* With the extended header (diag_dci_set_version 1) every record is a
-           12-byte prefix [?4B][subscription 4B][0xFFFFFFFF] in front of the
-           standard log item; the length field then sits at +12. Records from
-           a router that ignored the request simply do not match. */
-        int ext = 0;
-        int sim = 0;
-        if (len - pos >= 24 && ptr[pos] == 0x98 && ptr[pos + 1] == 1 &&
-            (int32_t)rd32(ptr + pos + 8) == -1 &&
-            rd16(ptr + pos + 12) >= 12 &&
-            rd16(ptr + pos + 12) + 12 <= len - pos) {
-            int sub = (int)rd32(ptr + pos + 4);
-            ext = 12;
-            if (sub < 1 || sub > DIAG_SIM_COUNT) break;
-            sim = sub - 1;
-        }
-        int rl = rd16(ptr + pos + ext);
-        if (rl < 12 || rl > len - pos - ext) break;
-        const uint8_t *rec = ptr + pos + ext;
+    int pos = 0, parsed;
+    struct diag_log_view log;
+    while ((parsed = diag_log_next(ptr, len, &pos, &log)) > 0) {
+        int sim = log.sim;
+        int rl = log.len;
+        const uint8_t *rec = log.record;
         pthread_mutex_lock(&g_mu);
         qmdl_write_locked(rec, (uint16_t)rl);
         pthread_mutex_unlock(&g_mu);
+        if (log.extended && sim == DIAG_SIM_UNKNOWN) {
+            /* Keep the raw record, but do not mix unsupported subscriptions
+               with untagged state or discard later frames in this callback. */
+            atomic_fetch_add_explicit(&g_sim_unsupported_logs, 1, memory_order_relaxed);
+            continue;
+        }
+        atomic_fetch_add_explicit(log.extended ? &g_sim_tagged_logs : &g_sim_untagged_logs,
+                                  1, memory_order_relaxed);
         if (!g_dq_started || rl > DIAG_Q_SLOT) {
             pthread_mutex_lock(&g_mu);
             handle_record(rec, rl, sim);
@@ -6483,9 +6493,8 @@ static void on_log(unsigned char *ptr, int len) {
             pthread_cond_signal(&g_dq_cv);
             pthread_mutex_unlock(&g_dq_mu);
         }
-        pos += ext + rl;
     }
-    if (pos != len) atomic_fetch_add_explicit(&g_dci_bad_frames, 1, memory_order_relaxed);
+    if (parsed < 0) atomic_fetch_add_explicit(&g_dci_bad_frames, 1, memory_order_relaxed);
 }
 static void on_event(unsigned char *data, int len) {
     atomic_fetch_add_explicit(&g_event_callbacks, 1, memory_order_relaxed);
@@ -6526,10 +6535,10 @@ static void on_event(unsigned char *data, int len) {
         jb_init(&j, "event");
         if (event.extended) {
             atomic_fetch_add_explicit(&g_event_extended, 1, memory_order_relaxed);
-            jb_add(&j, ",\"dci_extended\":true,\"subscription_id\":%u", event.subscription);
-            if (event.sim) jb_add(&j, ",\"sim\":%u", event.sim);
-            else atomic_fetch_add_explicit(&g_event_unknown_subscription, 1, memory_order_relaxed);
-        }
+            jb_add(&j, ",\"dci_extended\":true,\"subscription_id\":%u,\"sim\":%u,\"dci_source\":\"%s\"",
+                   event.subscription, event.sim, event.sim ? "tagged" : "unsupported");
+            if (!event.sim) atomic_fetch_add_explicit(&g_event_unknown_subscription, 1, memory_order_relaxed);
+        } else jb_subscription(&j, DIAG_SIM_UNKNOWN);
         jb_add(&j, ",\"rat\":\"%s\",\"event\":\"%s\",\"msg\":\"%s\",\"display_msg\":\"%s\""
                    ",\"src\":\"EVENT\",\"event_id\":%u,\"payload_len\":%u"
                    ",\"time_raw\":%llu,\"time_bytes\":%u",
@@ -6545,7 +6554,7 @@ static void emit_serving_locked(const struct serving *s) {
     const int64_t now = mono_ms();
     if (!s->t_seen || now - s->t_seen > 20000) return;
     struct jb j; jb_init(&j, "serving");
-    if (g_sim_tags) jb_add(&j, ",\"sim\":%d", g_cur_sim + 1);
+    jb_subscription(&j, g_cur_sim);
     jb_add(&j, ",\"rat\":\"%s\",\"pci\":%d,\"seen_age_ms\":%lld", s->rat, s->pci,
            (long long)(now - s->t_seen));
     if (s->arfcn >= 0) jb_add(&j, ",\"arfcn\":%ld", s->arfcn);
@@ -6680,8 +6689,13 @@ static void emit_status_locked(const char *state, int rc) {
     }
     if (g_dci_setver_rc != -1) {
         jb_add(&j, ",\"dci_sim_tags\":%s,\"dci_setver_rc\":%d,\"dci_sim1_pkts\":%lu,\"dci_sim2_pkts\":%lu",
-               g_sim_tags ? "true" : "false", g_dci_setver_rc, g_sim_pkts[0], g_sim_pkts[1]);
+               g_sim_tags && atomic_load_explicit(&g_sim_tagged_logs, memory_order_relaxed) > 0 ? "true" : "false",
+               g_dci_setver_rc, g_sim_pkts[0], g_sim_pkts[1]);
     }
+    jb_add(&j, ",\"dci_untagged_logs\":%lu,\"dci_unsupported_subscription_logs\":%lu,\"dci_unknown_pkts\":%lu",
+           atomic_load_explicit(&g_sim_untagged_logs, memory_order_relaxed),
+           atomic_load_explicit(&g_sim_unsupported_logs, memory_order_relaxed),
+           g_sim_pkts[DIAG_SIM_UNKNOWN]);
     if (g_base_mask.count)
         jb_add(&j, ",\"dci_base_mask\":{\"requested\":%d,\"batch_rc\":%d,\"accepted\":%d}",
                g_base_mask.count, g_base_mask.batch_rc, g_base_mask.accepted);
@@ -7559,7 +7573,7 @@ int main(int argc, char **argv) {
            previous iteration's stall (if any) rides along in this line. */
         emit_status_locked("running", 0);
         int previous_sim = g_cur_sim;
-        for (g_cur_sim = 0; g_cur_sim < DIAG_SIM_COUNT; g_cur_sim++) {
+        for (g_cur_sim = 0; g_cur_sim < DIAG_SIM_STATES; g_cur_sim++) {
             emit_serving_locked(&g_lte);
             emit_serving_locked(&g_nr);
         }

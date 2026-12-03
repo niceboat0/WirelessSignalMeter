@@ -630,6 +630,14 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val status by viewModel.signal.collectAsStateWithLifecycle()
     val records by viewModel.signaling.collectAsStateWithLifecycle()
+    val selectedSim by SimSelection.target.collectAsStateWithLifecycle()
+    val simBindings by SimSelection.bindings.collectAsStateWithLifecycle()
+    val diagnosticSim = remember(selectedSim, simBindings, status.simTagged) {
+        SimSelection.diagnosticSim(status.simTagged)
+    }
+    val cardRecords = remember(records, selectedSim, diagnosticSim) {
+        records.filter { it.matchesSelectedSim(selectedSim, diagnosticSim) }
+    }
     val qmdl by viewModel.qmdl.collectAsStateWithLifecycle()
     DisposableEffect(Unit) {
         com.craxiom.networksurvey.util.FramePerformanceDiagnostics.tag("signaling")
@@ -650,7 +658,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     ) { uri ->
         if (uri != null) exportScope.launch {
             try {
-                viewModel.exportSignalingTranscript(uri)
+                viewModel.exportSignalingTranscript(uri, cardRecords)
                 Toast.makeText(context, R.string.diag_signal_exported, Toast.LENGTH_SHORT).show()
             } catch (_: Exception) {
                 Toast.makeText(context, R.string.diag_signal_export_failed, Toast.LENGTH_SHORT).show()
@@ -661,6 +669,11 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     var openedMessages by remember { mutableStateOf(emptyList<DiagRecord>()) }
     var openedIndex by remember { mutableStateOf(-1) }
     var linkedPacket by remember { mutableStateOf<DiagRecord?>(null) }
+    LaunchedEffect(selectedSim) {
+        openedMessages = emptyList()
+        openedIndex = -1
+        linkedPacket = null
+    }
     DisposableEffect(context) {
         val prefs = RootDiagPrefs.store(context)
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -671,9 +684,9 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    val visible = remember(records, workbench, filter, eventFilter, search, showPaging, showDiagnostics) {
+    val visible = remember(cardRecords, workbench, filter, eventFilter, search, showPaging, showDiagnostics) {
         val query = search.trim()
-        records.filter { record ->
+        cardRecords.filter { record ->
             val nas = record.data.optString("nested_nas").ifBlank {
                 record.data.optJSONObject("dedicatedNAS")?.optString("nas_message_type").orEmpty()
             }
@@ -708,7 +721,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     if (detail != null) {
         val parent = if (linkedPacket == null) {
             val relatedId = detail.data.optLong("related_message_id", -1)
-            records.firstOrNull { it.isPacket && it.id == relatedId }
+            cardRecords.firstOrNull { it.isPacket && it.id == relatedId }
         } else null
         val close = {
             if (linkedPacket != null) linkedPacket = null
@@ -724,10 +737,10 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
             onPrevious = if (linkedPacket == null && openedIndex < openedMessages.lastIndex) ({ openedIndex++ }) else null,
             onNext = if (linkedPacket == null && openedIndex > 0) ({ openedIndex-- }) else null,
             onRelatedPacket = parent?.let { ({ linkedPacket = it }) },
-            linkedMessages = if (detail.type == "process_event") detail.linkedMessages(records) else emptyList(),
+            linkedMessages = if (detail.type == "process_event") detail.linkedMessages(cardRecords) else emptyList(),
             missingLinks = if (detail.type == "process_event") {
                 val expected = detail.data.optJSONArray("message_ids")?.length() ?: 0
-                expected - detail.linkedMessages(records).size
+                expected - detail.linkedMessages(cardRecords).size
             } else 0,
             showPrivateFields = showPrivateFields,
             onShowPrivateFieldsChange = {
@@ -764,12 +777,12 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                         )
                         AppMenuItem(
                             title = stringResource(R.string.diag_clear_short),
-                            enabled = records.isNotEmpty(),
+                            enabled = cardRecords.isNotEmpty(),
                             onClick = { menuOpen = false; viewModel.clearSignaling() },
                         )
                         AppMenuItem(
                             title = stringResource(R.string.diag_signal_export),
-                            enabled = records.isNotEmpty(),
+                            enabled = cardRecords.isNotEmpty(),
                             onClick = {
                                 menuOpen = false
                                 signalingExporter.launch("wireless-signaling-${System.currentTimeMillis()}.txt")

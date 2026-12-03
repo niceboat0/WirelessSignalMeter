@@ -42,6 +42,9 @@ class RootDiagBackgroundCollectionTest {
     fun setUp() {
         Dispatchers.setMain(dispatcher)
         app = RuntimeEnvironment.getApplication()
+        SimSelection.init(app)
+        SimSelection.set(app, 0, null, 0, "")
+        SimSelection.updateBindings(null)
         RootDiagPrefs.store(app).edit().clear().putBoolean("background_collection", false).commit()
         RootDiagCollectorService.stop(app)
         RootDiagCollectorService.stopRequested.value = false
@@ -55,6 +58,8 @@ class RootDiagBackgroundCollectionTest {
         RootDiagCollectorService.stop(app)
         RootDiagCollectorService.stopRequested.value = false
         RootDiagPrefs.store(app).edit().clear().commit()
+        SimSelection.set(app, 0, null, 0, "")
+        SimSelection.updateBindings(null)
         Dispatchers.resetMain()
     }
 
@@ -177,6 +182,57 @@ class RootDiagBackgroundCollectionTest {
         process.emit("""{"type":"nas_mm","rat":"NR","sim":1,"state":"Deregistered"}""")
         advance(1000)
         assertEquals(2, model.signal.value.records.single { it.type == "nas_pdu" }.data.diagSim())
+    }
+
+    @Test
+    fun unknownModemSessionsNeverReplaceOrReleaseVerifiedSubscriptions() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        for (sim in 1..2) {
+            process.emit("""{"type":"nas_pdu","rat":"LTE","sim":$sim,"dci_source":"tagged","dci_extended":true,"subscription_id":$sim,"ebi":5,"apn":"data$sim","qci":9}""")
+        }
+        process.emit("""{"type":"nas_pdu","rat":"LTE","sim":0,"dci_source":"untagged","ebi":5,"apn":"unknown","qci":9}""")
+        advance(1000)
+        val before = model.signal.value.records.filter { it.type == "nas_pdu" }
+        assertEquals(setOf(0, 1, 2), before.map { it.data.diagSim() }.toSet())
+        assertEquals("data1", before.single { it.data.diagSim() == 1 }.data.optString("apn"))
+        process.emit("""{"type":"nas_release","rat":"LTE","sim":0,"dci_source":"untagged","ebi":5}""")
+        advance(1000)
+        val after = model.signal.value.records.filter { it.type == "nas_pdu" }
+        assertEquals(setOf(1, 2), after.map { it.data.diagSim() }.toSet())
+        assertEquals("data1", after.single { it.data.diagSim() == 1 }.data.optString("apn"))
+        assertEquals("data2", after.single { it.data.diagSim() == 2 }.data.optString("apn"))
+    }
+
+    @Test
+    fun replacingSubscriptionClearsOldRadioStateWithoutRestartingTheCollector() {
+        SimSelection.set(app, 1, 11, 2, "0:11,1:22")
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        process.emit("""{"type":"status","state":"running","pkts":10,"dci_sim1_pkts":10,"dci_sim2_pkts":0}""")
+        process.emit("""{"type":"serving","rat":"LTE","sim":1,"pci":10,"arfcn":100,"rsrp":-90,"seen_age_ms":0}""")
+        process.emit("""{"type":"nas_pdu","rat":"LTE","sim":1,"ebi":5,"apn":"old-card"}""")
+        advance(600)
+        assertTrue(model.signal.value.records.any { it.type == "serving" })
+        val epoch = SimSelection.target.value.epoch
+        SimSelection.set(app, 1, 12, 2, "0:12,1:22")
+        advance(600)
+        assertTrue(model.signal.value.records.isEmpty())
+        assertTrue(model.signal.value.subscriptionEpoch > epoch)
+        process.emit("""{"type":"status","state":"running","pkts":10,"dci_sim1_pkts":10,"dci_sim2_pkts":0}""")
+        process.emit("""{"type":"serving","rat":"LTE","sim":1,"pci":10,"arfcn":100,"rsrp":-90,"seen_age_ms":10000}""")
+        advance(600)
+        assertTrue(model.signal.value.records.none { it.type == "serving" })
+        assertEquals(null, model.signal.value.simReception[1]?.lastPacketAt)
+        process.emit("""{"type":"serving","rat":"LTE","sim":1,"pci":20,"arfcn":200,"rsrp":-80,"seen_age_ms":0}""")
+        advance(600)
+        assertEquals(20, model.signal.value.records.single { it.type == "serving" }.data.optInt("pci"))
+        assertEquals(1, collectors.size)
+        assertEquals(RootDiagStatus.Running, model.signal.value.status)
     }
 
     @Test

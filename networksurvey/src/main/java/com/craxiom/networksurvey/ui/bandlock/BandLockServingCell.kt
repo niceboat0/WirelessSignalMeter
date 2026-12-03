@@ -12,6 +12,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.craxiom.networksurvey.ui.rootdiag.DiagRecord
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagStatus
 import com.craxiom.networksurvey.ui.rootdiag.RootSignalState
+import com.craxiom.networksurvey.ui.rootdiag.diagSim
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -28,14 +29,21 @@ internal data class BandLockServingCell(
 
 internal class BandLockServingCellTracker {
     private var held: DiagRecord? = null
+    private var selectedSim: Int? = null
 
     fun select(signal: RootSignalState, radio: LockRadio, now: Long): BandLockServingCell? {
+        if (selectedSim != signal.selectedSim) {
+            selectedSim = signal.selectedSim
+            held = null
+        }
+        if (signal.selectedSim == -1) return null
         val rat = if (radio == LockRadio.Lte) "LTE" else "NR"
         fun DiagRecord.matches() = data.optString("rat") == rat &&
+            (signal.selectedSim == 0 || data.diagSim() == signal.selectedSim) &&
             data.optInt("pci", -1) in 0..radio.maxPci &&
             data.optInt("arfcn", -1) in 0..radio.maxChannel
         val fresh = signal.records.asSequence().filter {
-            it.type == "serving" && it.data.optString("rat") == rat &&
+            it.type == "serving" && it.matches() && it.id !in signal.cachedMeasureIds &&
                 now - it.receivedAt in 0..15_000 &&
                 it.data.optLong("seen_age_ms", 20_001) <= 15_000
         }.maxByOrNull { it.receivedAt }?.takeIf {
@@ -45,6 +53,7 @@ internal class BandLockServingCellTracker {
         // Preserve the existing 60 s grace period for sparse modem heartbeats.
         val record = fresh ?: held?.takeIf {
             signal.status == RootDiagStatus.Running && it.matches() &&
+                it.id !in signal.cachedMeasureIds &&
                 now - it.receivedAt in 0..60_000
         } ?: return null
         return BandLockServingCell(radio, record.data.optInt("arfcn"),

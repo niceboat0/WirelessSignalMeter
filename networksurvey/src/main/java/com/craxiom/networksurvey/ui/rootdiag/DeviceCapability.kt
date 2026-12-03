@@ -45,16 +45,20 @@ internal object DeviceCapabilities {
         supportedAbis.any { it == "arm64-v8a" }
 
     /**
-     * DIAG measurements have no reliable subscription id, so the per-SIM
-     * Android view stays primary whenever more than one SIM is active.
-     * Collection itself is not gated by this policy.
+     * The DIAG view is primary for a single SIM. With two SIMs it is only used
+     * when the collector's DCI extended header names each record's subscription
+     * (`simTagged`), because only then the view can switch between the cards;
+     * otherwise the per-SIM Android telephony view stays primary. Collection
+     * itself is never gated by this policy.
      */
     fun displayUsesDiag(
         simCount: Int,
         protocol: String?,
         diagLive: Boolean,
+        simTagged: Boolean = false,
+        simMappingReady: Boolean = true,
     ): Boolean {
-        if (simCount > 1) return false
+        if (simCount > 1 && (!simTagged || !simMappingReady)) return false
         return when (protocol) {
             "GSM", "UMTS", "CDMA" -> false
             "LTE", "NR" -> diagLive

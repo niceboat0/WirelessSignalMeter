@@ -9,7 +9,7 @@ int _vsnprintf(char *, size_t, const char *, va_list);
 #define vsnprintf _vsnprintf
 #define CHECK(condition) do { if (!(condition)) return __LINE__; } while (0)
 int _fltused;
-static int g_cur_sim, g_sim_tags, g_in_rec;
+static int g_cur_sim, g_in_rec;
 
 static int64_t clock_ms;
 static int64_t pkt_now_ms(void) { return clock_ms; }
@@ -27,7 +27,7 @@ static void unknown_layout(uint16_t code, uint32_t version, const uint8_t *data,
 
 #include "diag_epoch_util_under_test.inc"
 
-static struct { int pci; long arfcn; } serving_by_sim[DIAG_SIM_COUNT];
+static struct { int pci; long arfcn; } serving_by_sim[DIAG_SIM_STATES];
 #define g_nr (serving_by_sim[g_cur_sim])
 #include "diag_epoch_pdsch_under_test.inc"
 
@@ -51,7 +51,7 @@ static void pthread_cond_wait(int *condition, int *lock) {
 }
 
 static void handle_record(const uint8_t *record, int size, int sim) {
-    g_cur_sim = sim;
+    g_cur_sim = diag_sim_state(sim);
     uint16_t code = rd16(record + 2);
     clock_ms = (int64_t)rd64(record + 4);
     if (code == 0xB823) {
@@ -110,7 +110,7 @@ static void reset(void) {
     diag_q_init(&g_dq);
     diag_q_init(&g_dq_lo);
     diag_latest_init(&g_latest);
-    for (g_cur_sim = 0; g_cur_sim < DIAG_SIM_COUNT; g_cur_sim++) {
+    for (g_cur_sim = 0; g_cur_sim < DIAG_SIM_STATES; g_cur_sim++) {
         g_nr.pci = 10;
         g_nr.arfcn = 627264;
         nr_statistics_reset();
@@ -218,5 +218,39 @@ __declspec(dllexport) int test_diag_epoch_worker(void) {
     CHECK(emitted == 1 && g_pd_base[0].pbytes == 2000);
     g_cur_sim = 1;
     CHECK(g_pd_t == 1500 && g_pd_base[0].pbytes == 10000);
+    /* Untagged records have their own serving identity, epoch and counters. */
+    reset();
+    uint8_t unknown_cell[18] = {18, 0, 0x23, 0xB8};
+    put_le(unknown_cell + 4, 200, 8);
+    put_le(unknown_cell + 12, 99, 2);
+    put_le(unknown_cell + 14, 640000, 4);
+    CHECK(diag_q_push(&g_dq, unknown_cell, sizeof unknown_cell, DIAG_SIM_UNKNOWN));
+    CHECK(enqueue(0xB884, 100, 0, 0));
+    decode_worker(NULL);
+    CHECK(parsed == 2 && parsed_pci[0] == 99 && parsed_pci[1] == 10);
+    CHECK(g_dq_lo.stats.epoch_dropped == 0);
+    CHECK(serving_by_sim[0].pci == 10 && serving_by_sim[1].pci == 10);
+    CHECK(serving_by_sim[DIAG_SIM_UNKNOWN].pci == 99);
+    reset();
+    sim2_sample[0] = sizeof sim2_sample;
+    CHECK(diag_q_push(&g_dq_lo, sim2_sample, sizeof sim2_sample, DIAG_SIM_UNKNOWN));
+    CHECK(enqueue(0xB823, 200, 20, 635000));
+    decode_worker(NULL);
+    CHECK(parsed == 2 && parsed_time[1] == 100 && g_dq_lo.stats.epoch_dropped == 0);
+
+    reset();
+    CHECK(enqueue_pdsch(1000, 1));
+    decode_worker(NULL);
+    CHECK(enqueue_pdsch(1500, 10));
+    CHECK(diag_q_pop(&g_dq_lo, &queued));
+    memcpy(pdsch, queued.data, queued.len);
+    CHECK(diag_q_push(&g_dq_lo, pdsch, queued.len, DIAG_SIM_UNKNOWN));
+    decode_worker(NULL);
+    CHECK(g_cur_sim == DIAG_SIM_UNKNOWN && g_pd_t == 1500 && g_pd_base[0].pbytes == 10000);
+    g_cur_sim = 0;
+    CHECK(g_pd_t == 1000 && g_pd_base[0].pbytes == 1000);
+    CHECK(enqueue_pdsch(2000, 2));
+    decode_worker(NULL);
+    CHECK(g_cur_sim == 0 && g_pd_base[0].pbytes == 2000 && emitted == 1);
     return 0;
 }

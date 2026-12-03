@@ -13,6 +13,32 @@ class QmiLockCommandTest {
     private val ok = QmiLockOutcome.read(0, "VERDICT ok\n", "")
 
     @Test
+    fun simArgumentIsAppendedOnlyForDualSimSlots() {
+        val args = listOf("bands-set", lte, nr, "--mode", "nr")
+        assertEquals(args + listOf("--sim", "2"), QmiLockCommand.withSim(args, 2))
+        assertEquals(args + listOf("--sim", "1"), QmiLockCommand.withSim(args, 1))
+        assertEquals(args, QmiLockCommand.withSim(args, 0))
+        assertEquals(args, QmiLockCommand.withSim(args, 3))
+    }
+
+    @Test
+    fun sim1KeepsHistoricalBackendKeyAndSim2IsSeparate() {
+        val slot = QmiLockSlot(LockRadio.Nr, LockTarget.Cell)
+        assertEquals(slot.preferenceKey, slot.preferenceKey(0))
+        assertEquals(slot.preferenceKey, slot.preferenceKey(1))
+        assertEquals(slot.preferenceKey + "_sim2", slot.preferenceKey(2))
+    }
+
+    @Test
+    fun refusedSimBindIsReportedAndNotAccepted() {
+        val outcome = QmiLockOutcome.read(9, "STEP sim-bind=rejected(qmi_error=48) sim=2\nQMI bands-set fail=sim_bind\n", "bands-set")
+        assertFalse(outcome.accepted)
+        assertTrue(outcome.simBindFailed)
+        assertFalse(outcome.unavailableBeforeWrite)
+        assertFalse(ok.simBindFailed)
+    }
+
+    @Test
     fun nrLockPreservesTheReadBackLteMaskAndSwitchesRatInTheSameWrite() = runBlocking {
         val plan = requireNotNull(BandLockCommand.apply(LockRadio.Nr, LockTarget.Bands, "n1", "", "", 30).qmi)
         val steps = mutableListOf<List<String>>()

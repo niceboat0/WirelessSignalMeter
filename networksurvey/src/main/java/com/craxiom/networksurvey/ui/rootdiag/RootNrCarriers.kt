@@ -28,6 +28,8 @@ internal class RootNrCarriers {
     private var serving: Serving? = null
     private var config: Configuration? = null
     private var caState: CaSnapshot? = null
+    private data class PendingCa(val data: JSONObject, val base: Configuration, val time: Long, val observed: Long)
+    private var pendingCa: PendingCa? = null
     private var boundary = 0L
     private val scheduled = mutableMapOf<Int, Long>()
     private val powers = mutableMapOf<Int, Sample>()
@@ -42,6 +44,7 @@ internal class RootNrCarriers {
 
     private fun clear(time: Long) {
         config = null
+        pendingCa = null
         resetSamples()
         boundary = maxOf(boundary, time)
     }
@@ -120,7 +123,18 @@ internal class RootNrCarriers {
                 config = Configuration(rows, now, previous?.since?.takeIf { same } ?: time,
                     currentServing != null && rows.first().matches(currentServing.identity) &&
                         (anchorAge in 0..SERVING_MS ||
-                            (same && previous?.confirmed == true && anchorAge in 0..CONFIG_HOLD_MS)))
+                             (same && previous?.confirmed == true && anchorAge in 0..CONFIG_HOLD_MS)))
+                val pending = pendingCa
+                if (pending != null && (!same || now - pending.observed !in 0..CA_REORDER_MS)) {
+                    pendingCa = null
+                    // Only bridge an additive update of the same live carrier group.
+                    if (!same && config?.confirmed == true && previous != null &&
+                        previous.since == pending.base.since && previous.rows == pending.base.rows &&
+                        rows.size > previous.rows.size && rows.containsAll(previous.rows) &&
+                        time - pending.time in 0..CA_REORDER_MS && now - pending.observed in 0..CA_REORDER_MS) {
+                        applyCaState(pending.data, pending.observed, replay = true)
+                    }
+                }
             }
             "nr_meas", "nr_snr" -> {
                 val current = config ?: return
@@ -190,17 +204,20 @@ internal class RootNrCarriers {
     }
 
     /** A valid B9A7 packet supplements B825; it cannot create a serving cell or replace its config. */
-    fun acceptCaState(data: JSONObject, now: Long): String {
+    fun acceptCaState(data: JSONObject, now: Long): String = applyCaState(data, now, replay = false)
+
+    private fun applyCaState(data: JSONObject, now: Long, replay: Boolean): String {
         if (!data.verified("B9A7")) return "unverified"
         val current = config ?: return "no_configuration"
         val time = data.optLong("t")
         val received = data.optLong("received_time_ms")
-        if (time <= boundary || time < current.since || time < (caState?.time ?: 0L) ||
+        if (time <= boundary || (!replay && time < current.since) || time < (caState?.time ?: 0L) ||
             (received > 0 && received - time !in 0..MAX_PACKET_DELAY_MS)) return "stale"
         val rows = data.optJSONArray("cc") ?: return "invalid"
         if (rows.length() !in 0..16) return "invalid"
         val matched = mutableMapOf<Int, CarrierState>()
         val seen = mutableSetOf<Int>()
+        var missingSecondary = false
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: return "invalid"
             val cc = row.optInt("cc", -1)
@@ -212,8 +229,11 @@ internal class RootNrCarriers {
             val configured = current.rows.firstOrNull { it.carrier.index() == cc && it.matches(id) }
             if (configured == null) {
                 // Ignore unidentifiable placeholders, but never mix two active carrier groups.
-                if ((id.isValid && cc == 0) || (cc != 0 && (dl in 1..2 || ul in 1..2)))
-                    return "identity_mismatch"
+                if ((id.isValid && cc == 0) || (cc != 0 && (dl in 1..2 || ul in 1..2))) {
+                    if (cc == 0 || !id.isValid || current.rows.any { it.carrier.index() == cc })
+                        return "identity_mismatch"
+                    missingSecondary = true
+                }
                 continue
             }
             val band = row.optInt("band")
@@ -221,7 +241,15 @@ internal class RootNrCarriers {
                 configured.carrier.band() != "n$band") return "identity_mismatch"
             matched[cc] = CarrierState(decodeState(dl), decodeState(ul))
         }
+        if (missingSecondary) {
+            if (!replay && current.confirmed && matched.containsKey(0) && time >= (pendingCa?.time ?: 0L)) {
+                pendingCa = PendingCa(data, current, time, now)
+                return "pending_configuration"
+            }
+            return "identity_mismatch"
+        }
         if (matched.isEmpty() && rows.length() != 0) return "no_match"
+        if (time >= (pendingCa?.time ?: Long.MAX_VALUE)) pendingCa = null
         caState = CaSnapshot(matched, time, now)
         return if (matched.isEmpty()) "empty" else "matched"
     }
@@ -254,6 +282,7 @@ internal class RootNrCarriers {
         const val SERVING_MS = 10_000L
         const val CONFIG_HOLD_MS = 30_000L
         const val CA_STATE_MS = 15_000L
+        const val CA_REORDER_MS = 500L
         const val MAX_PACKET_DELAY_MS = 5_000L
         const val SCHEDULE_MS = 4_000L
         const val SIGNAL_MS = 5_000L

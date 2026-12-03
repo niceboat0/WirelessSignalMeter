@@ -105,6 +105,7 @@ import com.craxiom.networksurvey.ui.main.appbar.TitleBar
 import com.craxiom.networksurvey.services.NetworkSurveyService
 import com.craxiom.networksurvey.ui.cellular.model.ServingCellInfo
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
+import com.craxiom.networksurvey.ui.rootdiag.SimSelection
 import com.craxiom.networksurvey.ui.rootdiag.mapDiagNeighbors
 import com.craxiom.networksurvey.util.CoordConverter
 import com.craxiom.networksurvey.util.SignalGrade
@@ -131,7 +132,9 @@ fun BaiduTowerMapScreen(
     val scope = rememberCoroutineScope()
     val db = remember(context) { EngineeringParamDbHelper.getInstance(context.applicationContext) }
     val pointsDb = remember(context) { MapPointDbHelper.getInstance(context.applicationContext) }
-    val updates = rememberMapMeasurements(servingCellInfo, subscriptionId)
+    val selectedSim by SimSelection.target.collectAsStateWithLifecycle()
+    val selectedSubscription = selectedSim.subscriptionId ?: subscriptionId
+    val updates = rememberMapMeasurements(servingCellInfo, selectedSubscription, selectedSim.count == 1)
     val servingStation = remember(updates?.serving) { updates?.serving?.servingCell?.toStationInfo() }
     val rootSignal = rootDiag?.signal?.collectAsStateWithLifecycle()?.value
     val singleSim = remember(context, rootSignal?.status, updates?.serving?.subscriptionId) {
@@ -140,7 +143,8 @@ fun BaiduTowerMapScreen(
         }.getOrDefault(false)
     }
     val neighborCells = remember(rootSignal, singleSim, servingStation, updates?.neighbors) {
-        if (singleSim && servingStation != null) {
+        val mapped = rootSignal?.let { it.simTagged && it.selectedSim in 1..2 } == true
+        if ((singleSim || mapped) && servingStation != null) {
             rootSignal?.mapDiagNeighbors(servingStation) ?: updates?.neighbors.orEmpty()
         } else updates?.neighbors.orEmpty()
     }
@@ -826,21 +830,23 @@ internal fun Location.isRecent(): Boolean =
     SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos in 0..30_000_000_000L
 
 @Composable
-private fun rememberMapMeasurements(initial: ServingCellInfo?, subscription: Int?): MapMeasurements? {
+private fun rememberMapMeasurements(
+    initial: ServingCellInfo?,
+    subscription: Int?,
+    allowDefault: Boolean,
+): MapMeasurements? {
     val context = LocalContext.current.applicationContext
     val updates = remember(initial, subscription) {
         MutableStateFlow(initial?.takeIf { subscription == null || it.subscriptionId == subscription }
             ?.let { MapMeasurements(it, emptySet()) })
     }
-    LifecycleResumeEffect(context, updates) {
+    LifecycleResumeEffect(context, updates, allowDefault) {
         var service: NetworkSurveyService? = null
         val listener = object : ICellularSurveyRecordListener {
             override fun onCellularBatch(cellularGroup: List<CellularRecordWrapper>, subscriptionId: Int) {
                 val preferred = subscription ?: SubscriptionManager.getDefaultDataSubscriptionId()
                     .takeIf { SubscriptionManager.isValidSubscriptionId(it) }
-                if (preferred != null && subscriptionId != preferred &&
-                    subscriptionId != com.craxiom.networksurvey.services.controller.CellularController.DEFAULT_SUBSCRIPTION_ID
-                ) return
+                if (!mapSubscriptionMatches(preferred, subscriptionId, allowDefault)) return
                 val serving = cellularGroup.mapServingCell()
                 if (serving != null) {
                     val primary = serving.toStationInfo()
@@ -848,7 +854,7 @@ private fun rememberMapMeasurements(initial: ServingCellInfo?, subscription: Int
                         .filterNot { primary != null && it.pci == primary.pci && it.channel == primary.earfcn &&
                             it.isNr == (primary.networkType == "NR") }
                         .toSet()
-                    updates.value = MapMeasurements(ServingCellInfo(serving, subscriptionId), neighbors)
+                    updates.value = MapMeasurements(ServingCellInfo(serving, preferred ?: subscriptionId), neighbors)
                 } else if (preferred != null || updates.value?.serving?.subscriptionId == subscriptionId) {
                     updates.value = null
                 }
@@ -875,6 +881,10 @@ private fun rememberMapMeasurements(initial: ServingCellInfo?, subscription: Int
 }
 
 private data class MapMeasurements(val serving: ServingCellInfo, val neighbors: Set<MapNeighborCell>)
+
+internal fun mapSubscriptionMatches(preferred: Int?, incoming: Int, allowDefault: Boolean): Boolean =
+    preferred == incoming || allowDefault &&
+        incoming == com.craxiom.networksurvey.services.controller.CellularController.DEFAULT_SUBSCRIPTION_ID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

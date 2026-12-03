@@ -1,6 +1,7 @@
 #include "../../main/cpp/diag_queue.c"
 #include "../../main/cpp/diag_recovery.h"
 #include "../../main/cpp/diag_event.h"
+#include "../../main/cpp/diag_log.h"
 #include "../../main/cpp/diag_dci_health.h"
 #include "../../main/cpp/lte_nas_parameters.h"
 #include <string.h>
@@ -32,6 +33,9 @@ static int run_queue_tests(void) {
     diag_q_init(&q);
     CHECK(diag_q_push(&q, a, 8, 1));
     CHECK(diag_q_pop(&q, &it) && it.sim == 1);
+    CHECK(diag_q_push(&q, a, 8, DIAG_SIM_UNKNOWN));
+    CHECK(diag_q_pop(&q, &it) && it.sim == DIAG_SIM_UNKNOWN);
+    CHECK(!diag_q_push(&q, a, 8, DIAG_SIM_STATES));
 
     /* fill then drop */
     diag_q_init(&q);
@@ -252,16 +256,25 @@ static int run_queue_tests(void) {
     unsigned seen_sims = 0;
     while (diag_latest_pop(&latest, &it)) seen_sims |= 1u << it.sim;
     CHECK(seen_sims == 3);
-    /* Every cumulative code must fit for both SIMs at once. */
+    CHECK(diag_latest_push(&latest, 0xB888, a, sizeof a, 0));
+    CHECK(diag_latest_push(&latest, 0xB888, b, sizeof b, 1));
+    CHECK(diag_latest_push(&latest, 0xB888, a, sizeof a, DIAG_SIM_UNKNOWN));
+    CHECK(diag_latest_push(&latest, 0xB888, b, sizeof b, DIAG_SIM_UNKNOWN));
+    CHECK(diag_latest_count(&latest) == 3 && latest.superseded == 2);
+    seen_sims = 0;
+    while (diag_latest_pop(&latest, &it)) seen_sims |= 1u << it.sim;
+    CHECK(seen_sims == 7);
+    CHECK(!diag_latest_push(&latest, 0xB888, a, sizeof a, DIAG_SIM_STATES));
+    /* Every cumulative code fits for both subscriptions and the unknown lane. */
     diag_latest_init(&latest);
     unsigned cumulative_codes = 0;
     for (unsigned code = 0; code <= UINT16_MAX; code++) {
         if (!diag_code_coalesce((uint16_t)code)) continue;
         cumulative_codes++;
-        for (uint8_t sim = 0; sim < DIAG_SIM_COUNT; sim++)
+        for (uint8_t sim = 0; sim < DIAG_SIM_STATES; sim++)
             CHECK(diag_latest_push(&latest, (uint16_t)code, a, sizeof a, sim));
     }
-    CHECK(diag_latest_count(&latest) == cumulative_codes * DIAG_SIM_COUNT);
+    CHECK(diag_latest_count(&latest) == cumulative_codes * DIAG_SIM_STATES);
     CHECK(latest.dropped == 0 && latest.superseded == 0);
     diag_latest_init(&latest);
     diag_q_init(&lo);
@@ -270,6 +283,38 @@ static int run_queue_tests(void) {
     CHECK(diag_q_count(&lo) == DIAG_Q_SLOTS && lo.stats.dropped == 0);
     CHECK(!diag_q_push(&lo, a, 8, 0));
     CHECK(lo.stats.dropped == 1 && diag_latest_count(&latest) == 1);
+
+    /* Mixed DCI logs: ordinary, SIM 2, unsupported, then a valid SIM 1. */
+    uint8_t logs[] = {
+        12, 0, 0xc2, 0xb0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x98, 1, 0, 0, 2, 0, 0, 0, 0xff, 0xff, 0xff, 0xff,
+        12, 0, 0xc2, 0xb0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x98, 1, 0, 0, 7, 0, 0, 0, 0xff, 0xff, 0xff, 0xff,
+        12, 0, 0xc2, 0xb0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x98, 1, 0, 0, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff,
+        12, 0, 0xc2, 0xb0, 0, 0, 0, 0, 0, 0, 0, 0,
+    };
+    int log_pos = 0;
+    struct diag_log_view log;
+    CHECK(diag_log_next(logs, sizeof logs, &log_pos, &log) == 1);
+    CHECK(log.sim == DIAG_SIM_UNKNOWN && !log.extended);
+    CHECK(diag_log_next(logs, sizeof logs, &log_pos, &log) == 1);
+    CHECK(log.sim == 1 && log.subscription == 2 && log.extended);
+    CHECK(diag_log_next(logs, sizeof logs, &log_pos, &log) == 1);
+    CHECK(log.sim == DIAG_SIM_UNKNOWN && log.subscription == 7 && log.extended);
+    CHECK(diag_log_next(logs, sizeof logs, &log_pos, &log) == 1);
+    CHECK(log.sim == 0 && log.subscription == 1 && log.extended);
+    CHECK(diag_log_next(logs, sizeof logs, &log_pos, &log) == 0 && log_pos == (int)sizeof logs);
+    for (int cut = 1; cut < 24; cut++) {
+        log_pos = 0;
+        CHECK(diag_log_next(logs + 12, cut, &log_pos, &log) == -1);
+        CHECK(log_pos == 0);
+    }
+    /* A normal record whose little-endian size is 0x0198 is not extended. */
+    uint8_t long_log[408] = {0x98, 1, 0xc2, 0xb0};
+    log_pos = 0;
+    CHECK(diag_log_next(long_log, sizeof long_log, &log_pos, &log) == 1);
+    CHECK(log.len == sizeof long_log && !log.extended && log.sim == DIAG_SIM_UNKNOWN);
 
     uint8_t rar[12] = {24};
     rar[7] = 4;

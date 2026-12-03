@@ -204,6 +204,26 @@ static int open_service(uint32_t service, int *fd, struct sockaddr_qrtr *server)
     return 0;
 }
 
+static int read_sim_mapping(struct qp_sim_mapping *mapping) {
+    int fd = -1;
+    struct sockaddr_qrtr server;
+    if (open_service(QMI_UIM_SERVICE, &fd, &server)) {
+        printf("STEP sim-map=uim_unavailable\n");
+        return 0;
+    }
+    uint8_t buf[QMI_MAX];
+    int n = (int)qp_uim_get_card_status(buf, 899), reply = 0;
+    int error = qmi_exchange(fd, buf, n, &reply);
+    close(fd);
+    if (error || !qp_uim_sim_mapping(buf, (size_t)reply, mapping)) {
+        printf("STEP sim-map=%s\n", error ? strerror(error) : "unverified");
+        return 0;
+    }
+    printf("SIM_MAP primary_slot=%d secondary_slot=%d\n",
+        mapping->primary_slot, mapping->secondary_slot);
+    return 1;
+}
+
 /* Print decoded system selection preference TLVs (shared by bands-get and
  * post-SET readback so logs always show readable band lists and NR domains). */
 static void print_ssp_state(const char *tag, const uint8_t *buf, size_t len) {
@@ -345,7 +365,7 @@ static int readback_lte(int sd, uint32_t txn, uint8_t legacy[8], uint8_t ext[32]
     return 1;
 }
 
-static int run_lock_command(int argc, char **argv) {
+static int run_lock_command(int argc, char **argv, int sim) {
     const char *cmd = argv[1];
     const int need_dms = !strcmp(cmd, "bands-hw") || !strcmp(cmd, "bands-restore");
     const int need_nas = strcmp(cmd, "bands-hw") != 0;
@@ -359,6 +379,34 @@ static int run_lock_command(int argc, char **argv) {
         printf("QMI %s fail=lookup\n", cmd);
         if (dms >= 0) close(dms);
         return 3;
+    }
+    /* Resolve the Android-selected slot afresh before binding this NAS client.
+     * DMS capability is modem-wide; no write may guess primary == slot 1. */
+    if (need_nas && sim > 0) {
+        struct qp_sim_mapping mapping;
+        int subscription = read_sim_mapping(&mapping) ? qp_subscription_for_slot(&mapping, sim) : 0;
+        if (!subscription) {
+            printf("QMI %s fail=sim_bind\n", cmd);
+            close(sd);
+            if (dms >= 0) close(dms);
+            return 9;
+        }
+        uint8_t bind[QMI_MAX];
+        int bn = (int)qp_nas_bind_subscription(bind, 900, subscription);
+        int breply = 0;
+        int te = nas_exchange(sd, bind, bn, &breply);
+        uint16_t berr = 0;
+        enum qp_result br = te ? QP_MALFORMED : qp_read_result(bind, (size_t)breply, &berr);
+        if (br != QP_SUCCESS) {
+            if (te) printf("STEP sim-bind=transport_error:%s sim=%d\n", strerror(te), sim);
+            else if (br == QP_REJECTED) printf("STEP sim-bind=rejected(qmi_error=%u) sim=%d\n", (unsigned)berr, sim);
+            else printf("STEP sim-bind=malformed sim=%d\n", sim);
+            printf("QMI %s fail=sim_bind\n", cmd);
+            close(sd);
+            if (dms >= 0) close(dms);
+            return 9;
+        }
+        printf("STEP sim-bind=ok sim=%d subscription=%d\n", sim, subscription);
     }
 
     uint8_t buf[QMI_MAX];
@@ -529,6 +577,26 @@ static int run_lock_command(int argc, char **argv) {
                 (uint32_t)scs, (uint32_t)strtoul(argv[3], NULL, 0), nr_mask);
         }
     } else if (!strcmp(cmd, "cellnr-clear")) {
+        /* Most firmware rejects a type-2 clear while no NR lock is active, so
+         * read the lock first and report success without writing when it is
+         * already clear. A failed read still attempts the clear. */
+        n = (int)qp_nas_nr_lock_get(buf, 40);
+        int pre_reply = 0;
+        uint16_t pre_err = 0;
+        if (!nas_exchange(sd, buf, n, &pre_reply) &&
+            qp_read_result(buf, (size_t)pre_reply, &pre_err) == QP_SUCCESS) {
+            int type = qp_nr_lock_type(buf, (size_t)pre_reply);
+            printf("QMI cellnr-clear before_type=%d\n", type);
+            if (type == QP_NR_LOCK_NONE) {
+                printf("QMI cellnr-clear already_clear\n");
+                printf("VERDICT ok\n");
+                close(sd);
+                if (dms >= 0) close(dms);
+                return 0;
+            }
+        } else {
+            printf("QMI cellnr-clear before_type=unknown\n");
+        }
         n = (int)qp_nas_nr_lock_clear(buf, 1);
     } else {
         n = (int)qp_nas_nr_lock_get(buf, 1);
@@ -561,11 +629,27 @@ static int run_lock_command(int argc, char **argv) {
                 printf("\n");
             }
         } else {
-            if (qp_find_tlv(buf, (size_t)reply, QP_TLV_NR_TYPE, &v, &len) && len == 4)
-                printf("QMI cellnr type=%u\n", (unsigned)qp_read32(v));
-            if (qp_find_tlv(buf, (size_t)reply, QP_TLV_NR_PCI, &v, &len) && len >= 10)
+            /* 0x010F reply ids are one above the 0x010E SET ids. */
+            int type = qp_nr_lock_type(buf, (size_t)reply);
+            if (type >= 0) printf("QMI cellnr type=%d\n", type);
+            if (qp_find_tlv(buf, (size_t)reply, QP_TLV_NR_GET_PCI, &v, &len) && len >= 10)
                 printf("QMI cellnr pci=%u arfcn=%u scs_index=%u\n",
                     (unsigned)qp_read16(v), (unsigned)qp_read32(v + 6), (unsigned)qp_read32(v + 2));
+            if (qp_find_tlv(buf, (size_t)reply, QP_TLV_NR_GET_ARFCN, &v, &len) && len >= 1) {
+                printf("QMI cellnr arfcns=%u", (unsigned)v[0]);
+                for (unsigned i = 0; i < v[0] && 1u + i * 8u + 8u <= len; i++)
+                    printf(" %u:%u", (unsigned)qp_read32(v + 1 + i * 8), (unsigned)qp_read32(v + 5 + i * 8));
+                printf("\n");
+            }
+            if (qp_find_tlv(buf, (size_t)reply, QP_TLV_NR_GET_MULTI, &v, &len))
+                printf("QMI cellnr multi_pci len=%u\n", (unsigned)len);
+            if (qp_find_tlv(buf, (size_t)reply, QP_TLV_NR_GET_GNB, &v, &len) && len >= 1) {
+                printf("QMI cellnr gnbs=%u", (unsigned)v[0]);
+                for (unsigned i = 0; i < v[0] && 1u + i * 8u + 8u <= len; i++)
+                    printf(" %llu", (unsigned long long)qp_read32(v + 1 + i * 8) |
+                        ((unsigned long long)qp_read32(v + 5 + i * 8) << 32));
+                printf("\n");
+            }
         }
     }
     if (result == QP_SUCCESS && !strcmp(cmd, "bands-set")) {
@@ -634,7 +718,27 @@ int main(int argc, char **argv) {
         fprintf(stderr, "qmi-probe requires root.\n");
         return 1;
     }
-    if (argc >= 2 && is_lock_command(argv[1])) return run_lock_command(argc, argv);
+    /* "--sim N" (1 or 2) may appear anywhere; strip it so the command stays
+     * argv[1] and its own positional arguments are unchanged. */
+    int sim = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--sim") != 0) continue;
+        if (i + 1 >= argc || (strcmp(argv[i + 1], "1") != 0 && strcmp(argv[i + 1], "2") != 0)) {
+            printf("QMI fail=bad_sim\n");
+            return 2;
+        }
+        sim = argv[i + 1][0] - '0';
+        for (int j = i; j + 2 <= argc; j++) argv[j] = argv[j + 2];
+        argc -= 2;
+        break;
+    }
+    if (argc == 2 && !strcmp(argv[1], "sim-map")) {
+        struct qp_sim_mapping mapping;
+        int ok = read_sim_mapping(&mapping);
+        printf("VERDICT %s\n", ok ? "ok" : "fail");
+        return ok ? 0 : 9;
+    }
+    if (argc >= 2 && is_lock_command(argv[1])) return run_lock_command(argc, argv, sim);
     uint32_t service = argc >= 2 ? (uint32_t)strtoul(argv[1], NULL, 0) : QMI_NAS_SERVICE;
     printf("QMI probe: service 0x%x over QRTR\n", service);
 

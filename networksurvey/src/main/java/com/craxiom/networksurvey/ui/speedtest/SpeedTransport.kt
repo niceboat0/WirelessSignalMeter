@@ -5,6 +5,7 @@ import kotlinx.coroutines.*
 import okhttp3.CacheControl
 import okhttp3.Call
 import okhttp3.Credentials
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -21,7 +22,11 @@ import org.xmlpull.v1.XmlPullParser
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URI
+import java.net.UnknownHostException
 import java.time.Duration
 import java.util.Random
 import java.util.UUID
@@ -33,6 +38,29 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToLong
 
 internal enum class SpeedProtocol(val label: String) { HTTP("HTTP(S)"), WebDAV("WebDAV"), FTP("FTP") }
+
+/** Which address family a domain is dialled over (#82); an IP literal always uses its own family. */
+internal enum class IpFamily(val label: String) { AUTO("自动"), IPV4("IPv4"), IPV6("IPv6") }
+
+/**
+ * Keeps the addresses of [family], in resolver order. Throws when the domain has none, so a
+ * test forced to IPv6 never silently runs over IPv4.
+ */
+internal fun pickAddresses(host: String, addresses: List<InetAddress>, family: IpFamily): List<InetAddress> {
+    val kept = when (family) {
+        IpFamily.AUTO -> addresses
+        IpFamily.IPV4 -> addresses.filterIsInstance<Inet4Address>()
+        IpFamily.IPV6 -> addresses.filterIsInstance<Inet6Address>()
+    }
+    if (kept.isEmpty()) throw UnknownHostException(
+        if (family == IpFamily.AUTO) "无法解析 $host" else "$host 没有 ${family.label} 地址")
+    return kept
+}
+
+private val IP_LITERAL = Regex("^[0-9.]+$|:")
+
+/** True for `1.2.3.4` or an IPv6 literal (bracketed or bare); the family switch is ignored for these. */
+internal fun isIpLiteral(host: String) = IP_LITERAL.containsMatchIn(host.removePrefix("[").removeSuffix("]"))
 
 internal data class SpeedServer(
     val protocol: SpeedProtocol,
@@ -51,6 +79,8 @@ internal data class SpeedServer(
      * fall back through [timeout]. Slow FTP servers can take ~40 s to answer (#75).
      */
     val timeoutSeconds: Int = DEFAULT_SPEED_TIMEOUT_SECONDS,
+    /** Address family for a domain name (#82). */
+    val ipFamily: IpFamily = IpFamily.AUTO,
 ) {
     /** The timeout actually used, in seconds: blank means the default, others clamp to 10–120. */
     fun timeout(): Int = if (timeoutSeconds <= 0) DEFAULT_SPEED_TIMEOUT_SECONDS
@@ -98,6 +128,9 @@ internal data class SpeedServer(
 }
 
 internal const val DEFAULT_SPEED_TIMEOUT_SECONDS = 60
+/** Download and timed-upload length (#85: fast 5G links finished too quickly at 60 s max). */
+internal const val MIN_SPEED_SECONDS = 3
+internal const val MAX_SPEED_SECONDS = 300
 internal const val MIN_SPEED_TIMEOUT_SECONDS = 10
 internal const val MAX_SPEED_TIMEOUT_SECONDS = 120
 
@@ -106,7 +139,7 @@ internal const val MAX_SPEED_TIMEOUT_SECONDS = 120
  * connect that uses the full timeout before any data flows.
  */
 internal fun firstByteDeadlineSeconds(timeout: Int) = timeout + 20
-internal fun runDeadlineSeconds(timeout: Int) = 180 + timeout
+internal fun runDeadlineSeconds(timeout: Int, seconds: Int = 0) = 180 + timeout + seconds
 
 /** The host to dial: a URI keeps an IPv6 literal in brackets, a socket wants it bare. */
 internal fun URI.dialHost(): String = host.removePrefix("[").removeSuffix("]")
@@ -174,6 +207,9 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
         .connectTimeout(timeout.toLong(), TimeUnit.SECONDS)
         .readTimeout(timeout.toLong(), TimeUnit.SECONDS)
         .writeTimeout(timeout.toLong(), TimeUnit.SECONDS)
+        .dns(object : Dns {
+            override fun lookup(hostname: String) = pickAddresses(hostname, Dns.SYSTEM.lookup(hostname), server.ipFamily)
+        })
         .build()
 
     override fun close() {
@@ -263,7 +299,10 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
             ftp.setDataTimeout(Duration.ofSeconds(timeout.toLong()))
             ftp.controlEncoding = "UTF-8"
             ftp.setAutodetectUTF8(true)
-            ftp.connect(uri.dialHost(), if (uri.port >= 0) uri.port else 21)
+            val host = uri.dialHost()
+            val address = if (isIpLiteral(host)) InetAddress.getByName(host)
+                else pickAddresses(host, InetAddress.getAllByName(host).toList(), server.ipFamily).first()
+            ftp.connect(address, if (uri.port >= 0) uri.port else 21)
             checkOpen()
             ftp.soTimeout = timeout * 1_000
             if (!FTPReply.isPositiveCompletion(ftp.replyCode) ||
@@ -389,28 +428,54 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
     suspend fun upload(bytes: Long, streams: Int, report: (SpeedSample) -> Unit): SpeedResult =
         measure(streams, null, report) { index, running, count ->
             val size = bytes / streams + if (index < bytes % streams) 1 else 0
-            val path = server.upload().trimEnd('/') + "/wsm-speed-${UUID.randomUUID()}.bin"
-            val buffer = ByteArray(BUFFER_SIZE)
-            val random = Random(index.toLong() + System.nanoTime())
-            fun write(sink: (ByteArray, Int) -> Unit) {
-                var remaining = size
-                while (remaining > 0) {
-                    if (!running.get()) throw IOException("测速已停止")
-                    val amount = minOf(buffer.size.toLong(), remaining).toInt()
-                    random.nextBytes(buffer)
-                    sink(buffer, amount)
-                    count(amount)
-                    remaining -= amount
-                }
+            uploadFiles(index, size, abortOnStop = true, running, count) { false }
+        }
+
+    /**
+     * Uploads for [seconds] (#85): each stream keeps uploading temporary files of [segmentBytes]
+     * and deleting them. When time is up no new file is started; the file in flight is finished
+     * and deleted (not counted) so nothing is left on the server.
+     */
+    suspend fun uploadFor(seconds: Int, segmentBytes: Long, streams: Int, report: (SpeedSample) -> Unit): SpeedResult =
+        measure(streams, seconds, report, drain = true) { index, running, count ->
+            uploadFiles(index, segmentBytes.coerceAtLeast(BUFFER_SIZE.toLong()), abortOnStop = false, running, count) {
+                running.get()
             }
-            when (server.protocol) {
-                SpeedProtocol.FTP -> ftp {
+        }
+
+    /** Uploads one file of [size] bytes, then more while [again] says so, on one FTP session. */
+    private fun uploadFiles(
+        index: Int, size: Long, abortOnStop: Boolean, running: AtomicBoolean, count: (Int) -> Unit,
+        again: () -> Boolean,
+    ) {
+        val buffer = ByteArray(BUFFER_SIZE)
+        val random = Random(index.toLong() + System.nanoTime())
+        fun write(sink: (ByteArray, Int) -> Unit) {
+            var remaining = size
+            while (remaining > 0) {
+                if (abortOnStop && !running.get()) throw IOException("测速已停止")
+                if (closed.get()) throw IOException("测速已停止")
+                val amount = minOf(buffer.size.toLong(), remaining).toInt()
+                random.nextBytes(buffer)
+                sink(buffer, amount)
+                if (running.get()) count(amount)
+                remaining -= amount
+            }
+        }
+        fun nextPath() = server.upload().trimEnd('/') + "/wsm-speed-${UUID.randomUUID()}.bin"
+        when (server.protocol) {
+            SpeedProtocol.FTP -> ftp {
+                do {
+                    val path = nextPath()
                     val output = it.storeFileStream(path) ?: throw IOException("FTP 上传失败（${it.replyCode}）")
                     stream(output) { sink -> write { buffer, amount -> sink.write(buffer, 0, amount) } }
                     if (!it.completePendingCommand()) throw IOException("FTP 上传未确认（${it.replyCode}）")
                     if (!it.deleteFile(path)) throw IOException("上传已完成，服务器拒绝清理测速临时文件")
-                }
-                SpeedProtocol.WebDAV -> {
+                } while (again())
+            }
+            SpeedProtocol.WebDAV -> do {
+                val path = nextPath()
+                run {
                     val url = server.dav(path)
                     val body = object : RequestBody() {
                         override fun contentType() = binary
@@ -426,12 +491,13 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
                         if (!it.isSuccessful && it.code != 404) throw IOException("上传已完成，服务器拒绝清理测速临时文件")
                     }
                 }
-                SpeedProtocol.HTTP -> throw IOException("HTTP 文件直链只提供下载测速")
-            }
+            } while (again())
+            SpeedProtocol.HTTP -> throw IOException("HTTP 文件直链只提供下载测速")
         }
+    }
 
     private suspend fun measure(
-        streams: Int, seconds: Int?, report: (SpeedSample) -> Unit,
+        streams: Int, seconds: Int?, report: (SpeedSample) -> Unit, drain: Boolean = false,
         transfer: (Int, AtomicBoolean, (Int) -> Unit) -> Unit,
     ): SpeedResult = coroutineScope {
         val bytes = AtomicLong()
@@ -457,6 +523,7 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
         var previousTime = started
         var previousBytes = 0L
         var peak = 0L
+        var finishedAt: Long
         try {
             while (true) {
                 delay(300)
@@ -471,19 +538,25 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
                 if (seconds != null && firstByte.get() > 0 && (now - firstByte.get()) / 1e9 >= seconds) break
                 if ((seconds == null && error.get() != null) ||
                     (firstByte.get() == 0L && (now - started) / 1e9 >= firstByteDeadlineSeconds(timeout)) ||
-                    (now - started) / 1e9 >= runDeadlineSeconds(timeout)) {
+                    (now - started) / 1e9 >= runDeadlineSeconds(timeout, seconds ?: 0)) {
                     throw error.get() ?: IOException("测速超时")
                 }
             }
         } finally {
+            finishedAt = System.nanoTime()
             running.set(false)
+            // A timed upload finishes and deletes the file in flight before the sockets close.
+            // Explicit cancellation closes immediately rather than waiting for the cleanup timeout.
+            if (drain && currentCoroutineContext().isActive) withContext(NonCancellable) {
+                withTimeoutOrNull(timeout * 1_000L) { tasks.joinAll() }
+            }
             withContext(Dispatchers.IO + NonCancellable) { close() }
         }
         tasks.awaitAll()
         val count = bytes.get()
         error.get()?.let { throw it }
         if (count == 0L) throw IOException("未收到有效的测速数据")
-        val end = if (seconds != null && (System.nanoTime() - firstByte.get()) / 1e9 >= seconds) {
+        val end = if (seconds != null && (finishedAt - firstByte.get()) / 1e9 >= seconds) {
             firstByte.get() + seconds * 1_000_000_000L
         } else lastByte.get()
         val duration = (end - firstByte.get()) / 1e9

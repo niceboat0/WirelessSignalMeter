@@ -8,6 +8,7 @@
 #include <stdio.h>
 #endif
 #include "../../main/cpp/diag_event.h"
+#include "../../main/cpp/diag_queue.h"
 #include "../../main/cpp/diag_recovery.h"
 #include "../../main/cpp/diag_dci_health.h"
 
@@ -65,7 +66,7 @@ typedef long long ssize_t;
 typedef struct { int si_code, si_int; } siginfo_t;
 struct sigaction { void (*sa_sigaction)(int, siginfo_t *, void *); int sa_flags, sa_mask; };
 struct timespec { long long tv_sec, tv_nsec; };
-static int g_mu, errno, g_stop, g_cur_sim, g_in_rec, g_sim_tags;
+static int g_mu, errno, g_stop, g_cur_sim, g_in_rec;
 static atomic_int g_diag_recovery_attempts;
 static atomic_int g_diag_recovery_last_rc;
 static atomic_llong g_diag_recovery_last_ms, g_diag_recovery_silent_ms;
@@ -327,11 +328,13 @@ DCI_EXPORT int test_diag_dci(void) {
     atomic_store(&g_events_enabled, 1);
     on_event(events, sizeof events);
     CHECK(emitted_count == 2 && atomic_load(&g_event_packets) == 2);
-    CHECK(!contains(emitted[0], "\"sim\":") && contains(emitted[1], "\"sim\":2"));
+    CHECK(contains(emitted[0], "\"sim\":0") && contains(emitted[0], "\"dci_source\":\"untagged\""));
+    CHECK(contains(emitted[1], "\"sim\":2") && contains(emitted[1], "\"dci_source\":\"tagged\""));
     events[17] = 7;
     emitted_count = 0;
     on_event(events, sizeof events);
-    CHECK(emitted_count == 2 && !contains(emitted[1], "\"sim\":") && contains(emitted[1], "\"subscription_id\":7"));
+    CHECK(emitted_count == 2 && contains(emitted[1], "\"sim\":0") && contains(emitted[1], "\"subscription_id\":7"));
+    CHECK(contains(emitted[1], "\"dci_source\":\"unsupported\""));
     CHECK(atomic_load(&g_event_unknown_subscription) == 1);
     on_event(events, sizeof events - 1);
     CHECK(atomic_load(&g_event_packets) == 4 && atomic_load(&g_event_bad_frames) == 1);

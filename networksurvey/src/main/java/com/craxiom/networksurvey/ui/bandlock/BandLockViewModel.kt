@@ -8,6 +8,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.craxiom.networksurvey.BuildConfig
 import com.craxiom.networksurvey.R
+import com.craxiom.networksurvey.ui.rootdiag.SimSelection
+import com.craxiom.networksurvey.ui.rootdiag.SimTarget
 import com.craxiom.networksurvey.util.AppLogger
 import com.craxiom.networksurvey.util.DeviceSoc
 import com.craxiom.networksurvey.util.DiagJournal
@@ -33,6 +35,8 @@ internal data class QmiLockState(
     val result: String? = null,
     val backends: Map<QmiLockSlot, LockBackend> = emptyMap(),
     val pendingDiagFallback: BandLockCommand? = null,
+    /* SIM the QMI commands are bound to: 1/2, or 0 for the modem default. */
+    val sim: Int = 0,
 )
 internal data class BandLockState(
     val availability: LockAvailability = LockAvailability.Unchecked,
@@ -61,11 +65,17 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
     )
     private var collectorProved = false
     private val backendPreferences = app.getSharedPreferences("band_lock_backend", 0)
-    private val qmiMutable = MutableStateFlow(QmiLockState(backends = loadBackends()))
+    /* Lock target SIM: 1/2 on dual SIM (the signal page's top-right button), 0 = modem default.
+       Only changed between operations so one run never spans two cards. */
+    private var activeTarget = SimSelection.run { init(application); target.value }
+    private val activeSim get() = activeTarget.slot
+    private val qmiMutable = MutableStateFlow(QmiLockState(backends = loadBackends(), sim = activeSim))
     val qmi = qmiMutable.asStateFlow()
-    internal var qmiRunner: QmiLockRunner = QmiLockRunner {
-        File(app.applicationInfo.nativeLibraryDir, "libwireless_qmi_probe.so")
-    }
+    internal var qmiRunner: QmiLockRunner = QmiLockRunner(
+        helper = { File(app.applicationInfo.nativeLibraryDir, "libwireless_qmi_probe.so") },
+        sim = { activeSim },
+        targetIsValid = { activeTarget.isActive(app) },
+    )
     internal var commandRunner: BandLockCommandRunner = BandLockHelperSession(
         helper = { File(app.applicationInfo.nativeLibraryDir, "libwireless_band_lock.so") },
         directory = ::backupDirectory,
@@ -125,17 +135,32 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
     private fun loadBackends(): Map<QmiLockSlot, LockBackend> = buildMap {
         for (radio in LockRadio.entries) for (target in LockTarget.entries) {
             val slot = QmiLockSlot(radio, target)
-            val backend = backendPreferences.getString(slot.preferenceKey, null)
+            val backend = backendPreferences.getString(slot.preferenceKey(activeSim), null)
             LockBackend.entries.firstOrNull { it.name == backend }?.let { put(slot, it) }
         }
     }
 
+    /** Follow the shared SIM selection; ignored while an operation is running. */
+    internal fun selectSim(target: SimTarget) {
+        if (target == activeTarget || qmiMutable.value.busy || mutableState.value.busy) return
+        activeTarget = target
+        mutableState.update { it.copy(appliedMode = null, result = null) }
+        qmiMutable.update {
+            it.copy(backends = loadBackends(), availability = LockAvailability.Unchecked,
+                result = null, pendingDiagFallback = null, sim = activeSim)
+        }
+    }
+
+    /* The DIAG/NV route cannot address a verified subscription on dual SIM. */
+    private val diagAllowed: Boolean get() = activeTarget.count <= 1 && activeSim != 2
+
     private suspend fun rememberBackend(slot: QmiLockSlot?, backend: LockBackend?) {
         if (slot == null || qmiMutable.value.backends[slot] == backend) return
+        val key = slot.preferenceKey(activeSim)
         withContext(Dispatchers.IO) {
             val editor = backendPreferences.edit()
-            if (backend == null) editor.remove(slot.preferenceKey)
-            else editor.putString(slot.preferenceKey, backend.name)
+            if (backend == null) editor.remove(key)
+            else editor.putString(key, backend.name)
             // Persist before sending so that an unconfirmed write can still be cleared after a crash.
             check(editor.commit()) { "Could not save lock backend" }
         }
@@ -151,12 +176,12 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
         beforeDiag: (suspend () -> Boolean)? = null,
         afterDiag: (() -> Unit)? = null,
     ) {
-        if (preferDiag) {
+        if (preferDiag && diagAllowed) {
             refresh(collectorRunning, beforeDiag, afterDiag)
         } else {
             qmiRun("probe", onUnavailable = {
                 refresh(collectorRunning, beforeDiag, afterDiag)
-            }) { step ->
+            }.takeIf { diagAllowed }) { step ->
                 QmiLockExecution(step(QmiLockCommand.probe()))
             }
         }
@@ -188,13 +213,13 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
             return
         }
         val previous = plan.slot?.let(backends::get)
-        val fallback = legacy.takeIf { plan.allowsDiagFallback() }
+        val fallback = legacy.takeIf { plan.allowsDiagFallback() && diagAllowed }
         qmiRun(
             command.arguments.first(),
             plan.mode,
             R.string.lock_accepted,
             onUnavailable = fallback,
-            rejectedFallback = command.takeIf { plan.allowsDiagFallback() },
+            rejectedFallback = command.takeIf { plan.allowsDiagFallback() && diagAllowed },
         ) { step ->
             val result = plan.execute(beforeWrite = { rememberBackend(plan.slot, LockBackend.Qmi) }, run = step)
             if (!result.outcome.accepted) {
@@ -258,7 +283,7 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
                 .put("run_id", started).put("operation", operation).put("stage", stage)
                 .put("detail", detail).put("t", System.currentTimeMillis()))
         }
-        report("start", "model=${Build.MODEL} soc=${DeviceSoc.model} api=${Build.VERSION.SDK_INT}")
+        report("start", "model=${Build.MODEL} soc=${DeviceSoc.model} api=${Build.VERSION.SDK_INT} sim=$activeSim")
         mutableState.update { it.copy(result = null) }
         qmiMutable.update { it.copy(busy = true, result = null, pendingDiagFallback = null) }
         viewModelScope.launch {
@@ -270,7 +295,10 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
                     report("qmi_command", "command=$name mode=$requestedMode")
                     qmiRunner.run(args).also { step ->
                         report("qmi_result", "command=$name exit=${step.exit} verdict=${step.verdict} error=${step.errorCode}")
-                        step.output.lineSequence().filter { it.startsWith("QMI $name ") || it.startsWith("QMI readback ") }
+                        step.output.lineSequence().filter {
+                            it.startsWith("QMI $name ") || it.startsWith("QMI readback ") ||
+                                it.startsWith("STEP sim-bind=") || it.startsWith("SIM_MAP ") || it.startsWith("STEP sim-map=")
+                        }
                             .take(16).forEach { report("native", it.take(200)) }
                         qmiMutable.update { it.copy(log = (it.log + step.output).takeLast(8000)) }
                     }
@@ -321,6 +349,7 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
     private fun qmiResultMessage(outcome: QmiLockOutcome): String? = when {
         outcome.accepted -> null
         outcome.verdict == "unavailable" -> app.getString(R.string.lock_qmi_unavailable)
+        outcome.simBindFailed -> app.getString(R.string.lock_qmi_sim_bind_failed, activeSim)
         /* The modem accepted both the legacy and the extended LTE write but kept
            its previous mask, so the lock is not in effect. */
         outcome.output.contains("lte_not_applied") -> app.getString(R.string.lock_qmi_lte_not_applied)
@@ -348,6 +377,10 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
         val current = mutableState.value
         if (current.busy || qmiMutable.value.busy) return
         val kind = BandLockVerification.writeKind(command)
+        if (kind != LockWriteKind.Probe && !diagAllowed) {
+            mutableState.update { it.copy(result = R.string.lock_diag_sim2_unsupported) }
+            return
+        }
         val needsConfirmation = kind != LockWriteKind.Probe && current.availability != LockAvailability.Ready &&
             (current.availability == LockAvailability.Cached || confirmOnDemand)
         if (!needsConfirmation) {

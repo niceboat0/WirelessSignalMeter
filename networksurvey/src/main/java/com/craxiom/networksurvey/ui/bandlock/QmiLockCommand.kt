@@ -10,6 +10,21 @@ package com.craxiom.networksurvey.ui.bandlock
 internal object QmiLockCommand {
     fun probe(): List<String> = listOf("bands-get")
 
+    /**
+     * qmi-probe arguments for one SIM. `--sim N` makes the probe bind its NAS
+     * client to subscription N-1 (NAS 0x0045) before any request and fail
+     * closed if the bind is refused; 0 keeps the modem default subscription.
+     * The command stays first so outcome parsing is unchanged.
+     */
+    fun withSim(arguments: List<String>, sim: Int): List<String> =
+        if (sim in 1..2 && arguments.isNotEmpty()) arguments + listOf("--sim", sim.toString()) else arguments
+
+    /**
+     * Backend-memory key suffix per SIM. SIM 1 and the unbound default keep
+     * the historical key so existing single-SIM records stay valid.
+     */
+    fun simKeySuffix(sim: Int): String = if (sim == 2) "_sim2" else ""
+
     data class BandMasks(val lte: String?, val nr: String?)
 
     fun parseBandMasks(output: String): BandMasks = BandMasks(
@@ -102,6 +117,7 @@ internal enum class LockBackend { Qmi, Diag }
 
 internal data class QmiLockSlot(val radio: LockRadio, val target: LockTarget) {
     val preferenceKey: String get() = "${radio.argument}_${target.name}"
+    fun preferenceKey(sim: Int): String = preferenceKey + QmiLockCommand.simKeySuffix(sim)
 
     // The NR NAS clear command clears either the ARFCN or PCI lock.
     fun relatedQmiSlot(): QmiLockSlot? =
@@ -171,6 +187,8 @@ internal data class QmiLockOutcome(
     val unavailableBeforeWrite: Boolean = false,
 ) {
     val accepted: Boolean get() = exit == 0 && verdict == "ok"
+    /* The probe refused to run because the NAS client could not be bound to the selected SIM. */
+    val simBindFailed: Boolean get() = output.lineSequence().any { it.trim().endsWith(" fail=sim_bind") }
 
     companion object {
         private val errorPattern = Regex("qmi_error=(\\d+)")

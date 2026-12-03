@@ -13,6 +13,8 @@ import android.database.ContentObserver;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.telephony.CellIdentityNr;
 import android.telephony.CellInfo;
 import android.telephony.PhoneStateListener;
@@ -26,6 +28,7 @@ import android.telephony.TelephonyManager;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 
 import com.craxiom.networksurvey.R;
@@ -46,6 +49,7 @@ import com.craxiom.networksurvey.model.LogTypeState;
 import com.craxiom.networksurvey.model.NetworkTechnologyInfo;
 import com.craxiom.networksurvey.services.NetworkSurveyService;
 import com.craxiom.networksurvey.services.SurveyRecordProcessor;
+import com.craxiom.networksurvey.ui.rootdiag.SimSelection;
 import com.craxiom.networksurvey.util.AppLogger;
 import com.craxiom.networksurvey.util.AndroidLteSinrReader;
 import com.craxiom.networksurvey.util.CalculationUtils;
@@ -54,9 +58,14 @@ import com.craxiom.networksurvey.util.OperatorUtil;
 import com.craxiom.networksurvey.util.PreferenceUtils;
 import com.craxiom.networksurvey.util.TelephonyDiagnostics;
 import com.craxiom.networksurvey.util.TelephonyStateUtils;
+import com.craxiom.networksurvey.util.DiagJournal;
+
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +85,8 @@ public class CellularController extends AController
 {
     private static final int PING_RATE_MS = 10_000;
     public static final int DEFAULT_SUBSCRIPTION_ID = Integer.MAX_VALUE; // AKA SubscriptionManager.DEFAULT_SUBSCRIPTION_ID
+    public static final String SUBSCRIPTIONS_UPDATED = "CellularSubscriptionsUpdated";
+    private static final long SUBSCRIPTION_DEBOUNCE_MS = 350;
 
     private final AtomicBoolean cellularScanningActive = new AtomicBoolean(false);
     private final AtomicBoolean airplaneModeActive = new AtomicBoolean(false);
@@ -107,7 +118,20 @@ public class CellularController extends AController
     private final CdmaCsvLogger cdmaCsvLogger;
     private final GsmCsvLogger gsmCsvLogger;
     private final Map<Integer, PhoneStateListener> phoneStateListenerMap = new HashMap<>();
+    private final AtomicBoolean phoneStateListening = new AtomicBoolean(false);
+    private final Map<Integer, Long> lastAndroidReceiptLog = new HashMap<>();
+    private final Map<Integer, Integer> lastAndroidCellCounts = new HashMap<>();
     private BroadcastReceiver simBroadcastReceiver;
+    private BroadcastReceiver defaultDataReceiver;
+    private static final String DEFAULT_DATA_CHANGED = "android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED";
+    private SubscriptionManager subscriptionManager;
+    private SubscriptionManager.OnSubscriptionsChangedListener subscriptionsChangedListener;
+    private final AtomicBoolean destroyed = new AtomicBoolean(false);
+    private final AtomicInteger subscriptionGeneration = new AtomicInteger();
+    private final AtomicInteger staleSubscriptionCallbacks = new AtomicInteger();
+    private String subscriptionSnapshot;
+    private int defaultDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+    private final Runnable subscriptionRefresh = () -> refreshCellularScanningResources(false);
 
     private final AtomicBoolean phoneStateLoggingEnabled = new AtomicBoolean(false);
     private final AtomicBoolean phoneStateAutoStartedByCellular = new AtomicBoolean(false);
@@ -139,12 +163,33 @@ public class CellularController extends AController
     }
 
     @Override
-    public void onDestroy()
+    public synchronized void onDestroy()
     {
         // Sync on the cellularLoggingEnabled to ensure cleaning up resources (e.g. assigning null
         // to the surveyService) does not cause a NPE if logging is still being enabled or disabled.
         synchronized (cellularLoggingEnabled)
         {
+            destroyed.set(true);
+            cellularScanningActive.set(false);
+            cellularScanningTaskId.incrementAndGet();
+            subscriptionGeneration.incrementAndGet();
+            serviceHandler.removeCallbacks(subscriptionRefresh);
+            if (subscriptionManager != null && subscriptionsChangedListener != null)
+            {
+                try
+                {
+                    subscriptionManager.removeOnSubscriptionsChangedListener(subscriptionsChangedListener);
+                } catch (RuntimeException e)
+                {
+                    Timber.w(e, "Could not unregister subscription listener");
+                }
+                subscriptionsChangedListener = null;
+            }
+            if (defaultDataReceiver != null && surveyService != null)
+            {
+                surveyService.unregisterReceiver(defaultDataReceiver);
+                defaultDataReceiver = null;
+            }
             // Unregister the SIM broadcast receiver to prevent memory leak
             if (simBroadcastReceiver != null && surveyService != null)
             {
@@ -157,6 +202,8 @@ public class CellularController extends AController
             // clearing it breaks the reference chain even if framework binder stubs hold the callbacks
             synchronized (activeSubscriptionInfoListLock)
             {
+                stopPhoneStateListener();
+                stopCdrEvents();
                 unregisterScanCallbacks();
                 cellInfoCallbackMap.clear();
                 cellInfoListenerMap.clear();
@@ -228,7 +275,7 @@ public class CellularController extends AController
     {
         synchronized (activeSubscriptionInfoListLock)
         {
-            return Collections.unmodifiableList(activeSubscriptionInfoList);
+            return Collections.unmodifiableList(new ArrayList<>(activeSubscriptionInfoList));
         }
     }
 
@@ -540,7 +587,9 @@ public class CellularController extends AController
         {
             if (surveyService == null) return;
 
+            phoneStateListening.set(true);
             clearPhoneStateListeners();
+            final int generation = subscriptionGeneration.get();
 
             for (TelephonyManagerWrapper wrapper : telephonyManagerList)
             {
@@ -553,38 +602,45 @@ public class CellularController extends AController
                     // Looper.myLooper(), which needs to be run from a thread where the looper is prepared. The better option
                     // is to use the constructor that takes an executor service, but that is only supported in Android 10+.
                     serviceHandler.post(() -> {
-                        PhoneStateListener phoneStateListener = new PhoneStateListener()
+                        synchronized (activeSubscriptionInfoListLock)
                         {
-                            @Override
-                            public void onServiceStateChanged(ServiceState serviceState)
+                            if (!phoneStateListening.get() || !isCurrentSubscription(wrapper, generation)) return;
+                            PhoneStateListener phoneStateListener = new PhoneStateListener()
                             {
-                                boolean isInAirplaneMode = serviceState.getState() == ServiceState.STATE_POWER_OFF;
-                                airplaneModeActive.set(isInAirplaneMode);
-
-                                if (isPaused())
+                                @Override
+                                public void onServiceStateChanged(ServiceState serviceState)
                                 {
-                                    Timber.v("Service state changed but scanning is paused, ignoring");
-                                    return;
+                                    publishForSubscription(wrapper, generation, () -> {
+                                        if (!phoneStateListening.get()) return;
+                                        boolean isInAirplaneMode = serviceState.getState() == ServiceState.STATE_POWER_OFF;
+                                        updateAirplaneMode();
+
+                                        if (isPaused())
+                                        {
+                                            Timber.v("Service state changed but scanning is paused, ignoring");
+                                            return;
+                                        }
+
+                                        if (!isInAirplaneMode)
+                                        {
+                                            execute(() -> publishForSubscription(wrapper, generation, () ->
+                                                    surveyRecordProcessor.onServiceStateChanged(serviceState, wrapper.getTelephonyManager(), subscriptionId)));
+                                        }
+                                    });
                                 }
 
-                                // Don't process service state changes when in airplane mode
-                                if (!isInAirplaneMode)
+                                // We can't use this because you have to be a system app to get the READ_PRECISE_PHONE_STATE permission.
+                                // So this is unused for now, but maybe at some point in the future we can make use of it.
+                                /*@Override
+                                public void onRegistrationFailed(@NonNull CellIdentity cellIdentity, @NonNull String chosenPlmn, int domain, int causeCode, int additionalCauseCode)
                                 {
-                                    execute(() -> surveyRecordProcessor.onServiceStateChanged(serviceState, wrapper.getTelephonyManager(), subscriptionId));
-                                }
-                            }
+                                    execute(() -> surveyRecordProcessor.onRegistrationFailed(cellIdentity, domain, causeCode, additionalCauseCode, telephonyManager));
+                                }*/
+                            };
 
-                            // We can't use this because you have to be a system app to get the READ_PRECISE_PHONE_STATE permission.
-                            // So this is unused for now, but maybe at some point in the future we can make use of it.
-                            /*@Override
-                            public void onRegistrationFailed(@NonNull CellIdentity cellIdentity, @NonNull String chosenPlmn, int domain, int causeCode, int additionalCauseCode)
-                            {
-                                execute(() -> surveyRecordProcessor.onRegistrationFailed(cellIdentity, domain, causeCode, additionalCauseCode, telephonyManager));
-                            }*/
-                        };
-
-                        phoneStateListenerMap.put(subscriptionId, phoneStateListener);
-                        wrapper.getTelephonyManager().listen(phoneStateListener, PhoneStateListener.LISTEN_SERVICE_STATE);
+                            phoneStateListenerMap.put(subscriptionId, phoneStateListener);
+                            wrapper.getTelephonyManager().listen(phoneStateListener, PhoneStateListener.LISTEN_SERVICE_STATE);
+                        }
                     });
                 }
             }
@@ -593,6 +649,7 @@ public class CellularController extends AController
 
     public synchronized void stopPhoneStateListener()
     {
+        phoneStateListening.set(false);
         telephonyManagerList.forEach(wrapper -> {
             if (wrapper != null && surveyService != null)
             {
@@ -623,11 +680,13 @@ public class CellularController extends AController
      * receivers to be registered so that the cellular controller is ready to start scanning using the
      * {@link #startCellularRecordScanning()} method.
      */
-    public void initialize()
+    public synchronized void initialize()
     {
+        if (destroyed.get()) return;
         initializeCellularScanningResources();
 
         registerSimStateChangeReceiver();
+        registerSubscriptionsChangedListener();
     }
 
     /**
@@ -639,11 +698,16 @@ public class CellularController extends AController
      */
     public synchronized void initializeCellularScanningResources()
     {
+        refreshCellularScanningResources(true);
+    }
+
+    private synchronized void refreshCellularScanningResources(boolean force)
+    {
         // Ok, 3 synchronized keywords in one method is a bit much, but cellularLoggingEnabled is
         // used to make sure that surveyService won't be assigned null while we are using it.
         synchronized (cellularLoggingEnabled)
         {
-            if (surveyService == null) return;
+            if (surveyService == null || destroyed.get()) return;
 
             final TelephonyManager telephonyManager = (TelephonyManager) surveyService.getSystemService(Context.TELEPHONY_SERVICE);
 
@@ -653,9 +717,46 @@ public class CellularController extends AController
                 return;
             }
 
-            // Synchronizing the activeSubscriptionInfoListLock for all the telephony resources
+            SubscriptionManager manager = SubscriptionManager.from(surveyService.getApplicationContext());
+            boolean hasPhonePermission = ActivityCompat.checkSelfPermission(surveyService,
+                    Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
+            List<SubscriptionInfo> subscriptions = new ArrayList<>();
+            try
+            {
+                if (hasPhonePermission && manager != null)
+                {
+                    List<SubscriptionInfo> active = manager.getActiveSubscriptionInfoList();
+                    if (active != null) subscriptions.addAll(active);
+                }
+            } catch (RuntimeException e)
+            {
+                AppLogger.w("CellularScan", "Could not refresh subscriptions; keeping the current generation", e);
+                return;
+            }
+            subscriptions.removeIf(info -> info == null);
+            subscriptions.sort(Comparator.comparingInt(SubscriptionInfo::getSimSlotIndex)
+                    .thenComparingInt(SubscriptionInfo::getSubscriptionId));
+            String topology = subscriptions.stream()
+                    .map(info -> info.getSimSlotIndex() + ":" + info.getSubscriptionId())
+                    .sorted().collect(java.util.stream.Collectors.joining(","));
+            String snapshot = hasPhonePermission + ":" + topology;
+            int dataId = SubscriptionManager.getDefaultDataSubscriptionId();
+            boolean topologyChanged = !snapshot.equals(subscriptionSnapshot);
+            boolean dataChanged = dataId != defaultDataSubscriptionId;
+            if (!force && !topologyChanged)
+            {
+                if (dataChanged) publishSubscriptions(subscriptions, dataId, topology, false);
+                return;
+            }
+            boolean phoneStateWasEnabled = phoneStateListening.get();
+            boolean cdrWasEnabled = cdrStarted.get();
+            if (phoneStateWasEnabled) stopPhoneStateListener();
+            if (cdrWasEnabled) stopCdrEvents();
+
+            // A callback may already be queued when its Android listener is unregistered.
             synchronized (activeSubscriptionInfoListLock)
             {
+                final int generation = subscriptionGeneration.incrementAndGet();
                 // Clear the lists because this could be a re-initialization if the SIM state changes
                 unregisterScanCallbacks();
                 AndroidLteSinrReader.clear();
@@ -664,17 +765,12 @@ public class CellularController extends AController
                 cellInfoCallbackMap.clear();
                 cellInfoListenerMap.clear();
                 displayInfoCallbackMap.clear();
+                lastAndroidReceiptLog.clear();
+                lastAndroidCellCounts.clear();
 
-                SubscriptionManager subscriptionManager = SubscriptionManager.from(surveyService.getApplicationContext());
-                if (ActivityCompat.checkSelfPermission(surveyService, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED)
+                activeSubscriptionInfoList = subscriptions;
+                if (hasPhonePermission)
                 {
-                    activeSubscriptionInfoList = subscriptionManager.getActiveSubscriptionInfoList();
-                    if (activeSubscriptionInfoList == null)
-                    {
-                        Timber.i("The returned active subscription info list was null.");
-                        activeSubscriptionInfoList = new ArrayList<>();
-                    }
-
                     Timber.i("Found %s active SIMs", activeSubscriptionInfoList.size());
 
                     // We only want to use the subscription info list if there are two active SIMs.  If there is only
@@ -703,84 +799,205 @@ public class CellularController extends AController
                     Timber.e("Unable to get access to the Subscription Manager. Can't get survey information from other SIMs");
                     telephonyManagerList.add(new TelephonyManagerWrapper(telephonyManager, DEFAULT_SUBSCRIPTION_ID, myPhoneNumber));
                 }
-            }
-
-            // Skip callback creation on Android 10 due to framework bug with ParcelableException
-            // See: https://issuetracker.google.com/issues/141438333
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
-            {
-                for (TelephonyManagerWrapper wrapper : telephonyManagerList)
+                // Skip callback creation on Android 10 due to framework bug with ParcelableException
+                // See: https://issuetracker.google.com/issues/141438333
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                 {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                    for (TelephonyManagerWrapper wrapper : telephonyManagerList)
                     {
-                        // Only instantiate OverrideNetworkTypeListener on API 31+ using factory
-                        Object listener = TelephonyCallbackFactory.createOverrideNetworkTypeListener();
-                        if (listener != null)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
                         {
-                            displayInfoCallbackMap.put(wrapper.getSubscriptionId(), listener);
-                        }
-                    }
-
-                    // Create cell info callback using factory to avoid class loading issues on older devices
-                    final int subscriptionId = wrapper.getSubscriptionId();
-
-                    // Create the listener and store it with a strong reference to prevent premature GC
-                    CellInfoCallbackImpl.CellInfoCallbackListener listener = new CellInfoCallbackImpl.CellInfoCallbackListener()
-                    {
-                        @Override
-                        public void onCellInfoReceived(@NonNull List<CellInfo> cellInfo)
-                        {
-                            synchronized (activeSubscriptionInfoListLock)
+                            // Only instantiate OverrideNetworkTypeListener on API 31+ using factory
+                            Object listener = TelephonyCallbackFactory.createOverrideNetworkTypeListener();
+                            if (listener != null)
                             {
-                                if (!telephonyManagerList.contains(wrapper)) return;
+                                displayInfoCallbackMap.put(wrapper.getSubscriptionId(), listener);
                             }
-                            // Skip processing if in airplane mode
-                            if (airplaneModeActive.get())
-                            {
-                                Timber.v("Cell info received but airplane mode is active, ignoring");
-                                return;
-                            }
-
-                            // Skip processing if paused for battery management
-                            if (isPaused())
-                            {
-                                Timber.v("Cell info received but scanning is paused, ignoring");
-                                return;
-                            }
-
-                            TelephonyManager telephonyManager = wrapper.getTelephonyManager();
-                            if (surveyService == null) return;
-
-                            AppLogger.recordCellularScan(subscriptionId, cellInfo);
-                            String networkOperatorName = telephonyManager.getNetworkOperatorName();
-                            SignalStrength signalStrength = getSignalStrengthForScan(wrapper);
-
-                            NetworkTechnologyInfo technologyInfo = buildNetworkTechnologyInfo(telephonyManager, subscriptionId, "N/A");
-
-                            surveyRecordProcessor.onCellInfoUpdate(cellInfo, technologyInfo,
-                                    subscriptionId, networkOperatorName, signalStrength);
                         }
 
-                        @Override
-                        public void onCellInfoError(int errorCode, @Nullable Throwable detail)
+                        // Create cell info callback using factory to avoid class loading issues on older devices
+                        final int subscriptionId = wrapper.getSubscriptionId();
+
+                        // Create the listener and store it with a strong reference to prevent premature GC
+                        CellInfoCallbackImpl.CellInfoCallbackListener listener = new CellInfoCallbackImpl.CellInfoCallbackListener()
                         {
-                            // Error logging is handled in CellInfoCallbackImpl
+                            @Override
+                            public void onCellInfoReceived(@NonNull List<CellInfo> cellInfo)
+                            {
+                                if (!isCurrentSubscription(wrapper, generation)) return;
+                                // Skip processing if in airplane mode
+                                if (airplaneModeActive.get())
+                                {
+                                    Timber.v("Cell info received but airplane mode is active, ignoring");
+                                    return;
+                                }
+
+                                // Skip processing if paused for battery management
+                                if (isPaused())
+                                {
+                                    Timber.v("Cell info received but scanning is paused, ignoring");
+                                    return;
+                                }
+
+                                TelephonyManager telephonyManager = wrapper.getTelephonyManager();
+                                if (surveyService == null) return;
+
+                                String networkOperatorName = telephonyManager.getNetworkOperatorName();
+                                SignalStrength signalStrength = getSignalStrengthForScan(wrapper);
+
+                                NetworkTechnologyInfo technologyInfo = buildNetworkTechnologyInfo(telephonyManager, subscriptionId, "N/A");
+
+                                publishForSubscription(wrapper, generation, () -> {
+                                    AppLogger.recordCellularScan(subscriptionId, cellInfo);
+                                    recordAndroidReceipt(subscriptionId, generation, cellInfo);
+                                    surveyRecordProcessor.onCellInfoUpdate(cellInfo, technologyInfo,
+                                            subscriptionId, networkOperatorName, signalStrength);
+                                });
+                            }
+
+                            @Override
+                            public void onCellInfoError(int errorCode, @Nullable Throwable detail)
+                            {
+                                // Error logging is handled in CellInfoCallbackImpl
+                            }
+                        };
+
+                        // Store listener with strong reference to keep it alive during normal operation
+                        cellInfoListenerMap.put(subscriptionId, listener);
+
+                        // Create callback wrapper
+                        CellInfoCallbackWrapper callback = TelephonyCallbackFactory.createCellInfoCallback(listener);
+
+                        if (callback != null)
+                        {
+                            cellInfoCallbackMap.put(wrapper.getSubscriptionId(), callback);
                         }
-                    };
-
-                    // Store listener with strong reference to keep it alive during normal operation
-                    cellInfoListenerMap.put(subscriptionId, listener);
-
-                    // Create callback wrapper
-                    CellInfoCallbackWrapper callback = TelephonyCallbackFactory.createCellInfoCallback(listener);
-
-                    if (callback != null)
-                    {
-                        cellInfoCallbackMap.put(wrapper.getSubscriptionId(), callback);
                     }
                 }
+                subscriptionSnapshot = snapshot;
+                publishSubscriptions(subscriptions, dataId, topology, topologyChanged);
+                if (cellularScanningActive.get()) registerScanCallbacks();
             }
-            if (cellularScanningActive.get()) registerScanCallbacks();
+            if (phoneStateWasEnabled) startPhoneStateListener();
+            if (cdrWasEnabled) startCdrEvents();
+            if (cellularScanningActive.get()) runSingleScan();
+        }
+    }
+
+    private boolean isCurrentSubscription(TelephonyManagerWrapper wrapper, int generation)
+    {
+        synchronized (activeSubscriptionInfoListLock)
+        {
+            if (!destroyed.get() && subscriptionGeneration.get() == generation &&
+                    telephonyManagerList.contains(wrapper)) return true;
+        }
+        int dropped = staleSubscriptionCallbacks.incrementAndGet();
+        if (dropped == 1 || dropped % 100 == 0)
+            AppLogger.i("CellularScan", "stale_callback sub=" + wrapper.getSubscriptionId()
+                    + " generation=" + generation + " current=" + subscriptionGeneration.get()
+                    + " dropped=" + dropped);
+        return false;
+    }
+
+    private void publishForSubscription(TelephonyManagerWrapper wrapper, int generation, Runnable publish)
+    {
+        synchronized (activeSubscriptionInfoListLock)
+        {
+            if (isCurrentSubscription(wrapper, generation)) publish.run();
+        }
+    }
+
+    private void updateAirplaneMode()
+    {
+        // A powered-off secondary subscription is not device-wide airplane mode.
+        airplaneModeActive.set(surveyService != null && Settings.Global.getInt(
+                surveyService.getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0) != 0);
+    }
+
+    private void publishSubscriptions(List<SubscriptionInfo> subscriptions, int dataId,
+                                      String topology, boolean topologyChanged)
+    {
+        defaultDataSubscriptionId = dataId;
+        SimSelection.refreshSubscriptions(surveyService, subscriptions, dataId);
+        AppLogger.i("CellularScan", "subscriptions generation=" + subscriptionGeneration.get()
+                + " topology=" + topology + " topology_changed=" + topologyChanged
+                + " default_data_sub=" + dataId);
+        LocalBroadcastManager.getInstance(surveyService).sendBroadcast(new Intent(SUBSCRIPTIONS_UPDATED));
+    }
+
+    private void scheduleSubscriptionRefresh()
+    {
+        synchronized (cellularLoggingEnabled)
+        {
+            if (destroyed.get()) return;
+            serviceHandler.removeCallbacks(subscriptionRefresh);
+            serviceHandler.postDelayed(subscriptionRefresh, SUBSCRIPTION_DEBOUNCE_MS);
+        }
+    }
+
+    private void recordAndroidReceipt(int recordSubscriptionId, int generation, List<CellInfo> cells)
+    {
+        long now = SystemClock.elapsedRealtime();
+        Long previous = lastAndroidReceiptLog.get(recordSubscriptionId);
+        Integer previousCount = lastAndroidCellCounts.put(recordSubscriptionId, cells.size());
+        if (previous != null && now - previous < 10_000 &&
+                previousCount != null && previousCount == cells.size()) return;
+        lastAndroidReceiptLog.put(recordSubscriptionId, now);
+        SubscriptionInfo subscription = activeSubscriptionInfoList.stream()
+                .filter(info -> activeSubscriptionInfoList.size() == 1 ||
+                        info.getSubscriptionId() == recordSubscriptionId).findFirst().orElse(null);
+        try
+        {
+            DiagJournal.INSTANCE.append(surveyService, new JSONObject()
+                    .put("type", "android_subscription_callback").put("t", System.currentTimeMillis())
+                    .put("elapsed_ms", now).put("generation", generation)
+                    .put("subscription_epoch", SimSelection.INSTANCE.getTarget().getValue().getEpoch())
+                    .put("record_subscription_id", recordSubscriptionId)
+                    .put("android_subscription_id", subscription == null ? JSONObject.NULL : subscription.getSubscriptionId())
+                    .put("sim_slot", subscription == null ? JSONObject.NULL : subscription.getSimSlotIndex())
+                    .put("cell_count", cells.size())
+                    .put("registered_cells", cells.stream().filter(CellInfo::isRegistered).count()));
+        } catch (JSONException e)
+        {
+            Timber.w(e, "Could not record Android subscription receipt");
+        }
+    }
+
+    private void registerSubscriptionsChangedListener()
+    {
+        if (surveyService == null || subscriptionsChangedListener != null) return;
+        subscriptionManager = surveyService.getSystemService(SubscriptionManager.class);
+        if (subscriptionManager == null) return;
+        subscriptionsChangedListener = new SubscriptionManager.OnSubscriptionsChangedListener()
+        {
+            @Override
+            public void onSubscriptionsChanged()
+            {
+                scheduleSubscriptionRefresh();
+            }
+        };
+        try
+        {
+            subscriptionManager.addOnSubscriptionsChangedListener(
+                    command -> serviceHandler.post(command), subscriptionsChangedListener);
+        } catch (RuntimeException e)
+        {
+            subscriptionsChangedListener = null;
+            AppLogger.w("CellularScan", "Could not register subscription listener", e);
+        }
+        if (defaultDataReceiver == null)
+        {
+            defaultDataReceiver = new BroadcastReceiver()
+            {
+                @Override
+                public void onReceive(Context context, Intent intent)
+                {
+                    if (intent != null && DEFAULT_DATA_CHANGED.equals(intent.getAction()))
+                        scheduleSubscriptionRefresh();
+                }
+            };
+            ContextCompat.registerReceiver(surveyService, defaultDataReceiver,
+                    new IntentFilter(DEFAULT_DATA_CHANGED), ContextCompat.RECEIVER_EXPORTED);
         }
     }
 
@@ -1030,14 +1247,15 @@ public class CellularController extends AController
      */
     private String voiceBearerDisplay(TelephonyStateUtils.VoiceBearerResult result, String fallback)
     {
-        if (surveyService == null) return fallback;
+        NetworkSurveyService currentService = surveyService;
+        if (currentService == null) return fallback;
         return switch (result.type())
         {
-            case WIFI_CALLING -> surveyService.getString(R.string.voice_bearer_wifi_calling);
+            case WIFI_CALLING -> currentService.getString(R.string.voice_bearer_wifi_calling);
             case VOLTE -> NetworkSurveyConstants.VOLTE;
             case VONR -> NetworkSurveyConstants.VONR;
             case CIRCUIT_SWITCHED -> CalculationUtils.getNetworkType(result.circuitSwitchedRat());
-            case NONE -> surveyService.getString(R.string.voice_bearer_none);
+            case NONE -> currentService.getString(R.string.voice_bearer_none);
         };
     }
 
@@ -1046,7 +1264,7 @@ public class CellularController extends AController
      */
     private void registerSimStateChangeReceiver()
     {
-        if (surveyService == null) return;
+        if (surveyService == null || simBroadcastReceiver != null) return;
 
         simBroadcastReceiver = new BroadcastReceiver()
         {
@@ -1055,20 +1273,7 @@ public class CellularController extends AController
             {
                 if (intent == null) return;
 
-                Timber.i("SIM State Change Detected. Refreshing the active subscription info list");
-
-                boolean phoneStateWasEnabled = !phoneStateListenerMap.isEmpty();
-                boolean cdrWasEnabled = cdrStarted.get();
-
-                if (phoneStateWasEnabled) stopPhoneStateListener();
-                if (cdrWasEnabled) stopCdrEvents();
-
-                initializeCellularScanningResources();
-
-                // Stop and start the phone state listener so that it will be listening to the new SIM(s),
-                // only if they were started before the SIM change.
-                if (phoneStateWasEnabled) startPhoneStateListener();
-                if (cdrWasEnabled) startCdrEvents();
+                scheduleSubscriptionRefresh();
             }
         };
 
@@ -1084,7 +1289,7 @@ public class CellularController extends AController
      */
     public synchronized void runSingleScan()
     {
-        if (surveyService == null) return;
+        if (surveyService == null || destroyed.get()) return;
 
         final TelephonyManager telephonyManager = (TelephonyManager) surveyService.getSystemService(Context.TELEPHONY_SERVICE);
 
@@ -1387,6 +1592,7 @@ public class CellularController extends AController
         synchronized (activeSubscriptionInfoListLock)
         {
             if (cdrStarted.getAndSet(true)) return;
+            final int generation = subscriptionGeneration.get();
 
             // Add a listener for the Service State information if we have access to the Telephony Manager
             if (surveyService.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TELEPHONY))
@@ -1412,46 +1618,55 @@ public class CellularController extends AController
                         // Looper.myLooper(), which needs to be run from a thread where the looper is prepared. The better option
                         // is to use the constructor that takes an executor service, but that is only supported in Android 10+.
                         serviceHandler.post(() -> {
-                            PhoneStateListener phoneStateCdrListener = new PhoneStateListener()
+                            synchronized (activeSubscriptionInfoListLock)
                             {
-                                @Override
-                                public void onCallStateChanged(int state, String otherPhoneNumber)
+                                if (!cdrStarted.get() || !isCurrentSubscription(wrapper, generation)) return;
+                                PhoneStateListener phoneStateCdrListener = new PhoneStateListener()
                                 {
-                                    if (isPaused())
+                                    @Override
+                                    public void onCallStateChanged(int state, String otherPhoneNumber)
                                     {
-                                        Timber.v("Call state changed but scanning is paused, ignoring");
-                                        return;
+                                        if (!isCurrentSubscription(wrapper, generation)) return;
+                                        if (isPaused())
+                                        {
+                                            Timber.v("Call state changed but scanning is paused, ignoring");
+                                            return;
+                                        }
+                                        execute(() -> publishForSubscription(wrapper, generation, () ->
+                                                surveyRecordProcessor.onCallStateChanged(state, otherPhoneNumber,
+                                                        wrapper.getTelephonyManager(), wrapper.getPhoneNumber(), wrapper.getSubscriptionId())));
                                     }
-                                    execute(() -> surveyRecordProcessor.onCallStateChanged(state, otherPhoneNumber,
-                                            wrapper.getTelephonyManager(), wrapper.getPhoneNumber(), wrapper.getSubscriptionId()));
-                                }
 
-                                @Override
-                                public void onServiceStateChanged(ServiceState serviceState)
+                                    @Override
+                                    public void onServiceStateChanged(ServiceState serviceState)
+                                    {
+                                        publishForSubscription(wrapper, generation, () -> {
+                                            boolean isInAirplaneMode = serviceState.getState() == ServiceState.STATE_POWER_OFF;
+                                            updateAirplaneMode();
+
+                                            if (isInAirplaneMode)
+                                            {
+                                                Timber.v("CDR service state changed but airplane mode is active, ignoring");
+                                                return;
+                                            }
+
+                                            if (isPaused())
+                                            {
+                                                Timber.v("CDR service state changed but scanning is paused, ignoring");
+                                                return;
+                                            }
+                                            execute(() -> publishForSubscription(wrapper, generation, () ->
+                                                    surveyRecordProcessor.onCdrServiceStateChanged(serviceState,
+                                                            wrapper.getTelephonyManager(), wrapper.getSubscriptionId())));
+                                        });
+                                    }
+                                };
+
+                                synchronized (phoneStateCdrListenerMap)
                                 {
-                                    boolean isInAirplaneMode = serviceState.getState() == ServiceState.STATE_POWER_OFF;
-                                    airplaneModeActive.set(isInAirplaneMode);
-
-                                    if (isInAirplaneMode)
-                                    {
-                                        Timber.v("CDR service state changed but airplane mode is active, ignoring");
-                                        return;
-                                    }
-
-                                    if (isPaused())
-                                    {
-                                        Timber.v("CDR service state changed but scanning is paused, ignoring");
-                                        return;
-                                    }
-                                    execute(() -> surveyRecordProcessor.onCdrServiceStateChanged(serviceState,
-                                            wrapper.getTelephonyManager(), wrapper.getSubscriptionId()));
+                                    phoneStateCdrListenerMap.put(wrapper.getSubscriptionId(), phoneStateCdrListener);
+                                    wrapper.getTelephonyManager().listen(phoneStateCdrListener, PhoneStateListener.LISTEN_CALL_STATE | PhoneStateListener.LISTEN_SERVICE_STATE);
                                 }
-                            };
-
-                            synchronized (phoneStateCdrListenerMap)
-                            {
-                                phoneStateCdrListenerMap.put(wrapper.getSubscriptionId(), phoneStateCdrListener);
-                                wrapper.getTelephonyManager().listen(phoneStateCdrListener, PhoneStateListener.LISTEN_CALL_STATE | PhoneStateListener.LISTEN_SERVICE_STATE);
                             }
                         });
                     }
@@ -1543,11 +1758,13 @@ public class CellularController extends AController
         if (smsObserver != null)
         {
             surveyService.getContentResolver().unregisterContentObserver(smsObserver);
+            smsObserver = null;
         }
 
         if (mmsObserver != null)
         {
             surveyService.getContentResolver().unregisterContentObserver(mmsObserver);
+            mmsObserver = null;
         }
 
         cdrStarted.set(false);

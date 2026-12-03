@@ -276,6 +276,49 @@ class NrCarrierTest {
         assertEquals("no_configuration", state.acceptCaState(ca(101_700, active), 1_700))
     }
 
+    @Test fun diagReplaysEarlyB9a7WhenSamePciSecondaryConfigurationCatchesUp() {
+        // Two observed B9A7 -> B825 transitions, rounded from modem time.
+        for (lag in listOf(3L, 4L)) {
+            val pcc = Identity(899, 633_984)
+            val scc = Identity(899, 627_264)
+            val first = row(0, pcc, 100).put("dl_arfcn", 636_664)
+            val second = row(1, scc, 100).put("dl_arfcn", 630_000)
+            val state = RootNrCarriers()
+            state.accept(serving(pcc), 1_000)
+            fun cfg(t: Long, vararg cells: JSONObject) = config(t, arrayOf(*cells))
+                .put("pci", pcc.pci()).put("ssb_arfcn", pcc.arfcn())
+            state.accept(cfg(101_000, first), 1_100)
+            assertEquals("pending_configuration", state.acceptCaState(ca(101_200,
+                caRow(0, pcc, 2, 2), caRow(1, scc, 1, 0)), 1_200))
+            assertEquals(1, state.snapshot(1_200).size)
+            state.accept(cfg(101_200 + lag, first, second), 1_210)
+            assertEquals(listOf(CaState.ACTIVATED, CaState.CONFIGURED), state.snapshot(1_210).map { it.downlinkState() })
+            assertEquals(CaState.DECONFIGURED, state.snapshot(1_210)[1].uplinkState())
+        }
+    }
+
+    @Test fun diagDoesNotReplayPendingCaAcrossBoundaryExpiryOrNewerSnapshot() {
+        for (scenario in listOf("idle", "release", "handover", "expired", "newer", "different_scc")) {
+            val state = RootNrCarriers()
+            val pcc = row(0, primary, 100)
+            state.accept(serving(), 1_000)
+            state.accept(config(rows = arrayOf(pcc)), 1_100)
+            assertEquals("pending_configuration", state.acceptCaState(ca(101_200,
+                caRow(0, primary, 2, 2), caRow(1, secondary, 2, 0)), 1_200))
+            when (scenario) {
+                "idle" -> state.accept(config(t = 101_210).put("state", "idle"), 1_210)
+                "release" -> state.accept(JSONObject().put("type", "event").put("rat", "NR")
+                    .put("event", "rrc_release").put("t", 101_210), 1_210)
+                "handover" -> state.accept(cellChange(Identity(99, 637_000), 101_210), 1_210)
+                "newer" -> assertEquals("matched", state.acceptCaState(ca(101_210, caRow(0, primary, 2, 2)), 1_210))
+            }
+            val now = if (scenario == "expired") 1_701L else 1_220L
+            val next = if (scenario == "different_scc") Identity(10, 636_099) else secondary
+            state.accept(config(t = 101_220, rows = arrayOf(pcc, row(1, next, 80))), now)
+            assertEquals(CaState.UNKNOWN, state.snapshot(now)[1].downlinkState())
+        }
+    }
+
     private fun ca(t: Long, vararg rows: JSONObject) = JSONObject().put("type", "nr_ca_state")
         .put("src", "B9A7").put("tentative", 0).put("t", t).put("cc", JSONArray(rows.toList()))
 

@@ -17,12 +17,15 @@ $blocks = @(
     (Block '#define NA_F ' "`n"),
     (Block '#define NR_CA_STATE_CODE ' "`n"),
     (Block 'static inline uint16_t rd16' '/* MSB-first bit reader'),
+    (Block 'struct serving {' '/* Decode state is selected'),
     (Block 'struct jb {' 'static void jb_emit('),
     (Block 'static void jb_emit(' "`n"),
     (Block 'static int pos_fits(' "`n"),
     (Block 'struct b825_l {' '/* --- 0xB887')
 ) -join "`n"
 [IO.File]::WriteAllText((Join-Path $target 'nr_config_under_test.inc'), $blocks)
+[IO.File]::WriteAllText((Join-Path $target 'diag_serving_under_test.inc'),
+    (Block 'static void emit_serving_locked(' 'static int64_t g_start_mono;'))
 $snr = @(
     (Block 'static inline int32_t rds32' 'static void nr_set_sinr'),
     (Block 'static void parse_nr_b8d8(' '/* --- 0xB8DD')
@@ -47,6 +50,11 @@ using System.Runtime.InteropServices;
 public static class NrConfigTest {
     [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr nr_config_feed(int count, int tailDelta, int truncate, long now);
+    [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr nr_source_feed(int sim, int negotiated, int snapshot);
+    public static string Source(int sim, int negotiated, int snapshot) {
+        return Marshal.PtrToStringAnsi(nr_source_feed(sim, negotiated, snapshot));
+    }
     public static string Feed(int count, int tailDelta, int truncate, long now) {
         return Marshal.PtrToStringAnsi(nr_config_feed(count, tailDelta, truncate, now));
     }
@@ -77,6 +85,23 @@ public static class NrConfigTest {
     public static extern int nr_snr_primary_calls();
 }
 "@
+foreach ($negotiated in 0, 1) {
+    foreach ($snapshot in 0, 1) {
+        foreach ($sim in 0, 1, 2) {
+            $row = [NrConfigTest]::Source($sim, $negotiated, $snapshot) | ConvertFrom-Json
+            if ($sim -lt 2) {
+                if ($row.sim -ne $sim + 1 -or $row.subscription_id -ne $sim + 1 -or
+                    !$row.dci_extended -or $row.dci_source -ne 'tagged') {
+                    throw "Tagged source lost (sim=$sim negotiated=$negotiated snapshot=$snapshot)"
+                }
+            } elseif ($row.sim -ne 0 -or $row.dci_source -ne 'untagged' -or
+                $row.PSObject.Properties.Name -contains 'subscription_id' -or $row.dci_extended) {
+                throw "Unknown source mislabeled (negotiated=$negotiated snapshot=$snapshot)"
+            }
+        }
+    }
+}
+Write-Output 'PASS DIAG provenance: per-record and serving snapshots retain known/unknown source independently of version negotiation'
 foreach ($count in 4,16) {
     $config = [NrConfigTest]::Feed($count, 0, 0, 1000) | ConvertFrom-Json
     if ($config.ncells -ne $count -or $config.cells.Count -ne $count -or
@@ -241,7 +266,7 @@ public static class QmdlStopTest {
 "@
 $result = [QmdlStopTest]::test_diag_live_without_recording()
 if ($result) { throw "Live DIAG without QMDL test failed at line $result" }
-Write-Output 'PASS live DIAG: RRC, NAS and LTE measurement records are queued without recording or file writes'
+Write-Output 'PASS live DIAG: mixed tagged/untagged sources, unsupported subscription followed by valid frames, direct/queued decode and raw recording retention'
 $result = [QmdlStopTest]::test_diag_live_priority()
 if ($result) { throw "Live DIAG priority routing failed at line $result" }
 Write-Output 'PASS live DIAG priority: counters use the low queue, RRC and measurement records use the high queue without recording'

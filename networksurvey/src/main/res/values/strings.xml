@@ -116,6 +116,9 @@
     <string name="lock_qmi_rejected_code">The modem rejected the command (QMI error %1$d). Re-read the current state with Check, then retry.</string>
     <string name="lock_qmi_error_internal">The modem reported an internal error (QMI 3). The request may name bands this modem does not support, or its state may not allow the change. Re-read with Check, then retry with supported bands.</string>
     <string name="lock_qmi_lte_not_applied">The modem acknowledged the LTE band write but kept its previous mask, so the lock is not in effect. Check the execution log before relying on it.</string>
+    <string name="lock_target_sim">Target: SIM %1$d (switch with the SIM button on the signal page)</string>
+    <string name="lock_qmi_sim_bind_failed">The modem refused to bind QMI NAS to SIM %1$d. Nothing was written.</string>
+    <string name="lock_diag_sim2_unsupported">The DIAG route cannot verify the selected subscription. Use the QMI route.</string>
     <string name="lock_current_cell">Current serving cell</string>
     <string name="lock_current_unavailable">No recent DIAG serving cell measurement</string>
     <string name="lock_use_current_cell">Fill from current cell</string>

@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdarg.h>
 #include "../../main/cpp/diag_dci_health.h"
+#include "../../main/cpp/diag_queue.h"
 #include "../../main/cpp/diag_recovery.h"
 #ifndef DIAG_QUEUE_HOST_DLL
 #include <stdio.h>
@@ -35,7 +36,7 @@ struct timespec { long long tv_sec, tv_nsec; };
 #define CLOCK_REALTIME 0
 #define DCI_OK 1001
 
-static int g_mu, g_client = 7, g_cur_sim, g_sim_tags, g_in_rec;
+static int g_mu, g_client = 7, g_cur_sim, g_in_rec;
 static int64_t clock_ms = 100;
 static int64_t mono_ms(void) { return clock_ms; }
 static int64_t pkt_now_ms(void) { return clock_ms; }

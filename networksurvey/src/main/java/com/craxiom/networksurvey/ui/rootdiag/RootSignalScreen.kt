@@ -120,7 +120,7 @@ private fun String.displayPlmn() = "${take(3)}/${drop(3)}"
 @Composable
 internal fun RootSignalScreen(
     state: RootSignalState,
-    chartFor: (String) -> CellularChartViewModel,
+    chartFor: (String, Int) -> CellularChartViewModel,
     bottomPadding: Dp,
     androidCells: CellularViewModel,
     isSignalTab: Boolean,
@@ -138,7 +138,8 @@ internal fun RootSignalScreen(
             else -> false
         }
     }.maxByOrNull { it.id } ?: allServing.maxByOrNull { it.id }
-    val radioSim = matchedServing?.data?.diagSim() ?: 0
+    val autoSim = matchedServing?.data?.diagSim() ?: 0
+    val radioSim = SimSelection.resolve(state.simTagged, state.selectedSim, autoSim)
     val records = remember(allRecords, radioSim) {
         allRecords.mapValues { (_, rows) -> rows.filter { it.data.diagSim() == radioSim } }
     }
@@ -312,7 +313,7 @@ internal fun RootSignalScreen(
                 state.cachedMeasureIds, cellChangedAt)
         }
         item("trend:$rat") {
-            CellularChartComponent(viewModel = chartFor(rat), active = isSignalTab)
+            CellularChartComponent(viewModel = chartFor(rat, radioSim), active = isSignalTab)
         }
         item("cell-details:$rat") {
             SignalParameterCard(
@@ -1270,7 +1271,8 @@ internal fun neighborTableDiagnostics(
 internal fun RootSignalState.mapDiagNeighbors(station: StationInfo): Set<MapNeighborCell>? {
     if (status != RootDiagStatus.Running) return null
     val rat = station.networkType
-    val latestServing = records.lastOrNull { it.type == "serving" && it.data.optString("rat") == rat }
+    val selected = records.filter { selectedSim == 0 || it.data.diagSim() == selectedSim }
+    val latestServing = selected.lastOrNull { it.type == "serving" && it.data.optString("rat") == rat }
         ?: return null
     val serving = latestServing.data
     if (serving.channel("pci") != station.pci || serving.channel("arfcn") != station.earfcn) return null
@@ -1279,7 +1281,7 @@ internal fun RootSignalState.mapDiagNeighbors(station: StationInfo): Set<MapNeig
     val now = SystemClock.elapsedRealtime()
     val seenAge = serving.optLong("seen_age_ms", -1)
     if (seenAge < 0 || now - latestServing.receivedAt + seenAge > 20_000L) return null
-    val recent = records.filter { it.id !in cachedMeasureIds && now - it.receivedAt in 0..30_000L }
+    val recent = selected.filter { it.id !in cachedMeasureIds && now - it.receivedAt in 0..30_000L }
     return directNeighborReadings(rat, recent, serving.channel("pci"), serving.channel("arfcn")).asSequence()
         .filterNot { it.sinrOnly || it.isServingNeighbor(serving) }
         .map { MapNeighborCell(rat == "NR", it.pci, it.channel) }

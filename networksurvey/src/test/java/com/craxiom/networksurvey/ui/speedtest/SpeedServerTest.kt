@@ -87,4 +87,40 @@ class SpeedServerTest {
         val saved = mergeSavedServer(listOf(first), first.copy(timeoutSeconds = 90))
         assertEquals(listOf(90), saved.map { it.timeoutSeconds })
     }
+
+    @Test
+    fun runDeadlineCoversALongTimedTest() { // #85
+        assertTrue(runDeadlineSeconds(120, MAX_SPEED_SECONDS) >= 120 + MAX_SPEED_SECONDS + 60)
+        assertEquals(runDeadlineSeconds(60), runDeadlineSeconds(60, 0))
+    }
+
+    private val v4 = java.net.InetAddress.getByName("193.190.198.27")
+    private val v6 = java.net.InetAddress.getByName("2001:6a8:3c80::27")
+
+    @Test
+    fun ipFamilyFiltersResolvedAddresses() { // #82
+        assertEquals(listOf(v6, v4), pickAddresses("ftp.belnet.be", listOf(v6, v4), IpFamily.AUTO))
+        assertEquals(listOf(v4), pickAddresses("ftp.belnet.be", listOf(v6, v4), IpFamily.IPV4))
+        assertEquals(listOf(v6), pickAddresses("ftp.belnet.be", listOf(v6, v4), IpFamily.IPV6))
+    }
+
+    @Test
+    fun forcedFamilyWithNoAddressFailsInsteadOfFallingBack() {
+        assertThrows(java.net.UnknownHostException::class.java) {
+            pickAddresses("v4only.example", listOf(v4), IpFamily.IPV6)
+        }
+    }
+
+    @Test
+    fun ipLiteralsIgnoreTheFamilySwitch() {
+        assertTrue(isIpLiteral("10.0.0.1"))
+        assertTrue(isIpLiteral("2020::25"))
+        assertTrue(isIpLiteral("[2020::25]"))
+        assertEquals(false, isIpLiteral("ftp.belnet.be"))
+    }
+
+    @Test
+    fun newServersDefaultToAutomaticFamily() {
+        assertEquals(IpFamily.AUTO, SpeedServer(SpeedProtocol.FTP, "ftp.belnet.be").ipFamily)
+    }
 }

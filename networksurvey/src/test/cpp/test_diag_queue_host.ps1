@@ -76,10 +76,10 @@ public static class DiagQueueHostTests {
 "@
 $result = [DiagQueueHostTests]::test_diag_queue()
 if ($result) { throw "DIAG queue test failed at line $result" }
-Write-Output 'PASS DIAG queue: FIFO, overflow, wraparound, priority isolation, epoch timestamps, drop accounting and event framing'
+Write-Output 'PASS DIAG queue: FIFO, overflow, priority/epoch isolation, three-source coalescing, mixed log/event framing and truncation guards'
 $result = [DiagQueueHostTests]::test_diag_epoch_worker()
 if ($result) { throw "DIAG epoch worker test failed at line $result" }
-Write-Output 'PASS production DIAG worker: cross-cell filtering, same-cell retention, untimed/equal packets, wrapped backlog, worker reset and A-B-A cumulative baseline reset'
+Write-Output 'PASS production DIAG worker: cross-cell filtering, wrapped backlog, worker reset, A-B-A reset and known/unknown subscription state/epoch/baseline isolation'
 $result = [DiagQueueHostTests]::test_diag_dci_health()
 if ($result) { throw "DCI health test failed at line $result" }
 Write-Output 'PASS DCI health: ABI, optional support, cached status, lock isolation, coalescing and failure retention'

@@ -9,6 +9,13 @@
 #define DIAG_Q_SLOTS 128
 #define DIAG_Q_SLOT 65535
 #define DIAG_SIM_COUNT 2
+/* Unknown is a separate decode/cache lane, never the primary subscription. */
+#define DIAG_SIM_UNKNOWN DIAG_SIM_COUNT
+#define DIAG_SIM_STATES (DIAG_SIM_COUNT + 1)
+
+static inline int diag_sim_state(int sim) {
+    return sim >= 0 && sim < DIAG_SIM_COUNT ? sim : DIAG_SIM_UNKNOWN;
+}
 
 struct diag_q_stats {
     unsigned long pushed;
@@ -23,7 +30,7 @@ struct diag_q_stats {
 struct diag_q_item {
     const uint8_t *data;
     uint16_t len;
-    uint8_t sim;   /* DCI subscription: 0 = SIM 1, 1 = SIM 2 (extended header) */
+    uint8_t sim;   /* 0/1 = verified modem subscription; DIAG_SIM_UNKNOWN = untagged */
 };
 
 struct diag_queue {
@@ -60,7 +67,7 @@ void diag_q_drop_epoch(struct diag_queue *q, uint16_t len);
 #define DIAG_LANE_HIGH 0
 #define DIAG_LANE_LOW 1
 #define DIAG_LANE_COALESCE 2
-#define DIAG_LATEST_SLOTS (16 * DIAG_SIM_COUNT)
+#define DIAG_LATEST_SLOTS (16 * DIAG_SIM_STATES)
 
 struct diag_latest {
     uint16_t code;

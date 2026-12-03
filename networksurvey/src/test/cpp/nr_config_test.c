@@ -22,8 +22,30 @@ static void unknown_layout(uint16_t code, uint32_t ver, const uint8_t *b, int n,
 static void layout_variant(uint16_t code, uint32_t ver, int blen, int records) {}
 
 static int g_cur_sim, g_sim_tags, g_in_rec;
-#define DIAG_SIM_COUNT 2
+#include "../../main/cpp/diag_queue.h"
 #include "nr_config_under_test.inc"
+#include "diag_serving_under_test.inc"
+
+__declspec(dllexport) const char *nr_source_feed(int sim, int negotiated, int snapshot) {
+    g_cur_sim = diag_sim_state(sim);
+    g_sim_tags = negotiated;
+    clock_ms = 1000;
+    output[0] = 0;
+    if (snapshot) {
+        const struct serving serving = {
+            .rat = "LTE", .pci = 42, .arfcn = 1750, .t_seen = 1000,
+            .tac = -1, .mcc = -1, .mnc = -1,
+        };
+        emit_serving_locked(&serving);
+    } else {
+        g_in_rec = 1;
+        struct jb j;
+        jb_init(&j, "lte_cell");
+        jb_emit(&j);
+        g_in_rec = 0;
+    }
+    return output;
+}
 
 static struct { int pci; long arfcn; } g_nr = { 0, 627264 };
 static int primary_calls;

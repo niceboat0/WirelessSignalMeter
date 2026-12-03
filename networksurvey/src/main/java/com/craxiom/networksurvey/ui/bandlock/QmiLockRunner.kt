@@ -12,14 +12,24 @@ import java.io.IOException
  * a plain command line tool: no stdin session, no diag-router socket; it opens
  * its own QRTR socket in a short-lived `su` child and prints one line per step.
  */
-internal open class QmiLockRunner(private val helper: () -> File) {
+internal open class QmiLockRunner(
+    private val helper: () -> File,
+    /* Android slot, resolved through UIM before binding NAS. */
+    private val sim: () -> Int = { 0 },
+    private val targetIsValid: (() -> Boolean)? = null,
+) {
     open suspend fun run(arguments: List<String>, timeoutMs: Long = 25_000): QmiLockOutcome =
         withContext(Dispatchers.IO) {
+            if (targetIsValid?.invoke() == false) {
+                return@withContext QmiLockOutcome.read(9,
+                    "STEP sim-bind=inactive_subscription\nQMI ${arguments.first()} fail=sim_bind\n", arguments.first())
+            }
             val binary = helper()
             if (!binary.isFile) {
                 return@withContext QmiLockOutcome.unavailable()
             }
-            val command = "exec " + (listOf(binary.absolutePath) + arguments).joinToString(" ", transform = ::quote)
+            val command = "exec " + (listOf(binary.absolutePath) + QmiLockCommand.withSim(arguments, sim()))
+                .joinToString(" ", transform = ::quote)
             val started = SystemClock.elapsedRealtime()
             val process = try {
                 ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()

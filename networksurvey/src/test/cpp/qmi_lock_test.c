@@ -12,6 +12,13 @@ void *memset(void *p, int c, size_t n) {
     return p;
 }
 
+void *memcpy(void *dest, const void *source, size_t n) {
+    unsigned char *out = (unsigned char *)dest;
+    const unsigned char *in = (const unsigned char *)source;
+    for (size_t i = 0; i < n; i++) out[i] = in[i];
+    return dest;
+}
+
 #include "qmi_probe_msg.h"
 
 int _fltused = 0;
@@ -222,5 +229,88 @@ __declspec(dllexport) int test_qmi_lock(void) {
     CHECK(qp_find_tlv(ssp_resp, sr, QP_TLV_SSP_NR_BANDS, &v, &len) == 1 && len == 4 && v[0] == 2);
     CHECK(qp_find_tlv(ssp_resp, sr, QP_TLV_SSP_NR_SA_GET, &v, &len) == 1 && len == 64 && v[9] == 0x20);
     CHECK(qp_find_tlv(ssp_resp, sr, QP_TLV_SSP_NR_NSA_GET, &v, &len) == 1 && len == 64 && v[9] == 0x20);
+
+    /* NAS 0x0045 uses primary/secondary, independently of card slot numbering. */
+    n = qp_nas_bind_subscription(out, 900, 1);
+    CHECK(n == 7 + 4);
+    CHECK(out[0] == QMI_TYPE_REQ && qp_read16(out + 1) == 900);
+    CHECK(qp_read16(out + 3) == 0x0045 && qp_read16(out + 5) == 4);
+    CHECK(out[7] == 0x01 && out[8] == 0x01 && out[9] == 0x00 && out[10] == 0x00);
+    n = qp_nas_bind_subscription(out, 901, 2);
+    CHECK(n == 11 && out[10] == 0x01);
+    CHECK(qp_nas_bind_subscription(out, 902, 0) == 0);
+    CHECK(qp_nas_bind_subscription(out, 903, 3) == 0);
+
+    /* 0x010F reply: type sits in TLV 0x10 (SET uses 0x01), PCI cell in 0x11. */
+    uint8_t nr_get[128];
+    size_t ng = qp_req_hdr(nr_get, 40, QMI_NAS_NR_LOCK_GET);
+    nr_get[0] = QMI_TYPE_RESP;
+    ng = qp_tlv(nr_get, ng, 0x02, res, 4);
+    uint8_t nr_type[4] = {QP_NR_LOCK_NONE, 0, 0, 0};
+    ng = qp_tlv(nr_get, ng, QP_TLV_NR_GET_TYPE, nr_type, 4);
+    qp_put16(nr_get + 5, (uint32_t)(ng - QMI_HEADER));
+    CHECK(qp_nr_lock_type(nr_get, ng) == QP_NR_LOCK_NONE);
+    nr_type[0] = QP_NR_LOCK_PCI;
+    ng = qp_req_hdr(nr_get, 41, QMI_NAS_NR_LOCK_GET);
+    nr_get[0] = QMI_TYPE_RESP;
+    ng = qp_tlv(nr_get, ng, 0x02, res, 4);
+    ng = qp_tlv(nr_get, ng, QP_TLV_NR_GET_TYPE, nr_type, 4);
+    uint8_t nr_cell[74] = {0};
+    qp_put16(nr_cell, 100);
+    qp_put32(nr_cell + 6, 627264);
+    ng = qp_tlv(nr_get, ng, QP_TLV_NR_GET_PCI, nr_cell, 74);
+    qp_put16(nr_get + 5, (uint32_t)(ng - QMI_HEADER));
+    CHECK(qp_nr_lock_type(nr_get, ng) == QP_NR_LOCK_PCI);
+    CHECK(qp_find_tlv(nr_get, ng, QP_TLV_NR_GET_PCI, &v, &len) == 1 && len == 74 && qp_read16(v) == 100);
+    /* A reply carrying the type only under the SET id (0x01) is not a lock type. */
+    ng = qp_req_hdr(nr_get, 42, QMI_NAS_NR_LOCK_GET);
+    nr_get[0] = QMI_TYPE_RESP;
+    ng = qp_tlv(nr_get, ng, 0x02, res, 4);
+    ng = qp_tlv(nr_get, ng, QP_TLV_NR_TYPE, nr_type, 4);
+    qp_put16(nr_get + 5, (uint32_t)(ng - QMI_HEADER));
+    CHECK(qp_nr_lock_type(nr_get, ng) == -1);
+
+    n = qp_uim_get_card_status(out, 899);
+    CHECK(n == QMI_HEADER && qp_read16(out + 3) == QMI_UIM_GET_CARD_STATUS);
+    /* UIM: primary GW on slot 2 app 0, secondary GW on slot 1 app 1. */
+    uint8_t uim[128];
+    uint8_t sessions[9 + 6 + 28 + 6 + 14] = {0x00, 0x01, 0xff, 0xff, 0x01, 0x00, 0xff, 0xff, 2};
+    sessions[9] = 1; sessions[14] = 2;  /* Present card 1, two applications. */
+    sessions[43] = 1; sessions[48] = 1; /* Present card 2, one application. */
+    r = qp_req_hdr(uim, 899, QMI_UIM_GET_CARD_STATUS);
+    uim[0] = QMI_TYPE_RESP;
+    r = qp_tlv(uim, r, 0x02, res, 4);
+    size_t session_at = r + 3;
+    r = qp_tlv(uim, r, 0x10, sessions, sizeof sessions);
+    qp_finish(uim, r);
+    struct qp_sim_mapping mapping;
+    CHECK(qp_uim_sim_mapping(uim, r, &mapping));
+    CHECK(qp_subscription_for_slot(&mapping, 1) == 2);
+    CHECK(qp_subscription_for_slot(&mapping, 2) == 1);
+    CHECK(qp_subscription_for_slot(&mapping, 0) == 0);
+    /* A slot-2-only installation can still be the primary NAS subscription. */
+    uim[session_at + 4] = 0xff; uim[session_at + 5] = 0xff;
+    CHECK(qp_uim_sim_mapping(uim, r, &mapping));
+    CHECK(qp_subscription_for_slot(&mapping, 1) == 0);
+    CHECK(qp_subscription_for_slot(&mapping, 2) == 1);
+    /* Missing, duplicate, out-of-range and truncated session mappings fail closed. */
+    uim[session_at] = 0xff; uim[session_at + 1] = 0xff;
+    CHECK(!qp_uim_sim_mapping(uim, r, &mapping));
+    uim[session_at] = 0; uim[session_at + 1] = 1;
+    uim[session_at + 4] = 0; uim[session_at + 5] = 1;
+    CHECK(!qp_uim_sim_mapping(uim, r, &mapping));
+    uim[session_at + 5] = 2;
+    CHECK(!qp_uim_sim_mapping(uim, r, &mapping));
+    uim[session_at + 4] = 0xff; uim[session_at + 5] = 0xff;
+    CHECK(!qp_uim_sim_mapping(uim, r - 1, &mapping));
+    /* A nonexistent app, absent card or truncated AID must not authorize writes. */
+    uim[session_at] = 1;
+    CHECK(!qp_uim_sim_mapping(uim, r, &mapping));
+    uim[session_at] = 0;
+    uim[session_at + 43] = 0;
+    CHECK(!qp_uim_sim_mapping(uim, r, &mapping));
+    uim[session_at + 43] = 1;
+    uim[session_at + 55] = 255;
+    CHECK(!qp_uim_sim_mapping(uim, r, &mapping));
     return 0;
 }

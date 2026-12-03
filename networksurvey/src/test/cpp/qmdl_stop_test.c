@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../../main/cpp/diag_queue.h"
+#include "../../main/cpp/diag_log.h"
 
 enum { LOCK = 1, UNLOCK, WRITE, CLOSE, ACK, MASK, OPEN };
 static unsigned trace;
@@ -55,13 +56,17 @@ typedef _Atomic(unsigned long) atomic_ulong;
 #define memory_order_relaxed __ATOMIC_RELAXED
 #define atomic_fetch_add_explicit __c11_atomic_fetch_add
 static atomic_ulong g_dci_callbacks, g_dci_bad_frames;
-static uint16_t seen_codes[3];
-static uint8_t seen_sims[3];
+static atomic_ulong g_sim_tagged_logs, g_sim_untagged_logs, g_sim_unsupported_logs;
+static uint16_t seen_codes[8];
+static uint8_t seen_sims[8], decoded_sims[8];
 static uint16_t rd16(const uint8_t *buf) { return buf[0] | ((uint16_t)buf[1] << 8); }
 static uint32_t rd32(const uint8_t *buf) { return rd16(buf) | ((uint32_t)rd16(buf + 2) << 16); }
-static void handle_record(const uint8_t *data, int size, int sim) { decoded++; }
+static void handle_record(const uint8_t *data, int size, int sim) {
+    if (decoded < 8) decoded_sims[decoded] = (uint8_t)sim;
+    decoded++;
+}
 int diag_q_push(struct diag_queue *queue, const uint8_t *data, uint16_t size, uint8_t sim) {
-    if (queued < 3) {
+    if (queued < 8) {
         seen_codes[queued] = rd16(data + 2);
         seen_sims[queued] = sim;
     }
@@ -102,6 +107,8 @@ __declspec(dllexport) int test_diag_live_without_recording(void) {
     on_log(packets, sizeof(packets));
     if (queued != 3 || decoded != 0) return __LINE__;
     if (seen_codes[0] != 0xb0c0 || seen_codes[1] != 0xb80a || seen_codes[2] != 0xb193) return __LINE__;
+    if (seen_sims[0] != DIAG_SIM_UNKNOWN || seen_sims[1] != DIAG_SIM_UNKNOWN ||
+        seen_sims[2] != DIAG_SIM_UNKNOWN) return __LINE__;
     if (g_qmdl_fd != -1 || file_size || write_calls || g_qmdl_packets || g_qmdl_pending_bytes) return __LINE__;
     on_log(packets, 11);
     on_log(packets, 13);
@@ -122,8 +129,35 @@ __declspec(dllexport) int test_diag_live_without_recording(void) {
     on_log(tagged, sizeof tagged);
     if (queued != 2 || seen_sims[0] != 0 || seen_sims[1] != 1) return __LINE__;
     tagged[4] = 3;
-    on_log(tagged, 24);
-    if (queued != 2 || g_dci_bad_frames != 3) return __LINE__;
+    on_log(tagged, sizeof tagged);
+    if (queued != 3 || seen_sims[2] != 1 || g_dci_bad_frames != 2 ||
+        g_sim_unsupported_logs != 1) return __LINE__;
+    /* Seeing an extended record never changes a later untagged record's source. */
+    on_log(packets, 12);
+    if (queued != 4 || seen_sims[3] != DIAG_SIM_UNKNOWN) return __LINE__;
+    g_dq_started = 0;
+    decoded = 0;
+    tagged[4] = 1;
+    on_log(tagged, sizeof tagged);
+    on_log(packets, 12);
+    if (decoded != 3 || decoded_sims[0] != 0 || decoded_sims[1] != 1 ||
+        decoded_sims[2] != DIAG_SIM_UNKNOWN) return __LINE__;
+    /* Unsupported subscriptions remain in raw recordings; subsequent valid
+       records still reach live decode, without counting as malformed frames. */
+    file_size = 0;
+    qmdl_start("sources.dlf");
+    decoded = 0;
+    tagged[4] = 0;
+    on_log(tagged, sizeof tagged);
+    if (decoded != 1 || decoded_sims[0] != 1 || g_sim_unsupported_logs != 2 ||
+        g_dci_bad_frames != 2 || g_qmdl_packets != 2) return __LINE__;
+    qmdl_stop(1);
+    if (file_size != 24 || g_qmdl_error) return __LINE__;
+    for (size_t i = 0; i < 12; i++)
+        if (file_bytes[i] != tagged[12 + i] || file_bytes[12 + i] != tagged[36 + i]) return __LINE__;
+    file_size = 0;
+    write_calls = 0;
+    g_qmdl_packets = g_qmdl_bytes = 0;
 
     trace = 0;
     return 0;

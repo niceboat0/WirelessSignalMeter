@@ -1,7 +1,6 @@
 package com.craxiom.networksurvey.ui.main
 
 import android.os.SystemClock
-import android.view.View
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -24,7 +23,6 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
@@ -38,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -49,11 +48,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidViewBinding
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.craxiom.networksurvey.R
-import com.craxiom.networksurvey.databinding.ContainerCellularFragmentBinding
 import com.craxiom.networksurvey.fragments.MainCellularFragment
 import com.craxiom.networksurvey.ui.cellular.model.ServingCellInfo
 import com.craxiom.networksurvey.ui.component.PagerSpringSpec
@@ -68,6 +65,7 @@ import com.craxiom.networksurvey.ui.rootdiag.RootDiagStatus
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
 import com.craxiom.networksurvey.ui.rootdiag.DeviceCapabilities
 import com.craxiom.networksurvey.ui.rootdiag.RootSignalScreen
+import com.craxiom.networksurvey.ui.rootdiag.SimSelection
 import com.craxiom.networksurvey.model.CellularProtocol
 import com.craxiom.networksurvey.update.UpdateChecker
 import com.craxiom.networksurvey.update.UpdateDialog
@@ -161,8 +159,9 @@ fun HomeScreen(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize()
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
-                    // The signal page hosts an Android Fragment. Keep it mounted when switching tabs.
-                    beyondViewportPageCount = HomeTab.entries.lastIndex,
+                    // Keep the signal page mounted while moving to the adjacent tools page,
+                    // without eagerly composing settings and its diagnostics-heavy content.
+                    beyondViewportPageCount = 1,
                     overscrollEffect = null,
                 ) { page ->
                     when (HomeTab.entries[page]) {
@@ -267,6 +266,7 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
             status = signal.status,
             liveServing = signal.hasLiveServingCell(protocol?.name, now),
             liveNrServing = signal.hasLiveServingCell("NR", now),
+            reason = signal.fallbackReason(protocol?.name, now),
         )
     }
     val presentationFlow = remember(rootDiag, protocol) {
@@ -276,22 +276,54 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
                 status = it.status,
                 liveServing = it.hasLiveServingCell(protocol?.name, now),
                 liveNrServing = it.hasLiveServingCell("NR", now),
+                reason = it.fallbackReason(protocol?.name, now),
             )
         }.distinctUntilChanged()
     }
     val presentation by presentationFlow.collectAsStateWithLifecycle(initialValue = presentation())
-    // DIAG has no reliable subscription id, so dual-SIM display stays on Android Telephony.
-    // Collection itself is not stopped when more than one SIM is active.
-    val diagLive = presentation.status == RootDiagStatus.Running
+    // Dual SIM uses the DIAG view only when the router tags each record's
+    // subscription (status.dci_sim_tags); the top-right SIM button then
+    // switches the displayed card. Otherwise the Android Telephony view stays
+    // primary. Collection itself is never stopped when two SIMs are active.
+    val simTagged by rootDiag.collectorSimTags.collectAsStateWithLifecycle(initialValue = false)
+    val selectedSim by SimSelection.target.collectAsStateWithLifecycle()
+    val simBindings by SimSelection.bindings.collectAsStateWithLifecycle()
+    val diagnosticSim = remember(selectedSim, simBindings, simTagged) {
+        SimSelection.diagnosticSim(simTagged)
+    }
     val diagServing = presentation.liveServing ||
         (protocol == CellularProtocol.LTE && nrServing != null && presentation.liveNrServing)
+    val simMappingReady = simCount <= 1 || diagnosticSim in 1..2
     // A returning HomeScreen can have live DIAG data before the selected SIM fragment is restored.
     val diagCells = androidCells?.takeIf {
-        DeviceCapabilities.displayUsesDiag(fragment?.simCount ?: simCount, protocol?.name, diagServing)
+        DeviceCapabilities.displayUsesDiag(
+            fragment?.simCount ?: simCount,
+            protocol?.name,
+            diagServing,
+            simTagged,
+            simMappingReady,
+        )
     }
     val useRoot = diagCells != null
-    LaunchedEffect(active, fragment, useRoot, protocol, simCount) {
-        if (active && fragment != null) rootDiag.recordSignalMode(useRoot, protocol?.name, simCount)
+    var fallbackReady by remember { mutableStateOf(false) }
+    LaunchedEffect(visible, useRoot) {
+        fallbackReady = false
+        if (visible && !useRoot) {
+            // Let the signal shell and DIAG card claim the first frame. The Android
+            // fallback is still shown immediately on the following frame when needed.
+            withFrameNanos { }
+            fallbackReady = true
+        }
+    }
+    val showAndroidFallback = visible && !useRoot && fallbackReady
+    val sourceReason = when {
+        useRoot -> "diag_live"
+        androidCells == null -> "android_initializing"
+        !simMappingReady -> if (simTagged) "subscription_mapping_unavailable" else "subscription_tags_unavailable"
+        else -> presentation.reason
+    }
+    LaunchedEffect(active, fragment, useRoot, protocol, simCount, sourceReason, selectedSim) {
+        if (active && fragment != null) rootDiag.recordSignalMode(useRoot, protocol?.name, simCount, sourceReason)
     }
     LaunchedEffect(active, fragment, protocol, simCount, subscriptionId) {
         if (active && fragment != null) rootDiag.updateSimContext(simCount, subscriptionId)
@@ -305,38 +337,32 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
         cellular?.setSimSwitchCallback { _, count, _ ->
             simCount = count
             subscriptionId = cellular.currentSubscriptionId.takeIf { it >= 0 }
+            val slot = cellular.currentSimSlotIndex
+            rootDiag.selectSim(if (slot in 0..1) slot + 1 else SimSelection.target.value.slot,
+                subscriptionId, count, cellular.simTopology)
         }
         simCount = cellular?.simCount ?: 0
         subscriptionId = cellular?.currentSubscriptionId?.takeIf { it >= 0 }
         onDispose { cellular?.setSimSwitchCallback(null) }
     }
 
-    val actions = if (!useRoot && simCount > 1) {
+    val actions = if (simCount > 1) {
         listOf(AppBarAction(R.drawable.ic_sim_switch, R.string.sim_switch, onClick = { fragment?.switchToNextSim() }))
     } else emptyList()
     HomeTabPage(R.string.home_signal, actions) { scrollBehavior ->
         Box(Modifier.fillMaxSize()) {
             // Keep the Android cellular fragment alive to serve the map and instant fallback.
             Box(Modifier.matchParentSize().then(
-                if (useRoot) Modifier.semantics { hideFromAccessibility() } else Modifier
+                if (!showAndroidFallback) Modifier.semantics { hideFromAccessibility() } else Modifier
             )) {
-                AndroidViewBinding(ContainerCellularFragmentBinding::inflate, Modifier.fillMaxSize()) {
-                    root.visibility = if (useRoot) View.GONE else View.VISIBLE
-                    val cellular = cellularFragmentContainerView.getFragment<MainCellularFragment>()
-                    cellular.topBarScroll.connection = scrollBehavior.nestedScrollConnection
-                    cellular.setDetailsVisible(visible && !useRoot)
-                    fragment = cellular
-                }
+                SignalCellularHost(
+                    detailsVisible = showAndroidFallback,
+                    scrollConnection = scrollBehavior.nestedScrollConnection,
+                    onFragmentChanged = { fragment = it },
+                )
             }
             if (diagCells != null) {
                 RootSignalContent(rootDiag, bottomPadding, diagCells, active, visible)
-            } else if (diagLive && simCount > 1) {
-                Text(
-                    stringResource(R.string.diag_dual_sim_unmapped),
-                    Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 16.dp, end = 16.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
@@ -346,6 +372,7 @@ private data class SignalPresentation(
     val status: RootDiagStatus,
     val liveServing: Boolean,
     val liveNrServing: Boolean,
+    val reason: String,
 )
 
 @Composable

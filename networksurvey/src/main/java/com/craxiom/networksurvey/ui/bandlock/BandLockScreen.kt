@@ -75,6 +75,7 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import com.craxiom.networksurvey.ui.main.appbar.TitleBar
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagStatus
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
+import com.craxiom.networksurvey.ui.rootdiag.SimSelection
 import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
 import com.craxiom.networksurvey.util.FramePerformanceDiagnostics
 import androidx.compose.ui.res.stringResource
@@ -95,6 +96,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun BandLockScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit, model: BandLockViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val qmi by model.qmi.collectAsStateWithLifecycle()
+    val selectedSim by SimSelection.target.collectAsStateWithLifecycle()
+    LaunchedEffect(selectedSim, state.busy, qmi.busy) {
+        if (!state.busy && !qmi.busy) model.selectSim(selectedSim)
+    }
     val interfaceStyle = LocalInterfaceStyle.current
     DisposableEffect(model) {
         onDispose { model.releaseSession() }
@@ -123,6 +128,17 @@ internal fun BandLockScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit, mod
     var pending by remember { mutableStateOf<BandLockCommand?>(null) }
     var confirmation by remember { mutableStateOf("") }
     var consoleText by rememberSaveable { mutableStateOf("") }
+    var formSim by rememberSaveable { mutableStateOf("${selectedSim.topology}:${selectedSim.slot}:${selectedSim.subscriptionId}") }
+    LaunchedEffect(selectedSim) {
+        val key = "${selectedSim.topology}:${selectedSim.slot}:${selectedSim.subscriptionId}"
+        if (formSim != key) {
+            lteBands = ""; nrBands = ""; lteChannel = ""; nrChannel = ""
+            ltePci = ""; nrPci = ""; nrBand = ""
+            pending = null
+            networkMode = LockNetworkMode.Auto
+            formSim = key
+        }
+    }
     val consoleValid = runCatching { BandLockCommand.console(consoleText) }.getOrNull()
     val serving by rememberBandLockServingCell(rootDiag.signal, radio)
     val busy = state.busy || qmi.busy
@@ -220,6 +236,11 @@ internal fun BandLockScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit, mod
                             color = if ((showDiag && state.availability == LockAvailability.Unavailable) ||
                                 (!showDiag && qmi.availability == LockAvailability.Unavailable)) MaterialTheme.colorScheme.error
                             else MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (qmi.sim in 1..2) {
+                            Text(stringResource(R.string.lock_target_sim, qmi.sim),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary)
+                        }
                         if (advanced) Text(model.device, style = MaterialTheme.typography.bodyMedium)
                         if (showDiag && advanced && state.profile.reason.isNotBlank() &&
                             state.availability in setOf(LockAvailability.Ready, LockAvailability.Unavailable)) {
