@@ -18,7 +18,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [30, 34], application = Application::class)
 class CaptureServiceNotificationTest {
     class RecordingService : Service() {
         override fun onBind(intent: Intent?) = null

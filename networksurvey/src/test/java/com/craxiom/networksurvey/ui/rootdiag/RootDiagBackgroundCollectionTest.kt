@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [30, 34], application = Application::class)
 class RootDiagBackgroundCollectionTest {
     private val dispatcher = StandardTestDispatcher()
     private val models = ViewModelStore()

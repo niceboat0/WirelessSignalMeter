@@ -51,7 +51,7 @@ class RootDiagCollectorService : Service() {
     override fun onCreate() {
         super.onCreate()
         Timber.i(
-            "Root DIAG collector service creating (sdk=%d, foregroundType=dataSync)",
+            "Root DIAG collector service creating (sdk=%d)",
             Build.VERSION.SDK_INT,
         )
         if (!startInForeground()) {
@@ -114,19 +114,23 @@ class RootDiagCollectorService : Service() {
     }
 
     private fun startInForeground(): Boolean {
+        // Live modem monitoring is not a finite data transfer. On Android 14+, use the
+        // declared specialUse type rather than Android 15's time-limited dataSync type.
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
         try {
-            // Keep this type aligned with AndroidManifest.xml. SPECIAL_USE requires a separate
-            // manifest type and permission and causes startForeground() to fail on newer Android
-            // versions when the API30-compatible build is installed there.
             CaptureServiceNotification.startDiag(
                 this,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                type,
                 DiagOverlayState.snapshot.value.presence(),
             )
-            Timber.i("Root DIAG collector service entered foreground")
+            Timber.i("Root DIAG collector service entered foreground (type=0x%x)", type)
             return true
         } catch (error: RuntimeException) {
-            Timber.w(error, "Unable to start the DIAG foreground service")
+            Timber.w(error, "Unable to start the DIAG foreground service (type=0x%x)", type)
             return false
         }
     }
