@@ -6,6 +6,7 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.TrafficStats
+import android.os.Process
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -530,6 +531,7 @@ private fun NasConfiguration(rat: String, records: Map<String, List<DiagRecord>>
 private data class DirectionRow(val parameter: String, val ul: String = SIGNAL_UNAVAILABLE, val dl: String = SIGNAL_UNAVAILABLE)
 
 private const val LAST_DIAG_MS = 30_000L
+private const val LAYER_RATE_WINDOW_MS = 1_000L
 
 private fun DiagRecord.matchesLteServing(identity: ServingIdentity?) =
     identity != null && data.channel("pci") == identity.pci && data.channel("earfcn") == identity.arfcn
@@ -558,11 +560,25 @@ private fun LayerThroughput(rat: String, records: Map<String, List<DiagRecord>>,
             else -> true
         }
     }
-    fun rate(layer: String, direction: String) = records["layer_throughput"].orEmpty().filter {
-        it.data.optString("rat") == rat && it.data.optString("layer") == layer &&
-            it.data.optString("dir") == direction && fresh(it) &&
-            (rat != "LTE" || !it.data.has("pci") || it.matchesLteServing(identity))
-    }.maxByOrNull { it.id }?.data?.number("mbps")
+    /* Modem counters arrive every 250-500 ms; weighting the samples inside one second keeps
+       the layer rows comparable with the 1 s APP row instead of showing a burst peak. */
+    fun rate(layer: String, direction: String): Double? {
+        val samples = records["layer_throughput"].orEmpty().filter {
+            it.data.optString("rat") == rat && it.data.optString("layer") == layer &&
+                it.data.optString("dir") == direction && fresh(it) &&
+                (rat != "LTE" || !it.data.has("pci") || it.matchesLteServing(identity))
+        }
+        val weighted = samples.filter { now - it.receivedAt <= LAYER_RATE_WINDOW_MS }.mapNotNull { record ->
+            val dt = record.data.number("dt_ms")?.takeIf { it in 1.0..20_000.0 } ?: return@mapNotNull null
+            val mbps = record.data.number("mbps") ?: return@mapNotNull null
+            dt to mbps
+        }
+        if (weighted.isNotEmpty()) {
+            val span = weighted.sumOf { it.first }
+            if (span > 0) return weighted.sumOf { it.first * it.second } / span
+        }
+        return samples.maxByOrNull { it.id }?.data?.number("mbps")
+    }
     fun reported(type: String, field: String, entries: String? = null): Double? {
         val report = recent(type) ?: return null
         return if (entries == null) report.data.number(field) else {
@@ -614,8 +630,13 @@ private data class MobileTrafficSample(val time: Long, val tx: Long, val rx: Lon
     }
 
     companion object {
-        fun read() = MobileTrafficSample(SystemClock.elapsedRealtime(),
-            TrafficStats.getMobileTxBytes(), TrafficStats.getMobileRxBytes())
+        /* The APP row has to be this app's own traffic. The device-wide mobile counters mix in
+           every other app. Keep UNSUPPORTED negative so rateSince waits for two valid samples. */
+        fun read(): MobileTrafficSample {
+            val uid = Process.myUid()
+            return MobileTrafficSample(SystemClock.elapsedRealtime(),
+                TrafficStats.getUidTxBytes(uid), TrafficStats.getUidRxBytes(uid))
+        }
     }
 }
 
