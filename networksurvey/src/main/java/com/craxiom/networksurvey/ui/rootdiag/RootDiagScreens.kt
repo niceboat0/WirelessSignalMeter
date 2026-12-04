@@ -263,6 +263,10 @@ internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
         appendLine("记录数: ${ordered.size}")
         appendLine("时间顺序: 升序")
         appendLine("隐私字段: 已包含解析树和原始码流，请勿分享")
+        val simCounts = ordered.groupingBy { it.exportSimLabel() }.eachCount()
+        appendLine("来源SIM: " + listOf("SIM1", "SIM2", "未知")
+            .mapNotNull { label -> simCounts[label]?.let { "$label $it 条" } }
+            .joinToString("，").ifBlank { "—" })
         for ((index, record) in ordered.withIndex()) {
             if (index > 0) appendLine()
             appendLine("*".repeat(80))
@@ -279,6 +283,9 @@ internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
                     "task=${record.taskId}".takeIf { record.taskId != null },
                 ).joinToString("  "),
             )
+            appendLine("SIM: ${record.exportSimLabel()}")
+            // The list row's second line for RRC (#92); NAS and IMS have none.
+            record.rrcExportInfo().takeIf(String::isNotBlank)?.let(::appendLine)
             val tree = record.selectedDecodedTree(showPrivateFields = true).trim().ifBlank {
                 record.messageTree(
                     masked = "已隐藏",
@@ -297,6 +304,32 @@ internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
         appendLine()
         appendLine("*".repeat(80))
     }
+}
+
+/** The RRC list row's info line, e.g. `DL-CCCH-Message  PCI 32  EARFCN 6200  23 B`. Blank for other types. */
+internal fun DiagRecord.rrcExportInfo(): String {
+    if (type != "rrc") return ""
+    val rat = data.optString("rat")
+    return buildList {
+        channelLabel.takeIf(String::isNotBlank)?.let(::add)
+        data.optInt("pci", -1).takeIf { it >= 0 }?.let { add("PCI $it") }
+        data.optInt("arfcn", -1).takeIf { it >= 0 }?.let {
+            val label = when (rat) {
+                "NR" -> "NR-ARFCN"
+                "LTE" -> "EARFCN"
+                else -> "ARFCN"
+            }
+            add("$label $it")
+        }
+        data.optInt("reassembled_len", data.optInt("len", -1)).takeIf { it >= 0 }?.let { add("$it B") }
+    }.joinToString("  ")
+}
+
+/** Source SIM from the collector's per-record DCI tag; untagged records stay unknown rather than guessed. */
+internal fun DiagRecord.exportSimLabel(): String = when (data.diagSim()) {
+    1 -> "SIM1"
+    2 -> "SIM2"
+    else -> "未知"
 }
 
 internal fun DiagRecord.selectedDecodedTree(showPrivateFields: Boolean): String =
