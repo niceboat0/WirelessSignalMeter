@@ -2900,6 +2900,33 @@ static void emit_nr_snr(const char *source, uint32_t version, int pci, long arfc
 struct scc_sinr_stats { unsigned long seen, filtered, invalid, limited, emitted; int64_t last_emit; };
 static struct scc_sinr_stats g_scc_sinr[DIAG_SIM_STATES][16];
 
+static void append_scc_sinr_stats(struct jb *j) {
+    static const char columns[] =
+        ",\"b8d8_scc\":{\"columns\":[\"sim\",\"cc\",\"seen\",\"filtered\",\"invalid\",\"rate_limited\",\"emitted\",\"last_emit_age_ms\"],\"rows\":[";
+    int emitted_rows = 0, omitted = 0;
+    int64_t now = mono_ms();
+    for (int sim = 0; sim < DIAG_SIM_STATES; sim++) for (int cc = 1; cc < 16; cc++) {
+        const struct scc_sinr_stats *s = &g_scc_sinr[sim][cc];
+        if (!s->seen) continue;
+        char row[256];
+        int length = snprintf(row, sizeof(row), "%s[%d,%d,%lu,%lu,%lu,%lu,%lu,%lld]",
+            emitted_rows ? "," : "", sim < DIAG_SIM_COUNT ? sim + 1 : 0, cc,
+            s->seen, s->filtered, s->invalid, s->limited, s->emitted,
+            s->last_emit ? (long long)(now - s->last_emit) : -1LL);
+        /* Keep the status JSON complete, including the optional truncation marker and root brace. */
+        int header = emitted_rows ? 0 : (int)sizeof(columns) - 1;
+        if (length < 0 || length >= (int)sizeof(row) ||
+            j->n + header + length + 32 >= (int)sizeof(j->b) - 2) {
+            omitted++;
+            continue;
+        }
+        if (!emitted_rows) jb_add(j, "%s", columns);
+        jb_add(j, "%s", row);
+        emitted_rows++;
+    }
+    if (emitted_rows) jb_add(j, "]%s}", omitted ? ",\"truncated\":true" : "");
+}
+
 static void parse_nr_b8d8(const uint8_t *b, int n) {
     if (n < 4) return;
     uint32_t version = rd32(b);
@@ -6762,19 +6789,6 @@ static void emit_status_locked(const char *state, int rc) {
     if (g_snap_lock_ms > 0) jb_add(&j, ",\"snap_lock_ms\":%lld", g_snap_lock_ms);
     if (g_snap_qmdl_ms > 0) jb_add(&j, ",\"snap_qmdl_ms\":%lld", g_snap_qmdl_ms);
     if (g_nr_ca_subscribe_attempted) jb_i(&j, "b9a7_subscribe_rc", g_nr_ca_subscribe_rc);
-    {
-        int emitted_rows = 0;
-        int64_t now = mono_ms();
-        for (int sim = 0; sim < DIAG_SIM_STATES; sim++) for (int cc = 1; cc < 16; cc++) {
-            const struct scc_sinr_stats *s = &g_scc_sinr[sim][cc];
-            if (!s->seen) continue;
-            jb_add(&j, "%s[%d,%d,%lu,%lu,%lu,%lu,%lu,%lld]", emitted_rows++ ? "," :
-                ",\"b8d8_scc\":{\"columns\":[\"sim\",\"cc\",\"seen\",\"filtered\",\"invalid\",\"rate_limited\",\"emitted\",\"last_emit_age_ms\"],\"rows\":[",
-                sim < DIAG_SIM_COUNT ? sim + 1 : 0, cc, s->seen, s->filtered, s->invalid, s->limited, s->emitted,
-                s->last_emit ? (long long)(now - s->last_emit) : -1LL);
-        }
-        if (emitted_rows) jb_add(&j, "]}");
-    }
     jb_add(&j, ",\"log_counts\":{");
     const char *separator = "";
     for (int i = 0; i < g_nstats; i++) {
@@ -6799,6 +6813,7 @@ static void emit_status_locked(const char *state, int rc) {
         jb_add(&j, "}");
     }
     jb_add(&j, "}");
+    append_scc_sinr_stats(&j);
     jb_emit(&j);
 }
 

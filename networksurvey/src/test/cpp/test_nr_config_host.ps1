@@ -28,7 +28,7 @@ $blocks = @(
     (Block 'static void emit_serving_locked(' 'static int64_t g_start_mono;'))
 $snr = @(
     (Block 'static inline int32_t rds32' 'static void nr_set_sinr'),
-    (Block 'static void parse_nr_b8d8(' '/* --- 0xB8DD')
+    (Block 'struct scc_sinr_stats {' '/* --- 0xB8DD')
 ) -join "`n"
 [IO.File]::WriteAllText((Join-Path $target 'nr_snr_under_test.inc'), $snr)
 $pdsch = Block 'struct pdsch_acc {' '/* LTE scheduling layouts'
@@ -83,6 +83,18 @@ public static class NrConfigTest {
     }
     [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
     public static extern int nr_snr_primary_calls();
+    [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern void nr_snr_select_sim(int sim);
+    [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr nr_snr_stats(int sim, int cc);
+    public static string SnrStats(int sim, int cc) {
+        return Marshal.PtrToStringAnsi(nr_snr_stats(sim, cc));
+    }
+    [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr nr_snr_status(int padding);
+    public static string SnrStatus(int padding) {
+        return Marshal.PtrToStringAnsi(nr_snr_status(padding));
+    }
 }
 "@
 foreach ($negotiated in 0, 1) {
@@ -224,6 +236,43 @@ if ([NrConfigTest]::nr_snr_primary_calls()) { throw 'SCC data reached the primar
 $null = [NrConfigTest]::Snr(0, 293, 0x30002, 0, 28, 10240, 13000)
 if ([NrConfigTest]::nr_snr_primary_calls() -ne 1) { throw 'PCC SINR path was not retained' }
 Write-Output 'PASS B8D8: SCC SSB SINR, no fabricated ARFCN, malformed or unsupported records rejected, PCC path unchanged'
+
+$before = @{}
+foreach ($sim in 0, 1, 2) {
+    $before[$sim] = [NrConfigTest]::SnrStats($sim, 1) | ConvertFrom-Json
+    [NrConfigTest]::nr_snr_select_sim($sim)
+    $null = [NrConfigTest]::Snr(1, 293, 0x30002, 0, 28, 10240, 20000)
+}
+[NrConfigTest]::nr_snr_select_sim(0)
+$null = [NrConfigTest]::Snr(1, 293, 0x30002, 0, 28, 10240, 20100)
+$null = [NrConfigTest]::Snr(1, 293, 0x30001, 0, 28, 10240, 21000)
+$null = [NrConfigTest]::Snr(1, 293, 0x30002, 0, 28, 0, 22000)
+foreach ($sim in 0, 1, 2) {
+    $after = [NrConfigTest]::SnrStats($sim, 1) | ConvertFrom-Json
+    $extra = if ($sim -eq 0) { 1 } else { 0 }
+    if ($after.seen - $before[$sim].seen -ne 1 + 3 * $extra -or
+        $after.emitted - $before[$sim].emitted -ne 1 -or
+        $after.limited - $before[$sim].limited -ne $extra -or
+        $after.filtered - $before[$sim].filtered -ne $extra -or
+        $after.invalid - $before[$sim].invalid -ne $extra) {
+        throw "SCC SINR diagnostics mixed subscription counters or lost an outcome (sim=$sim)"
+    }
+}
+Write-Output 'PASS B8D8 diagnostics: SIM1/SIM2/unknown counters and rate limits stay isolated; filtered and invalid samples remain observable'
+
+$full = [NrConfigTest]::SnrStatus(0) | ConvertFrom-Json
+if ($full.b8d8_scc.rows.Count -ne 45) { throw 'SCC statistics lost a configured subscription/carrier row' }
+foreach ($padding in 7500, 8100) {
+    $text = [NrConfigTest]::SnrStatus($padding)
+    $limited = $text | ConvertFrom-Json
+    if ($text.Length -ge 8192 -or $limited.padding.Length -ne $padding) {
+        throw 'SCC statistics damaged the existing status fields or exceeded the reader limit'
+    }
+    if ($padding -eq 7500 -and (!$limited.b8d8_scc.truncated -or $limited.b8d8_scc.rows.Count -lt 1)) {
+        throw 'SCC statistics did not report a bounded partial table'
+    }
+}
+Write-Output 'PASS B8D8 status: 45-row diagnostics, bounded partial tables and a nearly-full status all remain valid JSON below 8 KiB'
 
 $qmdl = @(
     (Block '#define QMDL_LIMIT ' 'static void qmdl_status_locked('),

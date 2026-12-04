@@ -630,15 +630,12 @@ private data class MobileTrafficSample(val time: Long, val tx: Long, val rx: Lon
     }
 
     companion object {
-        /* TrafficStats returns -1 when a counter is unavailable; subtracting it would overflow. */
-        private fun bytes(value: Long) = value.coerceAtLeast(0)
-
         /* The APP row has to be this app's own traffic. The device-wide mobile counters mix in
-           every other app and read 0 whenever the test runs over Wi-Fi. */
+           every other app. Keep UNSUPPORTED negative so rateSince waits for two valid samples. */
         fun read(): MobileTrafficSample {
             val uid = Process.myUid()
             return MobileTrafficSample(SystemClock.elapsedRealtime(),
-                bytes(TrafficStats.getUidTxBytes(uid)), bytes(TrafficStats.getUidRxBytes(uid)))
+                TrafficStats.getUidTxBytes(uid), TrafficStats.getUidRxBytes(uid))
         }
     }
 }

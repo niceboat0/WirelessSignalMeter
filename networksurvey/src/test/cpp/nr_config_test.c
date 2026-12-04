@@ -170,3 +170,29 @@ __declspec(dllexport) const char *nr_snr_feed(int carrier, int pci, int version,
 }
 
 __declspec(dllexport) int nr_snr_primary_calls(void) { return primary_calls; }
+
+__declspec(dllexport) void nr_snr_select_sim(int sim) { g_cur_sim = diag_sim_state(sim); }
+
+__declspec(dllexport) const char *nr_snr_stats(int sim, int cc) {
+    if (cc < 1 || cc >= 16) return "";
+    const struct scc_sinr_stats *s = &g_scc_sinr[diag_sim_state(sim)][cc];
+    snprintf(output, sizeof(output),
+             "{\"seen\":%lu,\"filtered\":%lu,\"invalid\":%lu,\"limited\":%lu,\"emitted\":%lu}",
+             s->seen, s->filtered, s->invalid, s->limited, s->emitted);
+    return output;
+}
+
+__declspec(dllexport) const char *nr_snr_status(int padding) {
+    for (int sim = 0; sim < DIAG_SIM_STATES; sim++) for (int cc = 1; cc < 16; cc++) {
+        g_scc_sinr[sim][cc] = (struct scc_sinr_stats){
+            .seen = 999999999, .filtered = 999999999, .invalid = 999999999,
+            .limited = 999999999, .emitted = 999999999, .last_emit = 1,
+        };
+    }
+    struct jb j;
+    jb_init(&j, "status");
+    if (padding > 0) jb_add(&j, ",\"padding\":\"%0*d\"", padding, 0);
+    append_scc_sinr_stats(&j);
+    jb_emit(&j);
+    return output;
+}
