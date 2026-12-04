@@ -168,26 +168,25 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         if (busy || !loaded) return
         browsing = true
         scope.launch {
-            try {
-                val isDirectory = SpeedTransport(server).use { client ->
+            val isDirectory = try {
+                SpeedTransport(server).use { client ->
                     helper = client
                     client.isFtpDirectory(entry.path)
-                }
-                helper = null
-                browsing = false
-                when {
-                    browser != target -> Unit
-                    isDirectory -> browse(target.copy(path = entry.path.trimEnd('/') + "/"))
-                    target.upload -> message = "${entry.name} 不是目录"
-                    else -> { edit(server.copy(downloadPath = entry.path)); browser = null }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 if (browser == target) message = speedError(error)
+                return@launch
             } finally {
                 helper = null
                 browsing = false
+            }
+            when {
+                browser != target -> Unit
+                isDirectory -> browse(target.copy(path = entry.path.trimEnd('/') + "/"))
+                target.upload -> message = "${entry.name} 不是目录"
+                else -> { edit(server.copy(downloadPath = entry.path)); browser = null }
             }
         }
     }
