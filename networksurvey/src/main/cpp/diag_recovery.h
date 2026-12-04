@@ -33,4 +33,9 @@ static inline int diag_recovery_due(int64_t silent_ms, int attempts) {
     return silent_ms >= DIAG_RECOVERY_FIRST_MS + attempts * DIAG_RECOVERY_RETRY_MS;
 }
 
+static inline int diag_router_restart_allowed(int attempt, unsigned long callbacks, int state) {
+    /* A quiet live session can be a RAT/idle transition, not a broken router. */
+    return attempt == 1 && callbacks == 0 && state != DIAG_CHANNEL_CLOSED;
+}
+
 #endif

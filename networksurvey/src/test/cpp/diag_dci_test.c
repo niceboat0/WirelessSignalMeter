@@ -63,6 +63,7 @@ typedef long long ssize_t;
 #define N_LIVE_BASE 7
 #define LIVE_MASK_ADD_DETAILS 1
 #define LIVE_MASK_ADD_OPTIONAL 2
+#define LIVE_MASK_ADD_NR_BOOTSTRAP 16
 typedef struct { int si_code, si_int; } siginfo_t;
 struct sigaction { void (*sa_sigaction)(int, siginfo_t *, void *); int sa_flags, sa_mask; };
 struct timespec { long long tv_sec, tv_nsec; };
@@ -70,7 +71,7 @@ static int g_mu, errno, g_stop, g_cur_sim, g_in_rec;
 static atomic_int g_diag_recovery_attempts;
 static atomic_int g_diag_recovery_last_rc;
 static atomic_llong g_diag_recovery_last_ms, g_diag_recovery_silent_ms;
-static atomic_ulong g_diag_recovery_callbacks;
+static atomic_ulong g_diag_recovery_callbacks, g_dci_callbacks;
 static int lock_depth, vendor_under_lock, close_calls, pipe_failure, action_failure;
 static int64_t clock_ms = 100;
 static int64_t mono_ms(void) { return clock_ms; }
@@ -162,9 +163,10 @@ static atomic_int g_events_enabled;
 
 static uint16_t g_codes[N_LIVE_BASE];
 struct dci_mask_result { int count, batch_rc, accepted; };
-static struct dci_mask_result g_base_mask;
+static struct dci_mask_result g_base_mask, g_details_mask, g_nr_bootstrap_mask;
 static int g_dci_support_rc, g_dci_support_mask, g_dci_stream_rc;
 static int support_calls, stream_calls, base_calls, details_calls, optional_calls;
+static int nr_bootstrap_calls;
 static int support_result = DCI_OK, stream_result = DCI_OK, close_during_stream;
 static int query_support(int proc, uint16_t *mask) { (void)proc; support_calls++; *mask = 2; return support_result; }
 static int (*p_support)(int, uint16_t *) = query_support;
@@ -187,6 +189,7 @@ static int dci_enable_logs(uint16_t *codes, int count, struct dci_mask_result *s
 }
 static void dci_enable_live_details(void) { details_calls++; }
 static void dci_enable_optional_live(void) { optional_calls++; }
+static void dci_enable_nr_bootstrap(void) { nr_bootstrap_calls++; }
 #include "diag_dci_reopen_under_test.inc"
 
 static int g_diag_router_restart_rc, restart_calls, restart_result, restarting_status;
@@ -258,6 +261,12 @@ DCI_EXPORT int test_diag_dci(void) {
     dci_resubscribe_open();
     CHECK(stream_calls == 3 && support_calls == previous_support_calls);
     g_stop = 0;
+    close_during_stream = 0;
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_OPEN);
+    atomic_store(&g_live_requested, LIVE_MASK_ADD_NR_BOOTSTRAP);
+    dci_resubscribe_open();
+    CHECK(nr_bootstrap_calls == 1);
+    atomic_store(&g_live_requested, LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_OPTIONAL);
 
     p_health = query_health;
     emitted_count = 0;
@@ -317,6 +326,28 @@ DCI_EXPORT int test_diag_dci(void) {
     CHECK(restart_calls == 2 && base_calls == previous_base_calls + 2 && !g_stop);
     dci_resubscribe_base(2);
     CHECK(restart_calls == 2 && base_calls == previous_base_calls + 3);
+    /* Replay the OnePlus log: received LTE traffic, then eight quiet seconds
+     * during NR registration. Keep this client alive and restore every live scope. */
+    atomic_store(&g_dci_callbacks, 1581);
+    atomic_store(&g_diag_recovery_callbacks, 1581);
+    restart_result = 0;
+    int previous_details = details_calls, previous_optional = optional_calls;
+    previous_base_calls = base_calls;
+    emitted_count = 0;
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_OPEN);
+    dci_resubscribe_base(1);
+    CHECK(restart_calls == 2 && !g_stop && base_calls == previous_base_calls + 1);
+    CHECK(details_calls == previous_details + 1 && optional_calls == previous_optional + 1);
+    CHECK(contains(emitted[0], "\"action\":\"resubscribe\"") &&
+          contains(emitted[0], "\"callbacks\":1581"));
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_UNKNOWN);
+    dci_resubscribe_base(2);
+    CHECK(restart_calls == 2 && !g_stop && base_calls == previous_base_calls + 2);
+    int previous_nr_bootstrap = nr_bootstrap_calls;
+    previous_details = details_calls;
+    atomic_store(&g_live_requested, LIVE_MASK_ADD_NR_BOOTSTRAP);
+    dci_resubscribe_base(1);
+    CHECK(nr_bootstrap_calls == previous_nr_bootstrap + 1 && details_calls == previous_details && !g_stop);
     g_health_started = 0;
 
     uint8_t events[] = {0x0b, 0, 0xa1, 0x21, 0x54, 0x24, 0xe8, 0x11, 0xf0, 0xa9, 0x13, 1, 5,

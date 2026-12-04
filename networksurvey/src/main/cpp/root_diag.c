@@ -186,6 +186,12 @@ static const struct code_info k_default_codes[] = {
 #define N_DEFAULT ((int)(sizeof(k_default_codes) / sizeof(k_default_codes[0])))
 #define MAX_CODES 128
 
+/* Idle NR devices may emit none of the seven base codes. Probe only these
+ * serving/configuration sources before enabling the complete live mask. */
+static uint16_t k_nr_bootstrap_codes[] = { 0xB823, 0xB825, 0xB97F };
+#define N_NR_BOOTSTRAP ((int)(sizeof(k_nr_bootstrap_codes) / sizeof(k_nr_bootstrap_codes[0])))
+#define NR_BOOTSTRAP_DELAY_MS 3000LL
+
 /* Extra baseband measurements, enabled only during QMDL recording. */
 static uint16_t k_qmdl_codes[] = {
     0xB116,
@@ -6625,7 +6631,7 @@ static int64_t g_start_mono;
 static long long g_snap_lock_ms, g_snap_qmdl_ms;
 
 struct dci_mask_result { int count, batch_rc, accepted; };
-static struct dci_mask_result g_base_mask, g_details_mask;
+static struct dci_mask_result g_base_mask, g_details_mask, g_nr_bootstrap_mask;
 static int g_dci_init_rc = -1, g_dci_init_errno;
 static int g_dci_setver_rc = -1;   /* diag_dci_set_version(1) result: -1 not queried */
 static int g_dci_client_rc = -1, g_dci_support_rc = -1, g_dci_stream_rc = -1, g_dci_stream_per_client;
@@ -6692,6 +6698,7 @@ static void dci_health_status_locked(struct jb *j, int64_t now) {
 static void emit_status_locked(const char *state, int rc) {
     struct jb j; jb_init(&j, "status");
     int64_t now = mono_ms();
+    jb_add(&j, ",\"collector_revision\":\"20261204-diag-silence-v1\"");
     jb_add(&j, ",\"state\":\"%s\",\"rc\":%d,\"uptime_s\":%lld,\"pkts\":%lu",
            state, rc, (long long)((mono_ms() - g_start_mono) / 1000), g_total_pkts);
     jb_add(&j, ",\"dci_callbacks\":%lu,\"dci_bad_frames\":%lu",
@@ -6731,6 +6738,9 @@ static void emit_status_locked(const char *state, int rc) {
     if (g_base_mask.count)
         jb_add(&j, ",\"dci_base_mask\":{\"requested\":%d,\"batch_rc\":%d,\"accepted\":%d}",
                g_base_mask.count, g_base_mask.batch_rc, g_base_mask.accepted);
+    if (g_nr_bootstrap_mask.count)
+        jb_add(&j, ",\"dci_nr_bootstrap\":{\"requested\":%d,\"last_rc\":%d,\"accepted\":%d}",
+               g_nr_bootstrap_mask.count, g_nr_bootstrap_mask.batch_rc, g_nr_bootstrap_mask.accepted);
     if (g_details_mask.count)
         jb_add(&j, ",\"dci_details_mask\":{\"requested\":%d,\"batch_rc\":%d,\"accepted\":%d,\"before_first_packet\":%s}",
                g_details_mask.count, g_details_mask.batch_rc, g_details_mask.accepted,
@@ -7177,12 +7187,26 @@ enum live_mask_action {
     LIVE_MASK_ADD_OPTIONAL = 2,
     LIVE_MASK_RECOVER = 4,
     LIVE_MASK_REOPEN = 8,
+    LIVE_MASK_ADD_NR_BOOTSTRAP = 16,
 };
 
 static unsigned live_mask_actions(int64_t elapsed_ms, unsigned long packets, unsigned requested) {
-    (void)elapsed_ms;
     unsigned ready = packets ? LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_OPTIONAL : LIVE_MASK_NONE;
+    if (!packets && elapsed_ms >= NR_BOOTSTRAP_DELAY_MS) ready |= LIVE_MASK_ADD_NR_BOOTSTRAP;
     return ready & ~requested;
+}
+
+static void dci_enable_nr_bootstrap(void) {
+    int accepted = 0, last_rc = -1;
+    for (int i = 0; i < N_NR_BOOTSTRAP && !g_stop; i++) {
+        last_rc = p_logcfg(g_client, 1, &k_nr_bootstrap_codes[i], 1);
+        if (last_rc == DCI_OK) accepted++;
+        record_subscriptions(&k_nr_bootstrap_codes[i], 1, last_rc);
+        elog("NR bootstrap code 0x%04X -> %d", k_nr_bootstrap_codes[i], last_rc);
+    }
+    pthread_mutex_lock(&g_mu);
+    g_nr_bootstrap_mask = (struct dci_mask_result){ N_NR_BOOTSTRAP, last_rc, accepted };
+    pthread_mutex_unlock(&g_mu);
 }
 
 static void dci_enable_live_details(void) {
@@ -7209,6 +7233,9 @@ static void dci_resubscribe_open(void) {
         if (wanted & LIVE_MASK_ADD_DETAILS) dci_enable_live_details();
         if (!g_stop && generation == atomic_load(&g_dci_channel_generation) &&
             (wanted & LIVE_MASK_ADD_OPTIONAL)) dci_enable_optional_live();
+        if (!g_stop && generation == atomic_load(&g_dci_channel_generation) &&
+            (wanted & LIVE_MASK_ADD_NR_BOOTSTRAP) && !(wanted & LIVE_MASK_ADD_DETAILS))
+            dci_enable_nr_bootstrap();
     }
     pthread_mutex_lock(&g_mu);
     g_dci_support_rc = support_rc;
@@ -7269,7 +7296,8 @@ static int restart_vendor_diag_router(void) {
 
 static void dci_resubscribe_base(int attempt) {
     dci_health_request(DCI_HEALTH_BEFORE_RECOVERY);
-    if (attempt == 1 && atomic_load(&g_dci_channel) != DIAG_CHANNEL_CLOSED) {
+    unsigned long callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
+    if (diag_router_restart_allowed(attempt, callbacks, atomic_load(&g_dci_channel))) {
         g_diag_router_restart_rc = restart_vendor_diag_router();
         elog("vendor.diag-router restart -> %d", g_diag_router_restart_rc);
         if (g_diag_router_restart_rc == 0) {
@@ -7282,9 +7310,15 @@ static void dci_resubscribe_base(int attempt) {
     }
     struct dci_mask_result result = {0};
     int accepted = dci_enable_logs(g_codes, N_LIVE_BASE, &result);
+    unsigned wanted = atomic_load(&g_live_requested);
+    if (!g_stop && atomic_load(&g_dci_channel) != DIAG_CHANNEL_CLOSED) {
+        if (wanted & LIVE_MASK_ADD_DETAILS) dci_enable_live_details();
+        if (!g_stop && (wanted & LIVE_MASK_ADD_OPTIONAL)) dci_enable_optional_live();
+        if (!g_stop && (wanted & LIVE_MASK_ADD_NR_BOOTSTRAP) && !(wanted & LIVE_MASK_ADD_DETAILS))
+            dci_enable_nr_bootstrap();
+    }
     int64_t now = mono_ms();
     int64_t silent_ms = atomic_load_explicit(&g_diag_recovery_silent_ms, memory_order_relaxed);
-    unsigned long callbacks = atomic_load_explicit(&g_diag_recovery_callbacks, memory_order_relaxed);
     atomic_store_explicit(&g_diag_recovery_last_rc, result.batch_rc, memory_order_relaxed);
     atomic_store_explicit(&g_diag_recovery_last_ms, now, memory_order_relaxed);
 
@@ -7294,10 +7328,12 @@ static void dci_resubscribe_base(int attempt) {
     jb_add(&j, ",\"reason\":\"no_diag_output\",\"attempt\":%d,\"silent_ms\":%lld,\"callbacks\":%lu"
                ",\"channel\":\"%s\""
                ",\"requested\":%d,\"batch_rc\":%d,\"accepted\":%d,\"result\":\"%s\""
+               ",\"action\":\"resubscribe\",\"restored_scopes\":%u,\"details_accepted\":%d,\"nr_bootstrap_accepted\":%d"
                ",\"event_subscribe_rc\":%d,\"event_accepted\":%d",
            attempt, (long long)silent_ms, callbacks, dci_channel_name(atomic_load(&g_dci_channel)),
            result.count, result.batch_rc, accepted,
            accepted == result.count ? "ok" : accepted ? "partial" : "failed",
+           wanted, g_details_mask.accepted, g_nr_bootstrap_mask.accepted,
            g_event_subscribe_rc, g_events_accepted);
     jb_emit(&j);
     pthread_mutex_unlock(&g_mu);
@@ -7318,6 +7354,8 @@ static void dci_stop(void) {
         p_logcfg(g_client, 0, &g_nr_ca_state_code, 1);
     if (g_neighbor_probes_enabled && p_logcfg && g_client >= 0)
         p_logcfg(g_client, 0, k_neighbor_probe_codes, N_NEIGHBOR_PROBES);
+    if (g_nr_bootstrap_mask.count && p_logcfg && g_client >= 0)
+        p_logcfg(g_client, 0, k_nr_bootstrap_codes, N_NR_BOOTSTRAP);
     if (g_enabled_count && p_logcfg && g_client >= 0) {
         int r = p_logcfg(g_client, 0, g_codes, g_enabled_count);
         elog("diag_log_stream_config(DISABLE) -> %d", r);
@@ -7355,6 +7393,7 @@ static void *qmdl_mask_worker(void *unused) {
                 if (recording && !g_stop && atomic_load(&g_dci_channel) == DIAG_CHANNEL_OPEN)
                     p_logcfg(g_client, 1, k_qmdl_codes, N_QMDL_CODES);
             } else if (atomic_load(&g_dci_channel) != DIAG_CHANNEL_CLOSED) {
+                if ((actions & LIVE_MASK_ADD_NR_BOOTSTRAP) && !g_stop) dci_enable_nr_bootstrap();
                 if ((actions & LIVE_MASK_ADD_DETAILS) && !g_stop) dci_enable_live_details();
                 if ((actions & LIVE_MASK_ADD_OPTIONAL) && !g_stop) dci_enable_optional_live();
             }

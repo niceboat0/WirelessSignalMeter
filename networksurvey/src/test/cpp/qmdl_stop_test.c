@@ -87,10 +87,12 @@ static void pthread_cond_signal(int *ignored) {}
 
 #define DCI_OK 1001
 static int g_client = 7, g_stop, cfg_calls, cfg_reject_batch;
+static int cfg_reject_nr;
 static int p_logcfg(int client, int enabled, uint16_t *codes, int count) {
     cfg_calls++;
     if (client != 7 || !enabled || !count) return 1008;
-    return cfg_reject_batch && (count > 1 || codes[0] == 0xB822) ? 1008 : DCI_OK;
+    return (cfg_reject_batch && (count > 1 || codes[0] == 0xB822)) ||
+        (cfg_reject_nr && codes[0] == 0xB825) ? 1008 : DCI_OK;
 }
 static void record_subscriptions(const uint16_t *codes, int count, int result) {}
 static void elog(const char *fmt, ...) {}
@@ -174,9 +176,10 @@ __declspec(dllexport) int test_diag_live_masks(void) {
         for (int j = 0; j < N_QMDL_CODES; j++) if (k_default_codes[i].code == k_qmdl_codes[j]) return __LINE__;
     }
     const unsigned all = LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_OPTIONAL;
-    if (live_mask_actions(9999, 0, 0) != LIVE_MASK_NONE ||
-        live_mask_actions(10000, 0, 0) != LIVE_MASK_NONE ||
-        live_mask_actions(15000, 0, LIVE_MASK_ADD_DETAILS) != LIVE_MASK_NONE ||
+    if (live_mask_actions(2999, 0, 0) != LIVE_MASK_NONE ||
+        live_mask_actions(3000, 0, 0) != LIVE_MASK_ADD_NR_BOOTSTRAP ||
+        live_mask_actions(10000, 0, LIVE_MASK_ADD_NR_BOOTSTRAP) != LIVE_MASK_NONE ||
+        live_mask_actions(15000, 0, LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_NR_BOOTSTRAP) != LIVE_MASK_NONE ||
         live_mask_actions(200, 1, 0) != all ||
         live_mask_actions(15000, 1, LIVE_MASK_ADD_DETAILS) != LIVE_MASK_ADD_OPTIONAL ||
         live_mask_actions(15000, 1, all) != LIVE_MASK_NONE) return __LINE__;
@@ -189,6 +192,30 @@ __declspec(dllexport) int test_diag_live_masks(void) {
     if (dci_enable_logs(base, N_LIVE_BASE, &status) != N_LIVE_BASE - 1 ||
         status.count != N_LIVE_BASE || status.batch_rc != 1008 || status.accepted != N_LIVE_BASE - 1 ||
         cfg_calls != N_LIVE_BASE + 2) return __LINE__;
+    /* The small NR fallback covers verified serving sources, never recording-only codes. */
+    for (int i = 0; i < N_NR_BOOTSTRAP; i++) {
+        int found = 0;
+        for (int j = N_LIVE_BASE; j < N_DEFAULT; j++)
+            if (k_nr_bootstrap_codes[i] == k_default_codes[j].code) found++;
+        if (found != 1) return __LINE__;
+        for (int j = 0; j < N_QMDL_CODES; j++)
+            if (k_nr_bootstrap_codes[i] == k_qmdl_codes[j]) return __LINE__;
+    }
+    int previous_cfg = cfg_calls;
+    cfg_reject_batch = 0;
+    cfg_reject_nr = 1;
+    dci_enable_nr_bootstrap();
+    if (g_nr_bootstrap_mask.count != N_NR_BOOTSTRAP ||
+        g_nr_bootstrap_mask.accepted != N_NR_BOOTSTRAP - 1 ||
+        cfg_calls != previous_cfg + N_NR_BOOTSTRAP) return __LINE__;
+    cfg_reject_nr = 0;
+    dci_enable_nr_bootstrap();
+    if (g_nr_bootstrap_mask.accepted != N_NR_BOOTSTRAP) return __LINE__;
+    g_stop = 1;
+    previous_cfg = cfg_calls;
+    dci_enable_nr_bootstrap();
+    if (cfg_calls != previous_cfg) return __LINE__;
+    g_stop = 0;
     trace = 0;
     return 0;
 }

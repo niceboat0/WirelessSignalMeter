@@ -288,8 +288,10 @@ if ($priorityAt -lt 0) { throw 'Missing production DIAG queue priority function'
 [IO.File]::WriteAllText((Join-Path $target 'diag_priority_under_test.inc'), $queueSource.Substring($priorityAt))
 $liveMask = @(
     (Block 'struct code_info {' '#define MAX_CODES '),
+    (Block '/* Idle NR devices' '/* Extra baseband measurements'),
     (Block 'static uint16_t k_qmdl_codes[]' '/* Optional live subscription'),
     (Block 'struct dci_mask_result {' "`n"),
+    (Block 'static struct dci_mask_result g_base_mask' 'static int g_dci_init_rc'),
     (Block 'static int dci_enable_logs(' 'static void dci_enable_events('),
     (Block 'enum live_mask_action {' 'static void dci_enable_live_details(')
 ) -join "`n"
