@@ -12,6 +12,10 @@ internal const val THROUGHPUT_FRESH_MS = 3_000L
 internal fun Double?.mbpsText(): String =
     if (this == null) SIGNAL_UNAVAILABLE else String.format(Locale.ROOT, "%.2f", this)
 
+/** RB counts are whole resource blocks per second, like Pioneer's *_rb_count_s. */
+internal fun Double?.rbText(): String =
+    if (this == null) SIGNAL_UNAVAILABLE else String.format(Locale.ROOT, "%.0f", this)
+
 /**
  * Downlink PHY prefers the cumulative PDSCH counters. They still produce a
  * window after some frames are dropped. The per-TB rate is the fallback.
