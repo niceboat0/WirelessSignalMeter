@@ -174,7 +174,11 @@ __declspec(dllexport) int test_diag_live_masks(void) {
         if (i < N_LIVE_BASE && k_default_codes[i].code != base[i]) return __LINE__;
         for (int j = 0; j < i; j++) if (k_default_codes[i].code == k_default_codes[j].code) return __LINE__;
         for (int j = 0; j < N_QMDL_CODES; j++) if (k_default_codes[i].code == k_qmdl_codes[j]) return __LINE__;
+        if (k_default_codes[i].code == 0xB970) return __LINE__;
     }
+    int idle_probe = 0;
+    for (int i = 0; i < N_NEIGHBOR_PROBES; i++) if (k_neighbor_probe_codes[i] == 0xB970) idle_probe++;
+    if (idle_probe != 1) return __LINE__;
     const unsigned all = LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_OPTIONAL;
     if (live_mask_actions(2999, 0, 0) != LIVE_MASK_NONE ||
         live_mask_actions(3000, 0, 0) != LIVE_MASK_ADD_NR_BOOTSTRAP ||

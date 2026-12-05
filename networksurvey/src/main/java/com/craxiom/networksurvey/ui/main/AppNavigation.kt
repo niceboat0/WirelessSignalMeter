@@ -16,6 +16,7 @@ import com.craxiom.networksurvey.ui.bandlock.BandLockViewModel
 import com.craxiom.networksurvey.ui.cellular.model.ServingCellInfo
 import com.craxiom.networksurvey.ui.engparam.EngineeringParamsScreen
 import com.craxiom.networksurvey.ui.speedtest.SpeedTestScreen
+import com.craxiom.networksurvey.ui.tasks.TestPlansScreen
 import com.craxiom.networksurvey.ui.watchlist.WATCHLIST_ENTRY_ID_KEY
 import com.craxiom.networksurvey.ui.watchlist.WatchlistHistoryDetailScreen
 import com.craxiom.networksurvey.ui.watchlist.WatchlistHistoryDetailViewModel
@@ -100,8 +101,11 @@ fun NavGraphBuilder.mainGraph(
         }
 
         composable(NavOption.RoadCoverage.name) {
-            RoadCoverageScreen(rootDiag = rootDiag, onBack = { mainNavController.navigateUp() })
+            RoadCoverageScreen(rootDiag = rootDiag, onBack = { mainNavController.navigateUp() },
+                onTestPlans = { mainNavController.navigate(NavOption.TestPlans.name) })
         }
+
+        composable(NavOption.TestPlans.name) { TestPlansScreen(onBack = { mainNavController.navigateUp() }) }
 
         composable(NavOption.BandLock.name) { entry ->
             val mainEntry = remember(entry) { mainNavController.getBackStackEntry(NavRoutes.MainRoute.name) }
@@ -124,6 +128,7 @@ enum class NavDrawerOption {
 enum class NavOption {
     TowerMap,
     RoadCoverage,
+    TestPlans,
     BandLock,
     Signaling,
     Acknowledgments,

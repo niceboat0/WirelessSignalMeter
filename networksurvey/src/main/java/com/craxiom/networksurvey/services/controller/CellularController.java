@@ -17,6 +17,9 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.telephony.CellIdentityNr;
 import android.telephony.CellInfo;
+import android.telephony.CellInfoLte;
+import android.telephony.CellInfoNr;
+import android.telephony.CellSignalStrengthNr;
 import android.telephony.PhoneStateListener;
 import android.telephony.ServiceState;
 import android.telephony.SignalStrength;
@@ -62,6 +65,7 @@ import com.craxiom.networksurvey.util.DiagJournal;
 
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONArray;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -956,11 +960,48 @@ public class CellularController extends AController
                     .put("android_subscription_id", subscription == null ? JSONObject.NULL : subscription.getSubscriptionId())
                     .put("sim_slot", subscription == null ? JSONObject.NULL : subscription.getSimSlotIndex())
                     .put("cell_count", cells.size())
+                    .put("measurements", androidMeasurementSnapshot(cells, now))
                     .put("registered_cells", cells.stream().filter(CellInfo::isRegistered).count()));
-        } catch (JSONException e)
+        } catch (JSONException | RuntimeException e)
         {
             Timber.w(e, "Could not record Android subscription receipt");
         }
+    }
+
+    /** Bounded radio measurements only; exclude subscriber, PLMN and cell identities. */
+    static JSONArray androidMeasurementSnapshot(List<CellInfo> cells, long now) throws JSONException
+    {
+        JSONArray rows = new JSONArray();
+        for (CellInfo cell : cells)
+        {
+            if (rows.length() == 12) break;
+            if (!(cell instanceof CellInfoNr) && !(cell instanceof CellInfoLte)) continue;
+            JSONObject row = new JSONObject().put("registered", cell.isRegistered())
+                    .put("rat", cell instanceof CellInfoNr ? "NR" : "LTE")
+                    .put("age_ms", now - cell.getTimeStamp() / 1_000_000L);
+            if (cell instanceof CellInfoNr nr && nr.getCellSignalStrength() instanceof CellSignalStrengthNr signal)
+            {
+                radioMetric(row, "rsrp", signal.getSsRsrp(), -156, -31);
+                radioMetric(row, "rsrq", signal.getSsRsrq(), -43, 20);
+                radioMetric(row, "sinr", signal.getSsSinr(), -23, 40);
+                radioMetric(row, "csi_rsrp", signal.getCsiRsrp(), -156, -31);
+                radioMetric(row, "csi_rsrq", signal.getCsiRsrq(), -43, 20);
+                radioMetric(row, "csi_sinr", signal.getCsiSinr(), -23, 40);
+            } else if (cell instanceof CellInfoLte lte && lte.getCellSignalStrength() != null)
+            {
+                radioMetric(row, "rsrp", lte.getCellSignalStrength().getRsrp(), -160, -20);
+                radioMetric(row, "rsrq", lte.getCellSignalStrength().getRsrq(), -43, 20);
+                // RSSNR conversion stays in AndroidLteSinrReader; preserve this API's raw value here.
+                radioMetric(row, "rssnr_raw", lte.getCellSignalStrength().getRssnr(), -200, 300);
+            }
+            rows.put(row);
+        }
+        return rows;
+    }
+
+    private static void radioMetric(JSONObject row, String name, int value, int min, int max) throws JSONException
+    {
+        row.put(name, value >= min && value <= max ? value : JSONObject.NULL);
     }
 
     private void registerSubscriptionsChangedListener()

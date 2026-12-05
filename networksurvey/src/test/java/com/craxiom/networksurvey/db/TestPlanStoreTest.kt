@@ -1,0 +1,99 @@
+package com.craxiom.networksurvey.db
+
+import android.app.Application
+import com.craxiom.networksurvey.model.*
+import com.craxiom.networksurvey.ui.rootdiag.DiagLogFormat
+import com.craxiom.networksurvey.ui.speedtest.*
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30], application = Application::class)
+class TestPlanStoreTest {
+    private lateinit var app: Application
+    private lateinit var store: TestPlanStore
+
+    @Before fun setup() {
+        app = RuntimeEnvironment.getApplication()
+        app.deleteDatabase("test_plans.db")
+        store = TestPlanStore(app, { it.reversed() }, { it.reversed() })
+    }
+
+    @After fun cleanup() { store.close() }
+
+    private fun plan() = TestPlan(name = "mixed plan", steps = listOf(TestStep(name = "upload", upload = true,
+        server = SpeedServer(SpeedProtocol.WebDAV, "https://example.invalid", "/download.bin", "/uploads/",
+            "user", "secret-password", false, "server", true, 90, IpFamily.IPV6)),
+        TestStep(name = "disabled", enabled = false)), needLog = true, recordingFormat = DiagLogFormat.Dlf,
+        locationMode = SurveyLocationMode.CQT, loops = 2, stopOnFailure = true)
+
+    @Test fun allPlanParametersAndCredentialFieldsRoundTrip() {
+        val plan = plan()
+        store.save(plan)
+        assertEquals(plan, store.plan(plan.id))
+        assertEquals(listOf(plan), store.plans())
+        store.readableDatabase.rawQuery("SELECT payload FROM test_plan", null).use {
+            assertTrue(it.moveToFirst())
+            assertFalse(it.getString(0).contains("secret-password"))
+        }
+    }
+
+    @Test fun editingOrDeletingPlanDoesNotMutateRunSnapshot() {
+        val plan = plan()
+        store.save(plan)
+        store.begin("task", plan)
+        store.save(plan.copy(name = "edited", steps = plan.steps.reversed()))
+        store.delete(plan.id)
+        assertTrue(store.plans().isEmpty())
+        store.readableDatabase.rawQuery("SELECT snapshot FROM test_run WHERE task_id='task'", null).use {
+            assertTrue(it.moveToFirst())
+            assertEquals(plan, testPlanFromJson(org.json.JSONObject(it.getString(0).reversed())))
+        }
+        assertEquals("mixed plan", store.runs().single().name)
+    }
+
+    @Test fun interruptedRunAndOnlyUnfinishedAttemptAreMarkedInterrupted() {
+        val plan = plan()
+        store.begin("task", plan)
+        val running = TestAttempt("task", "step", "download", 1, 1, 1, 100, 200, TestRunOutcome.Running)
+        store.attempt(running.copy(ordinal = 1, outcome = TestRunOutcome.Completed, result = SpeedResult(100, 1.0, 800)))
+        store.attempt(running.copy(ordinal = 2))
+        assertEquals(listOf("task"), store.interruptUnfinished())
+        assertEquals(TestRunOutcome.Interrupted, store.runs().single().outcome)
+        val attempts = store.attempts("task")
+        assertEquals(listOf(TestRunOutcome.Completed, TestRunOutcome.Interrupted), attempts.map { it.outcome })
+        assertEquals(100L, attempts.first().result?.bytes)
+        assertTrue(store.interruptUnfinished().isEmpty())
+    }
+
+    @Test fun sameAttemptIsUpdatedRatherThanDuplicatedAndUploadIsRetained() {
+        val started = TestAttempt("task", "step", "up", 1, 1, 1, 100, 100, TestRunOutcome.Running, upload = true)
+        store.attempt(started)
+        store.attempt(started.copy(endedAt = 500, outcome = TestRunOutcome.Completed, result = SpeedResult(30, 3.0, 100)))
+        assertEquals(1, store.attempts("task").size)
+        assertTrue(store.attempts("task").single().upload)
+        assertEquals(TestRunOutcome.Completed, store.attempts("task").single().outcome)
+    }
+
+    @Test fun encryptionFailureDoesNotOverwriteExistingSavedPlan() {
+        val plan = plan()
+        store.save(plan)
+        val broken = TestPlanStore(app, { null }, { it.reversed() })
+        try {
+            assertThrows(IllegalStateException::class.java) { broken.save(plan.copy(name = "lost")) }
+            assertEquals(plan, store.plan(plan.id))
+        } finally { broken.close() }
+    }
+
+    @Test fun invalidOrNoEnabledStepsAreRejected() {
+        assertThrows(IllegalArgumentException::class.java) { store.save(TestPlan()) }
+        assertThrows(IllegalArgumentException::class.java) { store.save(plan().copy(steps = listOf(TestStep(enabled = false)))) }
+        assertThrows(IllegalArgumentException::class.java) { store.save(plan().copy(loops = 0)) }
+    }
+}

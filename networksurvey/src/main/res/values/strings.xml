@@ -1,5 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources xmlns:ns0="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="test_plan_notification">Running test plan</string>
+    <string name="test_plan_stop">Stop test</string>
 
     <string name="permissions_rationale_title">WirelessSignalMeter Permissions</string>
     <string name="permissions_rationale">WirelessSignalMeter uses these permissions for cellular measurements and collection:
@@ -612,6 +614,20 @@
     <string name="diag_waiting_modem_packets">Connected to DIAG. Waiting for modem packets.</string>
     <string name="diag_modem_wait_timed_out">DIAG connected, but no modem data was received.</string>
     <string name="diag_reconnect">Reconnect DIAG</string>
+    <string name="diag_sim_verify">Verify DIAG SIM</string>
+    <string name="diag_sim_verify_again">Check again</string>
+    <string name="diag_sim_verify_slot">SIM %1$d</string>
+    <string name="diag_sim_verify_primary">DIAG primary subscription</string>
+    <string name="diag_sim_verify_secondary">DIAG secondary subscription</string>
+    <string name="diag_sim_verify_checking">Checking the SIM mapping and waiting for a new signal measurement…</string>
+    <string name="diag_sim_verify_success">Live DIAG signal measurements confirmed for this SIM.</string>
+    <string name="diag_sim_verify_packets_only">SIM mapping confirmed. Packets are arriving, but no new signal measurement was received.</string>
+    <string name="diag_sim_verify_no_data">SIM mapping confirmed. No recent DIAG packets or signal measurements were received for this SIM.</string>
+    <string name="diag_sim_verify_no_mapping">Unable to verify the physical SIM mapping. Try again after the SIMs are ready.</string>
+    <string name="diag_sim_verify_no_tags">The current DIAG channel does not provide verified per-SIM tags.</string>
+    <string name="diag_sim_verify_no_subscription">No active SIM is selected.</string>
+    <string name="diag_sim_verify_no_collector">DIAG is not listening. Start listening and try again.</string>
+    <string name="diag_sim_verify_changed">The selected SIM or data subscription changed. Check again.</string>
     <string name="diag_estimate">Experimental decode</string>
     <string name="diag_checking">Checking Root access</string>
     <string name="diag_no_root">Root unavailable · Android signal active</string>

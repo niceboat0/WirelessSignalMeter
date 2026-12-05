@@ -118,7 +118,7 @@ class SharedSimSelectionTest {
     fun secondaryFallsBackIndependentlyAndReturnsWhenItsOwnServingArrives() {
         fun serving(sim: Int, age: Long = 0) = DiagRecord(sim.toLong(), 10_000,
             JSONObject().put("type", "serving").put("sim", sim).put("rat", "LTE")
-                .put("pci", 100).put("arfcn", 1750).put("seen_age_ms", age))
+                .put("pci", 100).put("arfcn", 1750).put("seen_age_ms", age).put("rsrp", -90))
         val source = DiagSimReception(packets = 10, lastPacketAt = 10_000)
         val primaryOnly = RootSignalState(status = RootDiagStatus.Running, selectedSim = 2, simTagged = true,
             hasModemPackets = true, records = listOf(serving(1)), simReception = mapOf(1 to source))
@@ -131,6 +131,60 @@ class SharedSimSelectionTest {
         assertFalse(secondary.hasLiveServingCell("LTE", 26_000))
         assertEquals("selected_serving_stale", secondary.fallbackReason("LTE", 26_000))
         assertFalse(secondary.copy(cachedMeasureIds = setOf(2L)).hasLiveServingCell("LTE", 11_000))
+    }
+
+    @Test
+    fun pagingOnTheSecondaryCannotBorrowPrimaryPowerOrRefreshOldMeasurements() {
+        val primary = DiagRecord(1, 20_000, JSONObject()
+            .put("type", "serving").put("rat", "NR").put("sim", 1)
+            .put("pci", 170).put("arfcn", 504990).put("seen_age_ms", 0)
+            .put("meas_age_ms", 0).put("rsrp", -76.19))
+        val secondary = DiagRecord(2, 20_000, JSONObject()
+            .put("type", "serving").put("rat", "NR").put("sim", 2)
+            .put("pci", 170).put("arfcn", 504990).put("seen_age_ms", 0).put("meas_age_ms", -1))
+        val state = RootSignalState(status = RootDiagStatus.Running, selectedSim = 2, simTagged = true,
+            records = listOf(primary, secondary))
+        assertFalse(state.hasLiveServingCell("NR", 21_000))
+        assertEquals("selected_measurement_unavailable", state.fallbackReason("NR", 21_000))
+
+        val oldPower = secondary.copy(data = JSONObject(secondary.data.toString())
+            .put("rsrp", -90).put("meas_age_ms", 16_000))
+        assertFalse(state.copy(records = listOf(primary, oldPower)).hasLiveServingCell("NR", 21_000))
+
+        val measured = secondary.copy(data = JSONObject(secondary.data.toString())
+            .put("rsrp", -90).put("meas_age_ms", 0))
+        val recovered = state.copy(records = listOf(primary, measured))
+        assertTrue(recovered.hasLiveServingCell("NR", 21_000))
+        assertTrue(recovered.hasLiveServingCell("NONE", 21_000))
+        assertFalse(recovered.hasLiveServingCell("LTE", 21_000))
+        assertFalse(recovered.hasLiveServingCell("NR", 36_000))
+        for (invalid in listOf(0, -9999, 2147483647)) {
+            val rejected = measured.copy(data = JSONObject(measured.data.toString()).put("rsrp", invalid))
+            assertFalse(state.copy(records = listOf(rejected)).hasLiveServingCell("NR", 21_000))
+        }
+    }
+
+    @Test
+    fun missingPhonePermissionCannotPinTheLastIdentityOnlySnapshot() {
+        SimSelection.refreshSubscriptions(app, emptyList(), 32)
+        val measured = DiagRecord(1, 10_000, JSONObject()
+            .put("type", "serving").put("rat", "NR").put("sim", 1)
+            .put("pci", 170).put("arfcn", 504990).put("seen_age_ms", 165).put("rsrp", -79.77))
+        val identityOnly = DiagRecord(2, 10_000, JSONObject()
+            .put("type", "serving").put("rat", "NR").put("sim", 2)
+            .put("pci", 170).put("arfcn", 504990).put("seen_age_ms", 165))
+        val rows = listOf(measured, identityOnly)
+        val selected = SimSelection.resolve(true, SimSelection.diagnosticSim(true),
+            SimSelection.automaticSim(rows.map { it.data.diagSim() }))
+        val state = RootSignalState(status = RootDiagStatus.Running, selectedSim = selected,
+            simTagged = true, records = rows, hasModemPackets = true)
+        assertEquals(-1, selected)
+        assertFalse(state.hasLiveServingCell("NR", 11_000))
+        assertEquals("subscription_mapping_unavailable", state.fallbackReason("NR", 11_000))
+
+        SimSelection.refreshSubscriptions(app, listOf(subscription(0, 11), subscription(1, 32)), 32)
+        SimSelection.updateBindings(ModemSimBindings(2, 1))
+        assertEquals(2, SimSelection.resolve(true, SimSelection.diagnosticSim(true), selected))
     }
 
     private fun record(vararg fields: Pair<String, Any>) =

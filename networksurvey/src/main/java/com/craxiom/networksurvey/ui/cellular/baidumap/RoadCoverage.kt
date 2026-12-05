@@ -124,7 +124,7 @@ internal fun linkRoadEvents(tracks: List<RoadTrack>, events: List<SurveyEvent>):
         }
     }.groupBy { it.sample.taskId to it.sample.clockId.orEmpty() }.mapValues { (_, rows) -> rows.sortedBy { it.stamp } }
     return events.map { event ->
-        val deviceOnly = event.source == "speedtest"
+        val deviceOnly = event.source == "speedtest" || event.source == "test_plan"
         val rows = groups[event.taskId to event.clockId] ?: emptyList()
         val legacy = groups[event.taskId to ""].orEmpty()
         val candidates = buildList {

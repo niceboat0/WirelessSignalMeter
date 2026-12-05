@@ -124,7 +124,7 @@ object DiagJournal {
                 .getOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
                 ?: return@filter true
             val type = obj.get("type")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
-            if (type != "status" && type != "ims_provider") return@filter true
+            if (type != "status" && type != "ims_provider" && type != "sim_measurement_status") return@filter true
             val clockId = obj.get("clock_id")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
             clockId == currentClockId
         }

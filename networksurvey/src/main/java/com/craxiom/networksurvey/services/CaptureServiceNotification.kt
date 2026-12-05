@@ -14,12 +14,13 @@ import com.craxiom.networksurvey.constants.NetworkSurveyConstants
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Two foreground services can publish the same notification without sharing their lifecycles. */
+/** Capture and test services publish one notification without sharing their lifecycles. */
 internal object CaptureServiceNotification {
     private const val ID = NetworkSurveyConstants.LOGGING_NOTIFICATION_ID
 
     private var surveyText: String? = null
     private var diagPresence: String? = null
+    private var testPresent = false
 
     @JvmStatic
     @Synchronized
@@ -36,7 +37,23 @@ internal object CaptureServiceNotification {
 
     private fun start(service: Service, type: Int, survey: String?, diag: String?) {
         Application.createNotificationChannel(service)
-        ServiceCompat.startForeground(service, ID, build(service, survey, diag), type)
+        ServiceCompat.startForeground(service, ID, build(service, survey, diag, testPresent), type)
+    }
+
+    @Synchronized
+    fun startTest(service: Service, type: Int) {
+        Application.createNotificationChannel(service)
+        ServiceCompat.startForeground(service, ID, build(service, surveyText, diagPresence, true), type)
+        testPresent = true
+    }
+
+    @Synchronized
+    fun stopTest(service: Service) {
+        if (!testPresent) return
+        testPresent = false
+        ServiceCompat.stopForeground(service, if (diagPresence != null || surveyText != null)
+            ServiceCompat.STOP_FOREGROUND_DETACH else ServiceCompat.STOP_FOREGROUND_REMOVE)
+        refresh(service)
     }
 
     @Synchronized
@@ -53,7 +70,7 @@ internal object CaptureServiceNotification {
         surveyText = null
         ServiceCompat.stopForeground(
             service,
-            if (diagPresence != null) ServiceCompat.STOP_FOREGROUND_DETACH
+            if (diagPresence != null || testPresent) ServiceCompat.STOP_FOREGROUND_DETACH
             else ServiceCompat.STOP_FOREGROUND_REMOVE,
         )
         refresh(service)
@@ -65,24 +82,27 @@ internal object CaptureServiceNotification {
         diagPresence = null
         ServiceCompat.stopForeground(
             service,
-            if (surveyText != null) ServiceCompat.STOP_FOREGROUND_DETACH
+            if (surveyText != null || testPresent) ServiceCompat.STOP_FOREGROUND_DETACH
             else ServiceCompat.STOP_FOREGROUND_REMOVE,
         )
         refresh(service)
     }
 
     private fun refresh(context: Context) {
-        if (diagPresence == null && surveyText == null) return
+        if (diagPresence == null && surveyText == null && !testPresent) return
         context.getSystemService(NotificationManager::class.java)
-            ?.notify(ID, build(context, surveyText, diagPresence))
+            ?.notify(ID, build(context, surveyText, diagPresence, testPresent))
     }
 
-    private fun build(context: Context, survey: String?, diag: String?) =
+    private fun build(context: Context, survey: String?, diag: String?, test: Boolean) =
         NotificationCompat.Builder(context, NetworkSurveyConstants.NOTIFICATION_CHANNEL_ID).apply {
             setSmallIcon(R.drawable.logging_thick_icon)
             setContentTitle(context.getString(
-                if (diag == null) R.string.network_survey_notification_title
-                else R.string.diag_bg_notification_listening,
+                when {
+                    diag != null -> R.string.diag_bg_notification_listening
+                    test -> R.string.test_plan_notification
+                    else -> R.string.network_survey_notification_title
+                },
             ))
             val text = survey?.takeIf { diag == null && it.isNotBlank() }
             if (text != null) {
@@ -104,6 +124,12 @@ internal object CaptureServiceNotification {
                 )
                 addAction(0, context.getString(R.string.diag_bg_stop), stop)
             }
+            if (test) {
+                val stop = PendingIntent.getService(context, 2,
+                    TestPlanService.stopIntent(context),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                addAction(0, context.getString(R.string.test_plan_stop), stop)
+            }
         }.build()
 
     @Synchronized
@@ -112,6 +138,7 @@ internal object CaptureServiceNotification {
         val active = runCatching { manager?.activeNotifications.orEmpty() }.getOrDefault(emptyArray())
         return JSONObject().put("type", "capture_notifications")
             .put("survey_foreground", surveyText != null).put("diag_foreground", diagPresence != null)
+            .put("test_foreground", testPresent)
             .put("allowed", manager?.areNotificationsEnabled() ?: false)
             .put("active", JSONArray(active.map {
                 JSONObject().put("id", it.id).put("channel", it.notification.channelId)

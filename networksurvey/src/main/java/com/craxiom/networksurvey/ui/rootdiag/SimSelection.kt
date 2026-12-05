@@ -128,4 +128,14 @@ internal object SimSelection {
         simTagged && selected in 1..2 -> selected
         else -> autoSim
     }
+
+    /** Snapshot order cannot identify a card when Android subscription access is unavailable. */
+    fun automaticSim(servingSims: Collection<Int>): Int {
+        val known = servingSims.filter { it in 1..2 }.distinct()
+        return when (known.size) {
+            0 -> 0
+            1 -> known.single()
+            else -> -1
+        }
+    }
 }

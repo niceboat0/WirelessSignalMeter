@@ -41,6 +41,22 @@ class DiagSimReceptionTest {
     }
 
     @Test
+    fun pagingHeartbeatsDoNotRefreshSignalMeasurementTime() {
+        val tracker = DiagSimReceptionTracker()
+        tracker.record(1, 1_000, 0, 100)
+        tracker.record(2, 1_000, 0)
+        tracker.record(1, 20_000, 0)
+        tracker.record(2, 20_000, 0, -1)
+        assertEquals(900L, tracker.snapshot().getValue(1).lastMeasurementAt)
+        assertEquals(20_000L, tracker.snapshot().getValue(1).lastServingAt)
+        assertNull(tracker.snapshot().getValue(2).lastMeasurementAt)
+        tracker.record(2, 21_000, 0, 50)
+        assertEquals(20_950L, tracker.snapshot().getValue(2).lastMeasurementAt)
+        tracker.invalidate()
+        assertNull(tracker.snapshot().getValue(2).lastMeasurementAt)
+    }
+
+    @Test
     fun unknownTrafficStaysSeparateAndCounterResetNeedsNewEvidence() {
         val tracker = DiagSimReceptionTracker()
         tracker.packets(0, 10, 100)

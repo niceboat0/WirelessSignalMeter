@@ -7,6 +7,7 @@ internal data class DiagSimReception(
     val lastPacketAt: Long? = null,
     val lastRecordAt: Long? = null,
     val lastServingAt: Long? = null,
+    val lastMeasurementAt: Long? = null,
 ) {
     fun packetAge(now: Long): Long? = lastPacketAt?.let { (now - it).coerceAtLeast(0) }
 }
@@ -26,11 +27,12 @@ internal class DiagSimReceptionTracker {
             })
     }
 
-    fun record(sim: Int, now: Long, servingAgeMs: Long? = null) {
+    fun record(sim: Int, now: Long, servingAgeMs: Long? = null, measurementAgeMs: Long? = null) {
         if (sim !in 0..2) return
         val previous = sources[sim] ?: DiagSimReception()
         sources[sim] = previous.copy(lastRecordAt = now,
-            lastServingAt = servingAgeMs?.takeIf { it >= 0 }?.let { now - it } ?: previous.lastServingAt)
+            lastServingAt = servingAgeMs?.takeIf { it >= 0 }?.let { now - it } ?: previous.lastServingAt,
+            lastMeasurementAt = measurementAgeMs?.takeIf { it >= 0 }?.let { now - it } ?: previous.lastMeasurementAt)
     }
 
     fun invalidate() {

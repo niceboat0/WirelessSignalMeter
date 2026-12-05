@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModelStore
 import com.craxiom.networksurvey.db.SurveyTaskStore
 import com.craxiom.networksurvey.services.RootDiagCollectorService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -42,6 +45,11 @@ class RootDiagBackgroundCollectionTest {
     fun setUp() {
         Dispatchers.setMain(dispatcher)
         app = RuntimeEnvironment.getApplication()
+        // Robolectric replaces Application between cases; a process singleton must not retain its old prefs.
+        SurveyTaskStore::class.java.getDeclaredField("instance").apply { isAccessible = true }.let { field ->
+            (field.get(null) as? SurveyTaskStore)?.close()
+            field.set(null, null)
+        }
         SimSelection.init(app)
         SimSelection.set(app, 0, null, 0, "")
         SimSelection.updateBindings(null)
@@ -145,6 +153,37 @@ class RootDiagBackgroundCollectionTest {
     }
 
     @Test
+    fun repeatedProviderStatusIsCoalescedButChangesAndNewCollectorsAreKept() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        fun emit(detail: String) = collectors.last().emit(
+            """{"type":"ims_provider","name":"test_diag_provider","status":"available","available":true,"detail":"$detail"}""")
+        fun notices(): List<JSONObject> {
+            @Suppress("UNCHECKED_CAST")
+            val rows = RootDiagViewModel::class.java.getDeclaredField("diagnosticRecords")
+                .apply { isAccessible = true }.get(model) as ArrayDeque<JSONObject>
+            return rows
+                .filter { it.optString("type") == "ims_provider" && it.optString("name") == "test_diag_provider" }
+        }
+        val initial = notices().size
+        repeat(20) { emit("0x156E") }
+        advance(800)
+        assertEquals(initial + 1, notices().size)
+        emit("sip")
+        advance(600)
+        assertEquals(initial + 2, notices().size)
+        assertEquals("sip", notices().last().optString("detail"))
+        model.pause()
+        advance()
+        model.retry()
+        advance()
+        emit("sip")
+        advance(600)
+        assertEquals(initial + 3, notices().size)
+    }
+
+    @Test
     fun sameBearerOnTwoSimsSurvivesTheOtherSimsRelease() {
         val model = model()
         model.enterForeground()
@@ -231,6 +270,29 @@ class RootDiagBackgroundCollectionTest {
         process.emit("""{"type":"serving","rat":"LTE","sim":1,"pci":20,"arfcn":200,"rsrp":-80,"seen_age_ms":0}""")
         advance(600)
         assertEquals(20, model.signal.value.records.single { it.type == "serving" }.data.optInt("pci"))
+        assertEquals(1, collectors.size)
+        assertEquals(RootDiagStatus.Running, model.signal.value.status)
+    }
+
+    @Test
+    fun dualServingSnapshotsWithoutAndroidSubscriptionsDoNotSelectTheLastCard() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        process.emit("""{"type":"status","state":"running","pkts":10,"dci_sim_tags":true,"dci_sim1_pkts":8,"dci_sim2_pkts":2}""")
+        process.emit("""{"type":"serving","rat":"NR","sim":1,"pci":170,"arfcn":504990,"rsrp":-79.77,"seen_age_ms":0}""")
+        process.emit("""{"type":"serving","rat":"NR","sim":2,"pci":170,"arfcn":504990,"seen_age_ms":0}""")
+        advance(1_000)
+        assertEquals(2, model.signal.value.records.count { it.type == "serving" })
+        assertEquals(-1, model.signal.value.selectedSim)
+        assertFalse(model.signal.value.hasLiveServingCell("NR", android.os.SystemClock.elapsedRealtime()))
+
+        // Reversing emission order must not make the measured first card the automatic choice either.
+        process.emit("""{"type":"serving","rat":"NR","sim":2,"pci":170,"arfcn":504990,"seen_age_ms":0}""")
+        process.emit("""{"type":"serving","rat":"NR","sim":1,"pci":170,"arfcn":504990,"rsrp":-79.77,"seen_age_ms":0}""")
+        advance(1_000)
+        assertEquals(-1, model.signal.value.selectedSim)
         assertEquals(1, collectors.size)
         assertEquals(RootDiagStatus.Running, model.signal.value.status)
     }
@@ -395,6 +457,57 @@ class RootDiagBackgroundCollectionTest {
         assertEquals(2, collectors.size)
         assertEquals(RootDiagStatus.Running, model.signal.value.status)
         assertFalse(model.signal.value.modemWaitTimedOut)
+    }
+
+    @Test
+    fun taskRunnerWaitsForRecordingAckAndFinishesOnlyAfterArchive() {
+        val task = SurveyTaskStore.get(app).start("plan recording", needLog = true, recordingFormat = DiagLogFormat.Qmdl.name)
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        val runner = CoroutineScope(dispatcher)
+        try {
+            assertEquals("Task recording policy", DiagRecordingPolicy.Mode.TaskRecording, model.collectionMode.value)
+            assertEquals("Task recording format", DiagLogFormat.Qmdl.name,
+                com.craxiom.networksurvey.db.recallSurveyRecordingFormat(app, task.id))
+            val ready = runner.async { model.awaitTaskRecording(task.id) }
+            advance()
+            assertFalse(ready.isCompleted)
+            assertEquals(QmdlPhase.Starting, model.qmdl.value.phase)
+            val dir = File(app.noBackupFilesDir, "qmdl")
+            File(dir, DiagRecordingSession.ACTIVE_NAME).writeBytes(byteArrayOf(1, 2, 3))
+            process.emit("""{"type":"qmdl","state":"recording","packets":1,"bytes":3}""")
+            advance()
+            assertTrue(ready.isCompleted)
+            assertTrue(model.isTaskRecording(task.id))
+
+            val finished = runner.async { model.finishTaskRecording(task.id) }
+            advance()
+            assertFalse(finished.isCompleted)
+            assertEquals(QmdlPhase.Stopping, model.qmdl.value.phase)
+            process.emit("""{"type":"qmdl","state":"stopped","packets":1,"bytes":3}""")
+            advance()
+            assertTrue(finished.isCompleted)
+            assertEquals(null, finished.getCompleted())
+            assertTrue(File(dir, "${task.id}.qmdl").isFile)
+            assertFalse(File(dir, DiagRecordingSession.ACTIVE_NAME).exists())
+        } finally { runner.cancel() }
+    }
+
+    @Test
+    fun cancellingPlanBeforeRecordingStartsPreventsDelayedAutoStart() {
+        val task = SurveyTaskStore.get(app).start("cancelled plan", needLog = true, recordingFormat = DiagLogFormat.Qmdl.name)
+        val model = model()
+        val runner = CoroutineScope(dispatcher)
+        try {
+            runner.async { model.finishTaskRecording(task.id) }
+            advance()
+            model.enterForeground()
+            advance(2_000)
+            assertEquals(QmdlPhase.Idle, model.qmdl.value.phase)
+            assertTrue(collectors.single().commands.isEmpty())
+        } finally { runner.cancel() }
     }
 
     @Test

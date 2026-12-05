@@ -20,9 +20,12 @@ import kotlinx.coroutines.withContext
 import com.craxiom.networksurvey.db.recallSurveyRecordingFormat
 import com.craxiom.networksurvey.ui.rootdiag.DiagLogFormat
 import com.craxiom.networksurvey.ui.rootdiag.DiagRecordingPolicy
+import com.craxiom.networksurvey.services.TestPlanService
+import com.craxiom.networksurvey.db.TestTaskRecovery
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
-internal fun SurveyTaskBar() {
+internal fun SurveyTaskBar(onTestPlans: () -> Unit = {}) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var store by remember { mutableStateOf<SurveyTaskStore?>(null) }
@@ -36,9 +39,13 @@ internal fun SurveyTaskBar() {
     var rememberedMode by remember { mutableStateOf<SurveyLocationMode?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
+    val execution by TestPlanService.state.collectAsStateWithLifecycle()
     LaunchedEffect(context) {
         try {
-            val repository = withContext(Dispatchers.IO) { SurveyTaskStore.get(context) }
+            val repository = withContext(Dispatchers.IO) {
+                TestTaskRecovery.recover(context)
+                SurveyTaskStore.get(context)
+            }
             store = repository
             repository.active.collect { next ->
                 task = next
@@ -73,7 +80,12 @@ internal fun SurveyTaskBar() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (task == null) Button(enabled = !busy && store != null, onClick = {
+            TextButton(onClick = onTestPlans) { Text("测试计划") }
+            if (execution.busy) OutlinedButton(enabled = execution.phase !in setOf(
+                com.craxiom.networksurvey.services.TestExecutionPhase.Stopping,
+                com.craxiom.networksurvey.services.TestExecutionPhase.Finalizing),
+                onClick = { TestPlanService.stop(context) }) { Text("停止测试") }
+            else if (task == null) Button(enabled = !busy && store != null, onClick = {
                 name = ""
                 needLog = false
                 logFormat = DiagLogFormat.Qmdl
@@ -89,18 +101,6 @@ internal fun SurveyTaskBar() {
                 }
             }) { Text(stringResource(R.string.road_task_finish)) }
         }
-        if (task != null) Text(
-            stringResource(R.string.road_task_active_hint),
-            Modifier.padding(top = 4.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            stringResource(R.string.road_map_mark_hint),
-            Modifier.padding(top = 2.dp, bottom = 8.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         if (error) Text("无法保存任务，请检查存储空间", color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodySmall)
     }

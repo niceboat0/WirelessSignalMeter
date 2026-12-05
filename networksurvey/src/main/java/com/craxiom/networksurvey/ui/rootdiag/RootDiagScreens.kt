@@ -685,6 +685,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showPrivateFields by remember { mutableStateOf(RootDiagPrefs.showPrivateFields(context)) }
     var menuOpen by remember { mutableStateOf(false) }
+    var verifySim by remember { mutableStateOf(false) }
     val exportScope = rememberCoroutineScope()
     val signalingExporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
@@ -784,6 +785,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
         )
         return
     }
+    DiagSimVerificationDialog(verifySim, viewModel) { verifySim = false }
     Scaffold(
         topBar = {
             TitleBar(stringResource(R.string.tool_signaling_title), compact = true, onBackClick = onBack,
@@ -822,6 +824,10 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                             },
                         )
                         HorizontalDivider()
+                        AppMenuItem(
+                            title = stringResource(R.string.diag_sim_verify),
+                            onClick = { menuOpen = false; verifySim = true },
+                        )
                         AppMenuItem(
                             title = stringResource(if (running) R.string.diag_pause else R.string.diag_retry),
                             onClick = { menuOpen = false; if (running) viewModel.pause() else viewModel.retry() },
@@ -934,6 +940,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
  */
 @Composable
 internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
+    val testExecution by com.craxiom.networksurvey.services.TestPlanService.state.collectAsStateWithLifecycle()
     val status by viewModel.signal.collectAsStateWithLifecycle()
     val qmdl by viewModel.qmdl.collectAsStateWithLifecycle()
     val collectionMode by viewModel.collectionMode.collectAsStateWithLifecycle()
@@ -994,7 +1001,7 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TextButton(
-                enabled = active || canStart,
+                enabled = !testExecution.busy && (active || canStart),
                 onClick = { if (active) viewModel.stopQmdl() else confirmQmdl = true },
             ) {
                 Text(stringResource(if (active) R.string.diag_qmdl_stop else R.string.diag_qmdl_start))

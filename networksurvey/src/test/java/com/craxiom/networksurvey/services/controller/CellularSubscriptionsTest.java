@@ -12,6 +12,7 @@ import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.telephony.CellInfo;
 import android.telephony.PhoneStateListener;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionInfo;
@@ -48,6 +49,32 @@ import java.util.concurrent.atomic.AtomicInteger;
 @Config(sdk = {30, 31, 33}, application = Application.class)
 public class CellularSubscriptionsTest
 {
+    @Test
+    public void measurementDiagnosticsKeepMissingValuesAndDoNotExposeIdentities() throws Exception
+    {
+        android.telephony.CellInfoNr cell = mock(android.telephony.CellInfoNr.class);
+        android.telephony.CellSignalStrengthNr signal = mock(android.telephony.CellSignalStrengthNr.class);
+        when(cell.getCellSignalStrength()).thenReturn(signal);
+        when(cell.isRegistered()).thenReturn(true);
+        when(cell.getTimeStamp()).thenReturn(1_000_000_000L);
+        when(signal.getSsRsrp()).thenReturn(-95);
+        when(signal.getSsRsrq()).thenReturn(-12);
+        when(signal.getSsSinr()).thenReturn(CellInfo.UNAVAILABLE);
+        when(signal.getCsiRsrp()).thenReturn(CellInfo.UNAVAILABLE);
+        JSONObject row = CellularController.androidMeasurementSnapshot(List.of(cell), 1_500L).getJSONObject(0);
+        assertEquals("NR", row.getString("rat"));
+        assertEquals(-95, row.getInt("rsrp"));
+        assertEquals(-12, row.getInt("rsrq"));
+        assertTrue(row.isNull("sinr"));
+        assertTrue(row.isNull("csi_rsrp"));
+        assertEquals(500L, row.getLong("age_ms"));
+        assertFalse(row.has("nci"));
+        assertFalse(row.has("tac"));
+        verify(cell, never()).getCellIdentity();
+        assertEquals(12, CellularController.androidMeasurementSnapshot(
+                Collections.nCopies(50, cell), 1_500L).length());
+    }
+
     private CellularController controller;
     private SurveyRecordProcessor processor;
     private ExecutorService executor;

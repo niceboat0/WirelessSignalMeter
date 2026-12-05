@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:ns0="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="test_plan_notification">正在执行测试计划</string>
+    <string name="test_plan_stop">停止测试</string>
     <string name="nr_carriers_title">NR 多载波 · %1$d CC</string>
     <string name="nr_carriers_heading">NR 多载波</string>
     <string name="nr_carriers_android">Android 系统上报</string>
@@ -446,6 +448,20 @@
     <string name="diag_retransmission">重传字节占比</string>
     <string name="diag_clear_short">清空</string>
     <string name="diag_message_options">信令筛选与采集</string>
+    <string name="diag_sim_verify">确认 DIAG 选卡</string>
+    <string name="diag_sim_verify_again">重新检查</string>
+    <string name="diag_sim_verify_slot">SIM %1$d</string>
+    <string name="diag_sim_verify_primary">DIAG 主订阅</string>
+    <string name="diag_sim_verify_secondary">DIAG 副订阅</string>
+    <string name="diag_sim_verify_checking">正在核对卡槽映射并等待新的信号测量…</string>
+    <string name="diag_sim_verify_success">已确认收到当前 SIM 的实时 DIAG 信号测量。</string>
+    <string name="diag_sim_verify_packets_only">选卡映射已确认，正在收到报文，但暂未收到新的信号测量。</string>
+    <string name="diag_sim_verify_no_data">选卡映射已确认，暂未收到该卡近期的 DIAG 报文和信号测量。</string>
+    <string name="diag_sim_verify_no_mapping">无法确认物理卡槽映射，请在 SIM 就绪后重新检查。</string>
+    <string name="diag_sim_verify_no_tags">当前 DIAG 通道未提供可确认的分卡标记。</string>
+    <string name="diag_sim_verify_no_subscription">当前未选中有效 SIM。</string>
+    <string name="diag_sim_verify_no_collector">DIAG 尚未监听，请开启监听后重新检查。</string>
+    <string name="diag_sim_verify_changed">选中的 SIM 或数据订阅已变化，请重新检查。</string>
     <string name="diag_show_diagnostics">显示未知报文</string>
     <string name="diag_hide_diagnostics">隐藏未知报文</string>
     <string name="diag_search_messages">按消息名称搜索</string>

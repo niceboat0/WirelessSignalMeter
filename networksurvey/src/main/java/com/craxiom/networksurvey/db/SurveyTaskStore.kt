@@ -18,7 +18,7 @@ import java.util.UUID
 
 /** Tasks survive navigation and process restarts; only explicit finish/new closes them. */
 internal class SurveyTaskStore private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "survey_tasks.db", null, 2) {
+    SQLiteOpenHelper(context.applicationContext, "survey_tasks.db", null, 3) {
     private val appContext = context.applicationContext
     private val activeState = MutableStateFlow<SurveyTask?>(null)
     val active = activeState.asStateFlow()
@@ -35,7 +35,7 @@ internal class SurveyTaskStore private constructor(context: Context) :
     }
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE survey_task(id TEXT PRIMARY KEY,name TEXT NOT NULL,started_at INTEGER NOT NULL,ended_at INTEGER,started_elapsed_ms INTEGER NOT NULL,clock_id TEXT NOT NULL,need_log INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE survey_task(id TEXT PRIMARY KEY,name TEXT NOT NULL,started_at INTEGER NOT NULL,ended_at INTEGER,started_elapsed_ms INTEGER NOT NULL,clock_id TEXT NOT NULL,need_log INTEGER NOT NULL DEFAULT 0,execution_plan_id TEXT)")
         db.execSQL("CREATE TABLE task_mission(task_id TEXT NOT NULL,mission_id TEXT NOT NULL,PRIMARY KEY(task_id,mission_id))")
         db.execSQL("""CREATE TABLE survey_event(id TEXT PRIMARY KEY,task_id TEXT NOT NULL,time INTEGER NOT NULL,
             elapsed_ms INTEGER NOT NULL,clock_id TEXT NOT NULL,source TEXT NOT NULL,kind TEXT NOT NULL,
@@ -45,6 +45,7 @@ internal class SurveyTaskStore private constructor(context: Context) :
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE survey_task ADD COLUMN need_log INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 3) db.execSQL("ALTER TABLE survey_task ADD COLUMN execution_plan_id TEXT")
     }
 
     /**
@@ -65,7 +66,10 @@ internal class SurveyTaskStore private constructor(context: Context) :
         needLog: Boolean = false,
         locationMode: SurveyLocationMode? = null,
         recordingFormat: String? = null,
+        requireIdle: Boolean = false,
+        executionPlanId: String? = null,
     ): SurveyTask {
+        check(!requireIdle || activeState.value == null) { "请先结束当前测试任务" }
         val now = System.currentTimeMillis()
         val requested = name.trim().take(80)
         val task = SurveyTask(UUID.randomUUID().toString(), requested.ifBlank {
@@ -83,6 +87,7 @@ internal class SurveyTaskStore private constructor(context: Context) :
                 put("id", task.id); put("name", task.name); put("started_at", now)
                 put("started_elapsed_ms", task.startedElapsedMs); put("clock_id", task.clockId)
                 put("need_log", if (task.needLog) 1 else 0)
+                put("execution_plan_id", executionPlanId)
             })
             insertEvent(db, lifecycle(task, now, "task_start", "任务开始"))
             activeMission?.let { mission ->
@@ -111,8 +116,9 @@ internal class SurveyTaskStore private constructor(context: Context) :
         return task
     }
 
-    @Synchronized fun finish() {
+    @Synchronized fun finish(expectedTaskId: String? = null) {
         val task = activeState.value ?: return
+        if (expectedTaskId != null && task.id != expectedTaskId) return
         val now = System.currentTimeMillis()
         val db = writableDatabase
         db.beginTransaction()
@@ -123,6 +129,15 @@ internal class SurveyTaskStore private constructor(context: Context) :
         } finally { db.endTransaction() }
         activeState.value = null
         revisionState.value++
+    }
+
+    /** The marker is inserted with the task, covering a crash before the run snapshot is written. */
+    @Synchronized fun recoverInterruptedExecution() {
+        val id = activeState.value?.id ?: return
+        val owned = readableDatabase.rawQuery(
+            "SELECT execution_plan_id FROM survey_task WHERE id=?", arrayOf(id),
+        ).use { it.moveToFirst() && !it.isNull(0) }
+        if (owned) finish(id)
     }
 
     @Synchronized fun bindMission(taskId: String, missionId: String?) {
@@ -163,11 +178,12 @@ internal class SurveyTaskStore private constructor(context: Context) :
 
     fun taskMetadata(taskId: String): JSONObject {
         val result = JSONObject().put("task_id", taskId)
-        readableDatabase.rawQuery("SELECT name,started_at,ended_at,started_elapsed_ms,clock_id,need_log FROM survey_task WHERE id=?", arrayOf(taskId)).use {
+        readableDatabase.rawQuery("SELECT name,started_at,ended_at,started_elapsed_ms,clock_id,need_log,execution_plan_id FROM survey_task WHERE id=?", arrayOf(taskId)).use {
             if (it.moveToFirst()) result.put("name", it.getString(0)).put("started_at", it.getLong(1))
                 .put("ended_at", if (it.isNull(2)) JSONObject.NULL else it.getLong(2))
                 .put("started_elapsed_ms", it.getLong(3)).put("clock_id", it.getString(4))
                 .put("need_log", it.getInt(5) != 0)
+                .put("execution_plan_id", if (it.isNull(6)) JSONObject.NULL else it.getString(6))
         }
         val missions = org.json.JSONArray()
         readableDatabase.rawQuery("SELECT mission_id FROM task_mission WHERE task_id=? ORDER BY mission_id", arrayOf(taskId))

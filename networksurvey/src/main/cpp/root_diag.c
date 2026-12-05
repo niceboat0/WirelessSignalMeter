@@ -207,7 +207,8 @@ static uint16_t g_nr_ca_state_code = NR_CA_STATE_CODE;
 static int g_nr_ca_subscribe_attempted, g_nr_ca_subscribe_rc;
 
 /* LL1 neighbor tracking/CER and NR measurement candidates. Kept out of the required mask. */
-static uint16_t k_neighbor_probe_codes[] = { 0xB119, 0xB123, 0xB96D, 0xB96E, 0xB96F, 0xB992 };
+/* B970 is the idle S-criteria source; retain samples until its versioned layout is verified. */
+static uint16_t k_neighbor_probe_codes[] = { 0xB119, 0xB123, 0xB96D, 0xB96E, 0xB96F, 0xB970, 0xB992 };
 #define N_NEIGHBOR_PROBES ((int)(sizeof(k_neighbor_probe_codes) / sizeof(k_neighbor_probe_codes[0])))
 
 static uint16_t g_codes[N_DEFAULT];
@@ -280,12 +281,18 @@ static atomic_ulong g_event_callbacks, g_event_packets, g_event_bad_frames;
 static atomic_ulong g_event_extended, g_event_unknown_subscription;
 static int64_t g_last_pkt_mono;
 
+struct neighbor_sim_stat {
+    int last_len;
+    int64_t last_seen, last_sample;
+    unsigned long received, layout_errors, decoded_blocks, cells, rsrp, rsrq, sinr, samples;
+};
 struct neighbor_stat {
     uint16_t code;
     int probe, serving_reference, subscription_attempted, subscription_rc, last_len;
     int64_t first_seen, last_seen, last_sample;
     unsigned long received, layout_errors, decoded_blocks, cells, rsrp, rsrq, sinr, invalid_sinr;
     unsigned long samples;
+    struct neighbor_sim_stat by_sim[DIAG_SIM_STATES];
 };
 static struct neighbor_stat g_neighbor_stats[] = {
     { .code = 0xB179 }, { .code = 0xB180 }, { .code = 0xB192 }, { .code = 0xB195 },
@@ -294,6 +301,7 @@ static struct neighbor_stat g_neighbor_stats[] = {
     { .code = 0xB975, .serving_reference = 1 }, { .code = 0xB8DD, .serving_reference = 1 },
     { .code = 0xB119, .probe = 1 }, { .code = 0xB123, .probe = 1 },
     { .code = 0xB96D, .probe = 1 }, { .code = 0xB96E, .probe = 1 }, { .code = 0xB96F, .probe = 1 },
+    { .code = 0xB970, .probe = 1 },
     { .code = 0xB992, .probe = 1 },
 };
 static struct neighbor_stat *neighbor_stat_for(uint16_t code) {
@@ -312,6 +320,23 @@ static void neighbor_decoded(uint16_t code, int cells, int rsrp, int rsrq, int s
     s->rsrq += rsrq;
     s->sinr += sinr;
     s->invalid_sinr += invalid_sinr;
+    struct neighbor_sim_stat *sub = &s->by_sim[g_cur_sim];
+    sub->decoded_blocks++;
+    sub->cells += cells;
+    sub->rsrp += rsrp;
+    sub->rsrq += rsrq;
+    sub->sinr += sinr;
+}
+
+static void neighbor_received(struct neighbor_stat *s, int len, int64_t now) {
+    if (!s->received) s->first_seen = now;
+    s->received++;
+    s->last_seen = now;
+    s->last_len = len;
+    struct neighbor_sim_stat *sub = &s->by_sim[g_cur_sim];
+    sub->received++;
+    sub->last_seen = now;
+    sub->last_len = len;
 }
 
 static struct code_stat *stat_for(uint16_t code) {
@@ -501,7 +526,10 @@ static void qmdl_write_locked(const uint8_t *rec, uint16_t len) {
 /* Log a representative failure per layout and retain the count of all failures. */
 static void unknown_layout(uint16_t code, uint32_t ver, const uint8_t *body, int blen, const char *why) {
     struct neighbor_stat *neighbor = neighbor_stat_for(code);
-    if (neighbor) neighbor->layout_errors++;
+    if (neighbor) {
+        neighbor->layout_errors++;
+        neighbor->by_sim[g_cur_sim].layout_errors++;
+    }
     struct code_stat *s = stat_for(code);
     if (s) {
         for (int i = 0; i < s->nwarned; i++) if (s->warned_vers[i] == ver) return;
@@ -530,10 +558,13 @@ static void unknown_layout(uint16_t code, uint32_t ver, const uint8_t *body, int
 
 /* Record the version and size without exporting payload bytes. */
 static void layout_seen(uint16_t code, uint32_t ver, const uint8_t *body, int blen) {
-    static struct { uint16_t code; uint32_t ver; } seen[64];
+    static struct { uint16_t code; uint32_t ver; int sim; } seen[64];
     static int nseen;
-    for (int i = 0; i < nseen; i++) if (seen[i].code == code && seen[i].ver == ver) return;
-    if (nseen < 64) { seen[nseen].code = code; seen[nseen].ver = ver; nseen++; } else return;
+    for (int i = 0; i < nseen; i++)
+        if (seen[i].code == code && seen[i].ver == ver && seen[i].sim == g_cur_sim) return;
+    if (nseen < 64) {
+        seen[nseen].code = code; seen[nseen].ver = ver; seen[nseen].sim = g_cur_sim; nseen++;
+    } else return;
     struct jb j; jb_init(&j, "layout_seen");
     jb_add(&j, ",\"code\":\"0x%04X\",\"ver\":\"0x%x\",\"len\":%d", code, ver, blen);
     (void)body;
@@ -558,7 +589,8 @@ static void layout_variant(uint16_t code, uint32_t ver, int blen, int records) {
 
 /* The app retains a bounded sample window and exports it only when requested. */
 static void emit_neighbor_sample(struct neighbor_stat *stat, const uint8_t *body, int len, int64_t now) {
-    if (len <= 0 || (stat->samples && now - stat->last_sample < 2000)) return;
+    struct neighbor_sim_stat *sub = &stat->by_sim[g_cur_sim];
+    if (len <= 0 || (sub->samples && now - sub->last_sample < 2000)) return;
     enum { MAX_NEIGHBOR_SAMPLE = 3072 };
     static const char digits[] = "0123456789abcdef";
     char hex[2 * MAX_NEIGHBOR_SAMPLE + 1];
@@ -570,6 +602,8 @@ static void emit_neighbor_sample(struct neighbor_stat *stat, const uint8_t *body
     hex[2 * saved] = 0;
     stat->last_sample = now;
     stat->samples++;
+    sub->last_sample = now;
+    sub->samples++;
     struct jb j; jb_init(&j, "neighbor_probe_sample");
     jb_add(&j, ",\"code\":\"0x%04X\",\"body_length\":%d,\"saved_length\":%d,\"body_hex\":\"%s\"",
            (unsigned)stat->code, len, saved, hex);
@@ -3024,7 +3058,8 @@ static void parse_nr_b8dd(const uint8_t *b, int n) {
 
 /* --- 0xB888 NR MAC PDSCH Stats (MobileInsight v2.2 layout) --- */
 /* B888 NR5G ML1 PDSCH status. Counters are cumulative per carrier; 1.5 emits ~1 s deltas (BLER, Mbps).
-   v2.2 (MobileInsight): header 28 bytes, nrec = byte 15.  v3.1 (run3, SM8750): header 20 bytes, nrec = byte 7.
+   v2.2 (MobileInsight): header 28 bytes, nrec = byte 15. v3.0/3.1: header 20 bytes, nrec = byte 7.
+   SM8550 v3.0 capture: byte 8 is timing data, not the carrier count; all 7231 rows validate at byte 7.
    record (72 B): carrier word, slots, decodes, crc_pass, crc_fail, retx, ack_as_nack, harq_fail;
                   v3.1's carrier word has flags above the low byte (e.g. 0x00010000 for CC 0);
                   u64 pass_bytes @32, fail_bytes @40, tb_bytes @48 (= pass+fail), pad @56, retx_bytes @64 */
@@ -3048,8 +3083,7 @@ static void parse_nr_b888(const uint8_t *b, int n) {
     layout_seen(0xB888, ((uint32_t)rel_maj << 16 | (uint32_t)rel_min), b, n);
     int hdr, nrec;
     if (rel_maj == 2 && rel_min == 2) { hdr = 28; nrec = b[15]; }
-    else if (rel_maj == 3 && rel_min == 0) { hdr = 20; nrec = b[8] >> 4; }
-    else if (rel_maj == 3 && rel_min == 1) { hdr = 20; nrec = b[7]; }
+    else if (rel_maj == 3 && (rel_min == 0 || rel_min == 1)) { hdr = 20; nrec = b[7]; }
     else { unknown_layout(0xB888, ((uint32_t)rel_maj << 16 | (uint32_t)rel_min), b, n, "version"); return; }
     uint32_t version = rd32(b);
     int nrec_used = nrec;
@@ -3074,7 +3108,7 @@ static void parse_nr_b888(const uint8_t *b, int n) {
             return;
         }
         uint64_t pass = rd64(p + 32), fail = rd64(p + 40), total = rd64(p + 48);
-        if (version == 0x30001 && (pass > total || fail != total - pass)) {
+        if (rel_maj == 3 && (pass > total || fail != total - pass)) {
             unknown_layout(0xB888, version, b, n, "PDSCH counters total");
             return;
         }
@@ -6384,10 +6418,7 @@ static void handle_record(const uint8_t *rec, int len, int sim) {
     g_last_pkt_mono = mono_ms();
     struct neighbor_stat *neighbor = neighbor_stat_for(code);
     if (neighbor) {
-        if (!neighbor->received) neighbor->first_seen = g_last_pkt_mono;
-        neighbor->received++;
-        neighbor->last_seen = g_last_pkt_mono;
-        neighbor->last_len = blen;
+        neighbor_received(neighbor, blen, g_last_pkt_mono);
         if (neighbor->probe || code == 0xB96A) emit_neighbor_sample(neighbor, body, blen, g_last_pkt_mono);
     }
     switch (code) {
@@ -6477,7 +6508,7 @@ static void handle_record(const uint8_t *rec, int len, int sim) {
     case 0xB119: case 0xB123:
         if (blen >= 1) layout_seen(code, body[0], body, blen);
         break;
-    case 0xB96D: case 0xB96E: case 0xB96F: case 0xB992:
+    case 0xB96D: case 0xB96E: case 0xB96F: case 0xB970: case 0xB992:
         if (blen >= 4) layout_seen(code, rd32(body), body, blen);
         break;
     default: break; /* saved raw only; counted in status */
@@ -6595,6 +6626,7 @@ static void emit_serving_locked(const struct serving *s) {
     jb_subscription(&j, g_cur_sim);
     jb_add(&j, ",\"rat\":\"%s\",\"pci\":%d,\"seen_age_ms\":%lld", s->rat, s->pci,
            (long long)(now - s->t_seen));
+    jb_add(&j, ",\"meas_age_ms\":%lld", s->t_meas ? (long long)(now - s->t_meas) : -1LL);
     if (s->arfcn >= 0) jb_add(&j, ",\"arfcn\":%ld", s->arfcn);
     if (s->band > 0 && s->t_cell) jb_add(&j, ",\"band\":%d", s->band);
     if (s->freq > 0) jb_f(&j, "freq_mhz", s->freq);
@@ -6623,6 +6655,35 @@ static void emit_serving_locked(const struct serving *s) {
 }
 
 static int64_t g_start_mono;
+
+/* Keep per-subscription measurements separate from the already large status line. */
+static void emit_sim_measurements_locked(int64_t now) {
+    static int emitted;
+    static int64_t last_emit;
+    if (emitted && now - last_emit < 5000) return;
+    emitted = 1;
+    last_emit = now;
+    for (int sim = 0; sim < DIAG_SIM_STATES; sim++) {
+        struct jb j; jb_init(&j, "sim_measurement_status");
+        jb_subscription(&j, sim);
+        jb_add(&j, ",\"packets\":%lu,\"codes\":{", g_sim_pkts[sim]);
+        const char *sep = "";
+        for (unsigned i = 0; i < sizeof(g_neighbor_stats) / sizeof(g_neighbor_stats[0]); i++) {
+            const struct neighbor_stat *stat = &g_neighbor_stats[i];
+            const struct neighbor_sim_stat *sub = &stat->by_sim[sim];
+            if (!sub->received) continue;
+            jb_add(&j, "%s\"0x%04X\":{\"received\":%lu,\"layout_errors\":%lu,\"decoded_blocks\":%lu"
+                       ",\"cells\":%lu,\"rsrp\":%lu,\"rsrq\":%lu,\"sinr\":%lu"
+                       ",\"last_age_ms\":%lld,\"last_length\":%d}",
+                   sep, stat->code, sub->received, sub->layout_errors, sub->decoded_blocks,
+                   sub->cells, sub->rsrp, sub->rsrq, sub->sinr,
+                   (long long)(now - sub->last_seen), sub->last_len);
+            sep = ",";
+        }
+        jb_add(&j, "}");
+        jb_emit(&j);
+    }
+}
 
 /* Snapshot-loop stall accounting. A 2026-11-28 export showed the periodic
  * "status" line missing for up to 754 s while other records still arrived;
@@ -6698,7 +6759,7 @@ static void dci_health_status_locked(struct jb *j, int64_t now) {
 static void emit_status_locked(const char *state, int rc) {
     struct jb j; jb_init(&j, "status");
     int64_t now = mono_ms();
-    jb_add(&j, ",\"collector_revision\":\"20261204-diag-silence-v1\"");
+    jb_add(&j, ",\"collector_revision\":\"20261205-dual-sim-measurements-v2\"");
     jb_add(&j, ",\"state\":\"%s\",\"rc\":%d,\"uptime_s\":%lld,\"pkts\":%lu",
            state, rc, (long long)((mono_ms() - g_start_mono) / 1000), g_total_pkts);
     jb_add(&j, ",\"dci_callbacks\":%lu,\"dci_bad_frames\":%lu",
@@ -6825,6 +6886,7 @@ static void emit_status_locked(const char *state, int rc) {
     jb_add(&j, "}");
     append_scc_sinr_stats(&j);
     jb_emit(&j);
+    emit_sim_measurements_locked(now);
 }
 
 /* ------------------------------------------------------------------ */

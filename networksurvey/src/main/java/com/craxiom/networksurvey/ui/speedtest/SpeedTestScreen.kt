@@ -718,7 +718,7 @@ private fun formatTraffic(bytes: Long): String = when {
     else -> String.format(Locale.getDefault(), "%.0f KB", bytes / 1_000.0)
 }
 
-private class SpeedProfiles(context: Context) {
+internal class SpeedProfiles(context: Context) {
     private val prefs = context.getSharedPreferences("speed_servers", Context.MODE_PRIVATE)
     private val crypto = CryptoManager()
 

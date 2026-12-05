@@ -87,6 +87,16 @@ class SignalPageReadingTest {
         assertTrue(snap.rows.isEmpty())
     }
 
+    @Test fun androidNeighborsFillMissingDiagAndReplaceExpiredMeasurements() {
+        val android = chain("Android API", 169, 504990, -95.0, 0)
+        val missing = neighborSnapshot(listOf(android), now = 21_000)
+        assertEquals(-95.0, missing.rows.single().rsrp!!.value, 0.01)
+        val expired = chain("DIAG B97F", 169, 504990, -110.0, 1_000)
+        assertEquals(-95.0, neighborSnapshot(listOf(expired, android), 21_000).rows.single().rsrp!!.value, 0.01)
+        val fresh = expired.copy(receivedAt = 20_000)
+        assertEquals(-110.0, neighborSnapshot(listOf(fresh, android), 21_000).rows.single().rsrp!!.value, 0.01)
+    }
+
     @Test fun cellChangeDropsThePreviousSnapshotWithoutErasingTheNextReport() {
         val previous = chain("DIAG B179", 10, 1750, -110.0, 1_000)
         val next = chain("DIAG B193", 12, 1550, -95.0, 8_000)

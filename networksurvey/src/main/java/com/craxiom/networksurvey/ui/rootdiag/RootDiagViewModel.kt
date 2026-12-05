@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.craxiom.networksurvey.BuildConfig
 import com.craxiom.networksurvey.db.SurveyTaskStore
+import com.craxiom.networksurvey.db.TestTaskRecovery
 import com.craxiom.networksurvey.db.recallSurveyLocationMode
 import com.craxiom.networksurvey.db.recallSurveyRecordingFormat
 import com.craxiom.networksurvey.db.rememberSurveyRecordingFormat
@@ -51,6 +52,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
@@ -162,29 +165,40 @@ internal data class RootSignalState(
     val subscriptionEpoch: Long = 0,
 ) {
     fun hasLiveServingCell(protocol: String?, now: Long): Boolean =
-        status == RootDiagStatus.Running && records.any { record ->
-            if (record.type != "serving" || record.id in cachedMeasureIds) return@any false
-            if (record.data.has("subscription_epoch") &&
-                record.data.optLong("subscription_epoch") != subscriptionEpoch) return@any false
-            if (selectedSim == -1 || selectedSim > 0 && record.data.diagSim() != selectedSim) return@any false
-            val rat = record.data.optString("rat")
-            val age = record.data.optLong("seen_age_ms", -1)
-            (protocol == null || protocol == rat) &&
-                (rat == "LTE" || rat == "NR") && record.data.optInt("pci", -1) >= 0 &&
-                record.data.optInt("arfcn", -1) >= 0 && age >= 0 &&
-                now - record.receivedAt + age in 0..DIAG_SERVING_TIMEOUT_MS
-        }
+        records.any { matchesLiveServing(it, protocol, now) && it.hasLiveSignalMeasurement(now) }
+
+    private fun matchesLiveServing(record: DiagRecord, protocol: String?, now: Long): Boolean {
+        if (status != RootDiagStatus.Running) return false
+        if (record.type != "serving" || record.id in cachedMeasureIds) return false
+        if (record.data.has("subscription_epoch") &&
+            record.data.optLong("subscription_epoch") != subscriptionEpoch) return false
+        if (selectedSim == -1 || selectedSim > 0 && record.data.diagSim() != selectedSim) return false
+        val rat = record.data.optString("rat")
+        val age = record.data.optLong("seen_age_ms", -1)
+        return (protocol == null || protocol == "NONE" || protocol == rat) &&
+            (rat == "LTE" || rat == "NR") && record.data.optInt("pci", -1) >= 0 &&
+            record.data.optInt("arfcn", -1) >= 0 && age >= 0 &&
+            now - record.receivedAt + age in 0..DIAG_SERVING_TIMEOUT_MS
+    }
 
     fun fallbackReason(protocol: String?, now: Long): String = when {
         status != RootDiagStatus.Running -> "collector_${status.name.lowercase()}"
         selectedSim == -1 -> if (simTagged) "subscription_mapping_unavailable" else "subscription_tags_unavailable"
         protocol in setOf("GSM", "UMTS", "CDMA") -> "android_rat"
         hasLiveServingCell(protocol, now) -> "diag_live"
+        records.any { matchesLiveServing(it, protocol, now) } -> "selected_measurement_unavailable"
         simReception[selectedSim]?.let { it.lastPacketAt != null || it.lastRecordAt != null } != true ->
             "selected_subscription_no_data"
         records.any { it.type == "serving" && it.data.diagSim() == selectedSim } -> "selected_serving_stale"
         else -> "selected_serving_unavailable"
     }
+}
+
+/** A paging identity heartbeat must not keep old or missing signal measurements live. */
+internal fun DiagRecord.hasLiveSignalMeasurement(now: Long): Boolean {
+    if (data.optDouble("rsrp") !in -160.0..-20.0) return false
+    val age = data.optLong("meas_age_ms", data.optLong("seen_age_ms", -1))
+    return age >= 0 && now - receivedAt + age in 0..DIAG_SERVING_TIMEOUT_MS
 }
 
 internal enum class QmdlPhase { Idle, Starting, Recording, Stopping }
@@ -235,6 +249,7 @@ class RootDiagViewModel internal constructor(
     private val simTags = MutableStateFlow(false)
     internal val collectorSimTags: StateFlow<Boolean> = simTags.asStateFlow()
     private var subscriptionEpoch = SimSelection.target.value.epoch
+    private val simMappingMutex = Mutex()
 
     init {
         SimSelection.init(application)
@@ -254,28 +269,74 @@ class RootDiagViewModel internal constructor(
                         SimSelection.updateBindings(null)
                         return@collectLatest
                     }
-                    val runner = QmiLockRunner(
-                        helper = { File(app.applicationInfo.nativeLibraryDir, "libwireless_qmi_probe.so") },
-                    )
                     while (isActive) {
-                        val started = SystemClock.elapsedRealtime()
-                        val mapping = try {
-                            runner.run(listOf("sim-map"), timeoutMs = 12_000)
-                                .takeIf { it.accepted }?.output?.let(ModemSimBindings::parse)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: IOException) {
-                            null
-                        }
-                        val accepted = SimSelection.updateBindings(mapping, epoch)
-                        val target = SimSelection.target.value
-                        AppLogger.i(AppLogger.BAND_LOCK_TAG,
-                            "sim_mapping slot=${target.slot} sub=${target.subscriptionId} mapping=$mapping" +
-                                " epoch=$epoch accepted=$accepted duration_ms=${SystemClock.elapsedRealtime() - started}")
+                        refreshSimBindings(epoch)
                         delay(30_000)
                     }
                 }
         }
+    }
+
+    private suspend fun refreshSimBindings(epoch: Long): ModemSimBindings? = simMappingMutex.withLock {
+        if (SimSelection.target.value.epoch != epoch) return@withLock null
+        val started = SystemClock.elapsedRealtime()
+        val runner = QmiLockRunner(
+            helper = { File(app.applicationInfo.nativeLibraryDir, "libwireless_qmi_probe.so") },
+        )
+        val mapping = try {
+            runner.run(listOf("sim-map"), timeoutMs = 12_000)
+                .takeIf { it.accepted }?.output?.let(ModemSimBindings::parse)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: IOException) {
+            null
+        }
+        val accepted = SimSelection.updateBindings(mapping, epoch)
+        val target = SimSelection.target.value
+        AppLogger.i(AppLogger.BAND_LOCK_TAG,
+            "sim_mapping slot=${target.slot} sub=${target.subscriptionId} mapping=$mapping" +
+                " epoch=$epoch accepted=$accepted duration_ms=${SystemClock.elapsedRealtime() - started}")
+        mapping.takeIf { accepted }
+    }
+
+    internal suspend fun confirmDiagSimSelection(): DiagSimVerification {
+        val requestedAt = SystemClock.elapsedRealtime()
+        val target = SimSelection.target.value
+        if (target.slot in 1..2 && target.subscriptionId != null && target.count > 0 &&
+            signalState.value.status == RootDiagStatus.Running && simTags.value) {
+            refreshSimBindings(target.epoch)
+            syncSimSelection()
+        }
+        // Require a measurement received after mapping was checked, rather than a cached serving identity.
+        val started = SystemClock.elapsedRealtime()
+        val deadline = started + 8_000
+        val mapping = SimSelection.bindings.value
+        fun evidence(): DiagSimVerification {
+            val result = verifyDiagSimEvidence(target, SimSelection.target.value, mapping,
+                simTags.value, signalState.value, started, SystemClock.elapsedRealtime())
+            return if (mapping != SimSelection.bindings.value)
+                result.copy(status = DiagSimVerificationStatus.SelectionChanged) else result
+        }
+        var result = evidence()
+        while (result.status in setOf(DiagSimVerificationStatus.PacketsOnly, DiagSimVerificationStatus.NoData) &&
+            SystemClock.elapsedRealtime() < deadline) {
+            delay(500)
+            result = evidence()
+        }
+        DiagJournal.append(app, JSONObject().put("type", "sim_selection_verification")
+            .put("t", System.currentTimeMillis()).put("elapsed_ms", SystemClock.elapsedRealtime())
+            .put("clock_id", SurveyTaskStore.CLOCK_ID).put("slot", result.slot)
+            .put("android_subscription_id", result.subscriptionId ?: JSONObject.NULL)
+            .put("default_data_subscription_id", target.defaultDataSubscriptionId ?: JSONObject.NULL)
+            .put("topology", target.topology)
+            .put("subscription_epoch", result.epoch).put("diagnostic_sim", result.diagnosticSim ?: JSONObject.NULL)
+            .put("primary_slot", mapping?.primarySlot ?: JSONObject.NULL)
+            .put("secondary_slot", mapping?.secondarySlot ?: JSONObject.NULL)
+            .put("collector_state", signalState.value.status.name)
+            .put("duration_ms", SystemClock.elapsedRealtime() - requestedAt)
+            .put("result", result.status.name).put("packet_age_ms", result.packetAgeMs ?: JSONObject.NULL)
+            .put("measurement_age_ms", result.measurementAgeMs ?: JSONObject.NULL))
+        return result
     }
 
     internal fun selectSim(slot: Int, subscriptionId: Int?, count: Int, topology: String) {
@@ -352,6 +413,7 @@ class RootDiagViewModel internal constructor(
     private var nextCollectorRun = 1L
     private var invalidLineCount = 0L
     private var lastCollectorStatus: JSONObject? = null
+    private val simMeasurementStatus = mutableMapOf<Int, JSONObject>()
     private var lastCollectorStatusAtElapsed = 0L
     private var lastSignalMode: JSONObject? = null
     private var lastAndroidNrBandwidth: JSONObject? = null
@@ -374,6 +436,8 @@ class RootDiagViewModel internal constructor(
     internal val capability = capabilityState.asStateFlow()
     private val collectionModeState = MutableStateFlow(DiagRecordingPolicy.Mode.Idle)
     internal val collectionMode = collectionModeState.asStateFlow()
+    private var taskExecutionHold = 0
+    private var completedTaskRecording: Pair<String, QmdlResult>? = null
 
     internal fun recordSignalMode(root: Boolean, androidProtocol: String?, simCount: Int, reason: String = "") {
         val mode = if (root) "root_diag" else "android"
@@ -391,7 +455,8 @@ class RootDiagViewModel internal constructor(
             reception.put(JSONObject().put("sim", sim).put("packets", source.packets)
                 .put("last_packet_age_ms", source.packetAge(now) ?: JSONObject.NULL)
                 .put("last_record_age_ms", source.lastRecordAt?.let { now - it } ?: JSONObject.NULL)
-                .put("last_serving_age_ms", source.lastServingAt?.let { now - it } ?: JSONObject.NULL))
+                .put("last_serving_age_ms", source.lastServingAt?.let { now - it } ?: JSONObject.NULL)
+                .put("last_measurement_age_ms", source.lastMeasurementAt?.let { now - it } ?: JSONObject.NULL))
         }
         val entry = JSONObject().put("type", "signal_mode").put("t", System.currentTimeMillis())
             .put("mode", mode).put("sim_count", simCount)
@@ -453,7 +518,10 @@ class RootDiagViewModel internal constructor(
         }
         viewModelScope.launch {
             val store = withContext(captureIo) {
-                runCatching { SurveyTaskStore.get(app) }.onFailure {
+                runCatching {
+                    TestTaskRecovery.recover(app)
+                    SurveyTaskStore.get(app)
+                }.onFailure {
                     timber.log.Timber.w(it, "Could not open diagnostic task store")
                 }.getOrNull()
             } ?: return@launch
@@ -503,6 +571,46 @@ class RootDiagViewModel internal constructor(
         requestQmdlStop()
     }
 
+    /** The task runner waits for the modem ACK rather than treating a start request as recording. */
+    internal suspend fun awaitTaskRecording(taskId: String) {
+        val ready = withTimeoutOrNull(20_000) {
+            while (true) {
+                check(taskStore?.active?.value?.id == taskId || taskStore == null) { "测试任务已变更" }
+                check(!pausedByUser) { "DIAG 采集已暂停" }
+                check(signalState.value.status !in setOf(RootDiagStatus.Denied, RootDiagStatus.Unavailable,
+                    RootDiagStatus.Unsupported)) { "DIAG 采集不可用，无法录制" }
+                if (activeTask?.id == taskId && qmdlTaskId == taskId && qmdlState.value.phase == QmdlPhase.Recording) break
+                if (qmdlAutoStartBlockedTask == taskId) error("录制启动失败")
+                delay(100)
+            }
+            true
+        }
+        check(ready == true) { "等待录制启动超时，未开始流量测试" }
+    }
+
+    internal fun isTaskRecording(taskId: String): Boolean =
+        qmdlTaskId == taskId && qmdlState.value.phase == QmdlPhase.Recording
+
+    internal suspend fun finishTaskRecording(taskId: String): String? {
+        qmdlAutoStartBlockedTask = taskId
+        if (qmdlTaskId == taskId) {
+            requestQmdlStop()
+            val done = withTimeoutOrNull(15_000) {
+                while (qmdlTaskId == taskId || qmdlState.value.phase != QmdlPhase.Idle || qmdlState.value.recovering) delay(100)
+                true
+            }
+            if (done != true) return "录制收尾超时，已有文件保留，待采集器退出后恢复"
+        }
+        return when (completedTaskRecording?.takeIf { it.first == taskId }?.second) {
+            QmdlResult.Saved -> null
+            QmdlResult.Limited -> "录制达到单文件上限"
+            QmdlResult.Empty -> "录制没有收到数据"
+            QmdlResult.Interrupted -> "录制意外中断，已有数据已保留"
+            QmdlResult.Error -> "录制文件保存失败"
+            null -> null
+        }
+    }
+
     private fun blockQmdlAutoStart() {
         if (qmdlTaskId != null && qmdlTaskId == activeTask?.id) qmdlAutoStartBlockedTask = qmdlTaskId
     }
@@ -542,6 +650,7 @@ class RootDiagViewModel internal constructor(
             Triple(outcome, files, bytes)
         }
         if (saved.first in setOf(QmdlResult.Empty, QmdlResult.Limited, QmdlResult.Error)) blockQmdlAutoStart()
+        qmdlTaskId?.let { completedTaskRecording = it to saved.first }
         qmdlTaskId = null
         qmdlState.value = qmdlState.value.copy(
             phase = QmdlPhase.Idle, result = saved.first, hasRecording = saved.second.isNotEmpty(),
@@ -625,6 +734,7 @@ class RootDiagViewModel internal constructor(
         val samples = if (includeMeasurementSamples) measurementSamples.toList() else emptyList()
         val probeSamples = if (includeMeasurementSamples) neighborProbeSamples.values.flatten() else emptyList()
         val collectorStatus = lastCollectorStatus
+        val measurementStatuses = simMeasurementStatus.values.toList()
         val qmdlStatus = lastQmdlStatus
         capture?.updatePerformanceSnapshot()
         val runs = collectorRuns.map { JSONObject(it.toString()) }
@@ -709,6 +819,7 @@ class RootDiagViewModel internal constructor(
                     }
                 }
                 collectorStatus?.let { writer.appendLine(redactDiagnostic(it).toString()) }
+                for (entry in measurementStatuses) writer.appendLine(redactDiagnostic(entry).toString())
                 qmdlStatus?.let { writer.appendLine(redactDiagnostic(it).toString()) }
                 for (entry in runs) writer.appendLine(redactDiagnostic(entry).toString())
                 signalMode?.let { writer.appendLine(it.toString()) }
@@ -771,8 +882,12 @@ class RootDiagViewModel internal constructor(
             "dci_channel", "dci_health", "diag_recovery" -> {
                 DiagJournal.append(app, redactDiagnostic(value))
             }
+            "sim_measurement_status" -> {
+                simMeasurementStatus[value.diagSim()] = value
+                DiagJournal.append(app, redactDiagnostic(value))
+            }
             "unknown_layout", "layout_seen" -> {
-                val key = type + ":" + value.optString("code") + ":" + value.optString("ver")
+                val key = type + ":" + value.diagSim() + ":" + value.optString("code") + ":" + value.optString("ver")
                 if (key !in layoutNotices && layoutNotices.size == 128) layoutNotices.remove(layoutNotices.keys.first())
                 layoutNotices[key] = value
             }
@@ -783,7 +898,7 @@ class RootDiagViewModel internal constructor(
             "neighbor_probe_sample" -> {
                 val code = value.optString("code")
                 if (code !in neighborProbeSampleCodes) return
-                val samples = neighborProbeSamples.getOrPut(code) { ArrayDeque() }
+                val samples = neighborProbeSamples.getOrPut("${value.diagSim()}:$code") { ArrayDeque() }
                 if (samples.size == MAX_NEIGHBOR_SAMPLES_PER_CODE) samples.removeFirst()
                 samples.addLast(value)
             }
@@ -881,6 +996,17 @@ class RootDiagViewModel internal constructor(
     }
 
     internal fun onCollectionPreferenceChanged() = applyCollectionPolicy()
+
+    /** Keeps the application-scoped collector alive while a plan is running off-screen. */
+    internal fun beginTaskExecution() {
+        taskExecutionHold++
+        applyCollectionPolicy()
+    }
+
+    internal fun endTaskExecution() {
+        taskExecutionHold = (taskExecutionHold - 1).coerceAtLeast(0)
+        applyCollectionPolicy()
+    }
 
     internal fun retry() {
         pausedByUser = false
@@ -1042,7 +1168,7 @@ class RootDiagViewModel internal constructor(
         return DiagRecordingPolicy.mode(
             taskRunning = activeTask != null,
             foreground = foreground,
-            serviceMaintained = RootDiagCollectorService.isMaintained,
+            serviceMaintained = RootDiagCollectorService.isMaintained || taskExecutionHold > 0,
             paused = pausedByUser,
             collectorAlive = collectorProcessAlive(),
         )
@@ -1177,7 +1303,7 @@ class RootDiagViewModel internal constructor(
         val hold = DiagRecordingPolicy.shouldHoldService(mode)
         if ((active || retryJob != null || capture?.restartRequested == true ||
                 lingeringSession?.restartRequested == true) && hold) {
-            if (!RootDiagCollectorService.isMaintained && foreground) RootDiagCollectorService.start(app)
+            if (!RootDiagCollectorService.isMaintained && (foreground || taskExecutionHold > 0)) RootDiagCollectorService.start(app)
         } else {
             RootDiagCollectorService.stop(app)
         }
@@ -1209,7 +1335,9 @@ class RootDiagViewModel internal constructor(
     }
 
     private fun publishOverlay(status: RootDiagStatus, records: List<DiagRecord>) {
-        val serving = records.filter { it.type == "serving" }.maxByOrNull { it.receivedAt }?.data
+        val sim = signalState.value.selectedSim
+        val serving = records.filter { it.type == "serving" && it.data.diagSim() == sim }
+            .maxByOrNull { it.receivedAt }?.data
         val ims = currentCapability().imsStatus
         val mode = if (status == RootDiagStatus.Running) currentMode() else DiagRecordingPolicy.Mode.Idle
         val recording = qmdlState.value.phase == QmdlPhase.Recording || qmdlState.value.phase == QmdlPhase.Starting
@@ -1262,6 +1390,7 @@ class RootDiagViewModel internal constructor(
         private var currentRecordSim = 0
         private val processLedgers = mutableMapOf<Int, ProcessEventLedger>()
         private val processLedger get() = processLedgers.getOrPut(currentRecordSim) { ProcessEventLedger() }
+        private val providerNotices = mutableMapOf<String, Pair<ImsProviderStatus, Long>>()
 
         private fun simKey(key: String) = if (currentRecordSim == 0) key else "$key:sim$currentRecordSim"
 
@@ -1372,6 +1501,7 @@ class RootDiagViewModel internal constructor(
             if (collectorRuns.size == MAX_COLLECTOR_RUNS) collectorRuns.removeFirst()
             collectorRuns.addLast(run)
             lastCollectorStatus = null
+            simMeasurementStatus.clear()
             lastCollectorStatusAtElapsed = 0L
         }
 
@@ -1507,7 +1637,7 @@ class RootDiagViewModel internal constructor(
 
         private fun displaySim(): Int {
             val servingRows = metrics.values.filter { it.type == "serving" }
-            val autoSim = servingRows.maxByOrNull { it.id }?.data?.diagSim() ?: 0
+            val autoSim = SimSelection.automaticSim(servingRows.map { it.data.diagSim() })
             return SimSelection.resolve(simTags.value, SimSelection.diagnosticSim(simTags.value), autoSim)
         }
 
@@ -1659,7 +1789,8 @@ class RootDiagViewModel internal constructor(
                     receipts.put(JSONObject().put("sim", sim).put("packets", source.packets)
                         .put("last_packet_age_ms", source.packetAge(now) ?: JSONObject.NULL)
                         .put("last_record_age_ms", source.lastRecordAt?.let { now - it } ?: JSONObject.NULL)
-                        .put("last_serving_age_ms", source.lastServingAt?.let { now - it } ?: JSONObject.NULL))
+                        .put("last_serving_age_ms", source.lastServingAt?.let { now - it } ?: JSONObject.NULL)
+                        .put("last_measurement_age_ms", source.lastMeasurementAt?.let { now - it } ?: JSONObject.NULL))
                 }
                 val target = SimSelection.target.value
                 value.put("sim_reception", receipts).put("selected_slot", target.slot)
@@ -1668,14 +1799,24 @@ class RootDiagViewModel internal constructor(
                     .put("topology", target.topology)
                     .put("diagnostic_sim", SimSelection.diagnosticSim(value.optBoolean("dci_sim_tags")))
             }
+            if (type == "ims_provider") {
+                val provider = ImsProviderStatus(value.optString("name"), value.optString("status"),
+                    if (value.has("available")) value.optBoolean("available") else null, value.optString("detail"))
+                val previous = providerNotices[provider.name]
+                if (previous?.first == provider && now - previous.second < 60_000) return
+                providerNotices[provider.name] = provider to now
+            }
             recordDiagnostic(value)
             if (contextEpoch != receivedEpoch) return
             // A native serving snapshot can outlive a SIM replacement; wait for a new observation.
             if (type == "serving" && contextChangedAt > 0 &&
                 now - value.optLong("seen_age_ms", Long.MAX_VALUE) < contextChangedAt) return
             if (value.has("dci_source") || currentRecordSim > 0) {
+                val serving = type == "serving"
                 reception.record(currentRecordSim, now,
-                    value.optLong("seen_age_ms", -1).takeIf { type == "serving" })
+                    value.optLong("seen_age_ms", -1).takeIf { serving },
+                    value.optLong("meas_age_ms", value.optLong("seen_age_ms", -1))
+                        .takeIf { serving && value.optDouble("rsrp") in -160.0..-20.0 })
             }
             when (type) {
                 "status" -> Unit
@@ -1683,7 +1824,7 @@ class RootDiagViewModel internal constructor(
                 "ims_state", "ims_reg", "ims_call" -> receiveImsEvidence(value, type, isStateChange, now)
                 "qmdl" -> receiveQmdl(value)
                 "mr_sample", "neighbor_probe_sample", "unknown_layout", "layout_seen",
-                "dci_channel", "dci_health", "diag_recovery" -> Unit
+                "dci_channel", "dci_health", "diag_recovery", "sim_measurement_status" -> Unit
                 "nr_ca_state" -> receiveCaState(value, now)
                 else -> receiveRadioRecord(value, messageRat, now, task, tasks, rawPdu, rawText)
             }
@@ -1793,8 +1934,8 @@ class RootDiagViewModel internal constructor(
             if (name.isBlank()) return
             val statusName = value.optString("status")
             val available = if (value.has("available")) value.optBoolean("available") else null
-            imsProviders[name] = ImsProviderStatus(name, statusName, available, value.optString("detail"))
-            publishCapability()
+            val provider = ImsProviderStatus(name, statusName, available, value.optString("detail"))
+            if (imsProviders.put(name, provider) != provider) publishCapability()
         }
 
         private fun receiveImsEvidence(value: JSONObject, type: String, isStateChange: Boolean, now: Long) {
@@ -3011,7 +3152,7 @@ class RootDiagViewModel internal constructor(
         const val MAX_DIAGNOSTIC_MESSAGES = 400
         const val MAX_COLLECTOR_RUNS = 8
         const val MAX_NEIGHBOR_SAMPLES_PER_CODE = 6
-        val neighborProbeSampleCodes = setOf("0xB119", "0xB123", "0xB96A", "0xB96D", "0xB96E", "0xB96F", "0xB992")
+        val neighborProbeSampleCodes = setOf("0xB119", "0xB123", "0xB96A", "0xB96D", "0xB96E", "0xB96F", "0xB970", "0xB992")
         const val MAX_LINE_BYTES = 1_150_000
         /* A decoded line that takes longer than this is recorded as a slow line;
            the count and the worst type pin a stall to a message class. */

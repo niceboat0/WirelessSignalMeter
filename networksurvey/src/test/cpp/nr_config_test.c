@@ -16,7 +16,10 @@ static int64_t clock_ms;
 static int64_t mono_ms(void) { return clock_ms; }
 static int64_t pkt_now_ms(void) { return clock_ms; }
 static char output[8192];
-static void emit_locked(const char *line) { snprintf(output, sizeof(output), "%s", line); }
+static int wanted_emit = -1, emit_index;
+static void emit_locked(const char *line) {
+    if (wanted_emit < 0 || emit_index++ == wanted_emit) snprintf(output, sizeof(output), "%s", line);
+}
 static void layout_seen(uint16_t code, uint32_t ver, const uint8_t *b, int n) {}
 static void unknown_layout(uint16_t code, uint32_t ver, const uint8_t *b, int n, const char *why) {}
 static void layout_variant(uint16_t code, uint32_t ver, int blen, int records) {}
@@ -25,6 +28,25 @@ static int g_cur_sim, g_sim_tags, g_in_rec;
 #include "../../main/cpp/diag_queue.h"
 #include "nr_config_under_test.inc"
 #include "diag_serving_under_test.inc"
+static unsigned long g_sim_pkts[DIAG_SIM_STATES];
+#include "sim_measurements_under_test.inc"
+
+__declspec(dllexport) const char *nr_neighbor_status(int sim, int64_t now) {
+    struct neighbor_stat *stat = neighbor_stat_for(0xB97F);
+    memset(stat->by_sim, 0, sizeof(stat->by_sim));
+    for (g_cur_sim = 0; g_cur_sim < DIAG_SIM_STATES; g_cur_sim++) {
+        for (int i = 0; i <= g_cur_sim; i++) neighbor_received(stat, 300 + g_cur_sim, now);
+        if (g_cur_sim != 1) neighbor_decoded(0xB97F, 2, 2, 1, 0, 0);
+    }
+    g_cur_sim = DIAG_SIM_UNKNOWN;
+    clock_ms = now;
+    wanted_emit = sim;
+    emit_index = 0;
+    output[0] = 0;
+    emit_sim_measurements_locked(now);
+    wanted_emit = -1;
+    return output;
+}
 
 __declspec(dllexport) const char *nr_source_feed(int sim, int negotiated, int snapshot) {
     g_cur_sim = diag_sim_state(sim);
@@ -123,8 +145,8 @@ __declspec(dllexport) const char *nr_pdsch_feed(int version, int count, int rows
     int header = version == 0x20002 ? 28 : 20;
     put_le(b, (uint32_t)version, 4);
     if (version == 0x20002) b[15] = (uint8_t)count;
-    else if (version == 0x30000) b[8] = (uint8_t)(count << 4);
     else b[7] = (uint8_t)count;
+    if (version == 0x30000) b[8] = 0xa0;
     for (int i = 0; i < rows; i++) {
         uint8_t *p = b + header + i * 72;
         int scale = sequence + 1;
@@ -154,6 +176,18 @@ __declspec(dllexport) const char *nr_pdsch_feed(int version, int count, int rows
     output[0] = 0;
     clock_ms = now;
     parse_nr_b888(b, header + rows * 72 + length_delta);
+    return output;
+}
+
+__declspec(dllexport) const char *nr_pdsch_raw_feed(const uint8_t *b, int n, int reset, int64_t now) {
+    if (reset) {
+        memset(g_pd_prev, 0, sizeof(g_pd_prev));
+        memset(g_pd_base, 0, sizeof(g_pd_base));
+        g_pd_t = 0;
+    }
+    output[0] = 0;
+    clock_ms = now;
+    parse_nr_b888(b, n);
     return output;
 }
 

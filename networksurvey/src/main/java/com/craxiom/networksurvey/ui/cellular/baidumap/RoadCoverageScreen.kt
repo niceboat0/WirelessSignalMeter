@@ -98,7 +98,7 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 
 @Composable
-internal fun RoadCoverageScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit) {
+internal fun RoadCoverageScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit, onTestPlans: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val points = remember(context) { MapPointDbHelper.getInstance(context) }
@@ -305,7 +305,7 @@ internal fun RoadCoverageScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit)
         topBar = { TitleBar(stringResource(R.string.tool_road_coverage_title), compact = true, onBackClick = onBack) },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-            SurveyTaskBar()
+            SurveyTaskBar(onTestPlans)
             TaskRecordingControls(rootDiag)
             HorizontalDivider()
             if (locationMode == SurveyLocationMode.CQT && floorPlanVisible) {
@@ -666,7 +666,7 @@ private fun RoadEventTimeline(links: List<RoadEventLink>, selected: String?, lim
         Column {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for ((key, label) in listOf(null to "全部", "android" to "Android", "root_diag" to "DIAG",
-                    "speedtest" to "测速", "task" to "任务")) {
+                    "speedtest" to "测速", "test_plan" to "测试计划", "task" to "任务")) {
                     FilterChip(source == key, { source = key }, label = { Text(label) })
                 }
             }

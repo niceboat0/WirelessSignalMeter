@@ -17,6 +17,18 @@ class SimSelectionTest {
     }
 
     @Test
+    fun automaticSelectionNeverUsesSnapshotOrderToChooseBetweenCards() {
+        assertEquals(-1, SimSelection.automaticSim(listOf(1, 2)))
+        assertEquals(-1, SimSelection.automaticSim(listOf(2, 1)))
+        assertEquals(1, SimSelection.automaticSim(listOf(0, 1, 1)))
+        assertEquals(0, SimSelection.automaticSim(emptyList()))
+        assertEquals(0, SimSelection.automaticSim(listOf(0)))
+        val unresolved = SimSelection.automaticSim(listOf(1, 2))
+        assertEquals(-1, SimSelection.resolve(true, 0, unresolved))
+        assertEquals(2, SimSelection.resolve(true, 2, unresolved))
+    }
+
+    @Test
     fun untaggedRecordsIgnoreSelection() {
         assertEquals(1, SimSelection.resolve(false, 0, 1))
     }

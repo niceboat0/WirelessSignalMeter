@@ -138,8 +138,8 @@ internal fun RootSignalScreen(
             "NR" -> androidNr?.matches(it.data) == true
             else -> false
         }
-    }.maxByOrNull { it.id } ?: allServing.maxByOrNull { it.id }
-    val autoSim = matchedServing?.data?.diagSim() ?: 0
+    }
+    val autoSim = SimSelection.automaticSim(matchedServing.ifEmpty { allServing }.map { it.data.diagSim() })
     val radioSim = SimSelection.resolve(state.simTagged, state.selectedSim, autoSim)
     val records = remember(allRecords, radioSim) {
         allRecords.mapValues { (_, rows) -> rows.filter { it.data.diagSim() == radioSim } }
@@ -310,7 +310,10 @@ internal fun RootSignalScreen(
             val secondaryKeys = remember(lteSecondaries, lteCaScells) {
                 (lteSecondaries.map { it.earfcn to it.pci } + lteCaScells.map { it.earfcn to it.pci }).toSet()
             }
-            NeighborMeasurements(rat, servingData, neighborRecords, null, isSignalTab, state.nrCarriers, secondaryKeys,
+            val sameAndroidCell = servingData != null &&
+                (lteData?.matches(servingData, "arfcn") == true || nrData?.matches(servingData) == true)
+            NeighborMeasurements(rat, servingData, neighborRecords, androidCells.takeIf { sameAndroidCell },
+                isSignalTab, state.nrCarriers, secondaryKeys,
                 state.cachedMeasureIds, cellChangedAt)
         }
         item("trend:$rat") {
@@ -1271,7 +1274,7 @@ internal fun neighborTableDiagnostics(
     snapshot: RootSignalState,
     now: Long = SystemClock.elapsedRealtime(),
 ): List<JSONObject> = listOf("LTE", "NR").map { rat ->
-    val records = snapshot.records
+    val records = snapshot.records.filter { it.data.diagSim() == snapshot.selectedSim }
     val serving = records.lastOrNull { it.type == "serving" && it.data.optString("rat") == rat }?.data
     val grouped = directNeighborReadings(rat, records, serving?.channel("pci"), serving?.channel("arfcn"))
         .groupBy { it.matchKey }
@@ -1280,7 +1283,8 @@ internal fun neighborTableDiagnostics(
     grouped.values.flatten().groupingBy { it.source }.eachCount().forEach { (source, count) -> sources.put(source, count) }
     // The timestamp survives eviction, so a pruned table can still report staleness.
     val newestAge = snapshot.lastNeighborMeasurementAt[rat]?.let { (now - it).coerceAtLeast(0) }
-    JSONObject().put("type", "neighbor_table_snapshot").put("rat", rat).put("source_entries", sources)
+    JSONObject().put("type", "neighbor_table_snapshot").put("rat", rat).put("diagnostic_sim", snapshot.selectedSim)
+        .put("source_entries", sources)
         .put("rows", visible.size).put("rows_with_rsrp", visible.count { it.rsrp != null })
         .put("rows_with_rsrq", visible.count { it.rsrq != null }).put("rows_with_sinr", visible.count { it.sinr != null })
         .put("rows_with_beam", visible.count { it.beam != null })

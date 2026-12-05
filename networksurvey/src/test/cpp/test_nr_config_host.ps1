@@ -20,12 +20,15 @@ $blocks = @(
     (Block 'struct serving {' '/* Decode state is selected'),
     (Block 'struct jb {' 'static void jb_emit('),
     (Block 'static void jb_emit(' "`n"),
+    (Block 'struct neighbor_sim_stat {' 'static struct code_stat *stat_for'),
     (Block 'static int pos_fits(' "`n"),
     (Block 'struct b825_l {' '/* --- 0xB887')
 ) -join "`n"
 [IO.File]::WriteAllText((Join-Path $target 'nr_config_under_test.inc'), $blocks)
 [IO.File]::WriteAllText((Join-Path $target 'diag_serving_under_test.inc'),
     (Block 'static void emit_serving_locked(' 'static int64_t g_start_mono;'))
+[IO.File]::WriteAllText((Join-Path $target 'sim_measurements_under_test.inc'),
+    (Block 'static void emit_sim_measurements_locked(' '/* Snapshot-loop stall accounting.'))
 $snr = @(
     (Block 'static inline int32_t rds32' 'static void nr_set_sinr'),
     (Block 'struct scc_sinr_stats {' '/* --- 0xB8DD')
@@ -48,6 +51,11 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class NrConfigTest {
+    [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr nr_neighbor_status(int sim, long now);
+    public static string Neighbors(int sim, long now) {
+        return Marshal.PtrToStringAnsi(nr_neighbor_status(sim, now));
+    }
     [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr nr_config_feed(int count, int tailDelta, int truncate, long now);
     [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
@@ -77,6 +85,11 @@ public static class NrConfigTest {
         return Marshal.PtrToStringAnsi(nr_pdsch_feed(0x30001, 1, 2, 0, 0, 1, 2000));
     }
     [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr nr_pdsch_raw_feed(byte[] bytes, int length, int reset, long now);
+    public static string PdschRaw(byte[] bytes, int reset, long now) {
+        return Marshal.PtrToStringAnsi(nr_pdsch_raw_feed(bytes, bytes.Length, reset, now));
+    }
+    [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr nr_snr_feed(int cc, int pci, int version, int trs, int length, int sample, long now);
     public static string Snr(int cc, int pci, int version, int trs, int length, int sample, long now) {
         return Marshal.PtrToStringAnsi(nr_snr_feed(cc, pci, version, trs, length, sample, now));
@@ -97,10 +110,29 @@ public static class NrConfigTest {
     }
 }
 "@
+foreach ($sim in 0..2) {
+    $text = [NrConfigTest]::Neighbors($sim, (1000 + $sim * 5000))
+    $row = $text | ConvertFrom-Json
+    $expected = if ($sim -lt 2) { $sim + 1 } else { 0 }
+    if ($row.sim -ne $expected -or $text.Length -ge 8192 -or
+        $row.codes.'0xB97F'.received -ne $sim + 1 -or
+        $row.codes.'0xB97F'.last_length -ne 300 + $sim) {
+        throw "Per-SIM measurement provenance or bounded output failed: $sim"
+    }
+    $decoded = if ($sim -eq 1) { 0 } else { 1 }
+    if ($row.codes.'0xB97F'.decoded_blocks -ne $decoded -or
+        $row.codes.'0xB97F'.rsrp -ne 2 * $decoded) {
+        throw "Secondary identity-only measurements inherited primary decoding counters: $sim"
+    }
+}
+Write-Output 'PASS per-SIM measurements: identical cells retain separate received/decoded counts, unknown sources and bounded JSON'
 foreach ($negotiated in 0, 1) {
     foreach ($snapshot in 0, 1) {
         foreach ($sim in 0, 1, 2) {
             $row = [NrConfigTest]::Source($sim, $negotiated, $snapshot) | ConvertFrom-Json
+            if ($snapshot -and ($row.meas_age_ms -ne -1 -or $row.PSObject.Properties.Name -contains 'rsrp')) {
+                throw 'Identity-only serving snapshot invented a signal measurement'
+            }
             if ($sim -lt 2) {
                 if ($row.sim -ne $sim + 1 -or $row.subscription_id -ne $sim + 1 -or
                     !$row.dci_extended -or $row.dci_source -ne 'tagged') {
@@ -223,6 +255,31 @@ foreach ($case in @(
 }
 Write-Output 'PASS B888 rejection isolation: bad rows, another version and a backward timestamp preserve the last valid deltas'
 
+# Two consecutive SM8550 v3.0 rows; timing at byte 8 changes independently of count at byte 7.
+$pdschFirst = [byte[]]('00 00 03 00 00 00 00 01 a0 68 01 10 01 00 00 00 00 00 00 00 00 00 00 00 2c 6c 00 00 ff 01 00 00 f9 01 00 00 06 00 00 00 08 00 00 00 03 00 00 00 01 00 00 00 9c d1 01 00 00 00 00 00 dd 23 00 00 00 00 00 00 79 f5 01 00 00 00 00 00 d2 58 01 00 00 00 00 00 11 25 00 00 00 00 00 00'.Split(' ') | ForEach-Object { [Convert]::ToByte($_, 16) })
+$pdschNext = [byte[]]$pdschFirst.Clone()
+[BitConverter]::GetBytes([uint32]27702).CopyTo($pdschNext, 24)
+[BitConverter]::GetBytes([uint32]513).CopyTo($pdschNext, 28)
+[BitConverter]::GetBytes([uint32]507).CopyTo($pdschNext, 32)
+[BitConverter]::GetBytes([uint64]119248).CopyTo($pdschNext, 52)
+[BitConverter]::GetBytes([uint64]128429).CopyTo($pdschNext, 68)
+foreach ($timing in 0, 0x40, 0x60, 0xa0, 0xe0) {
+    $pdschNext[8] = $timing
+    $null = [NrConfigTest]::PdschRaw($pdschFirst, 1, 1000)
+    $decoded = [NrConfigTest]::PdschRaw($pdschNext, 0, 2000) | ConvertFrom-Json
+    if ($decoded.recs.Count -ne 1 -or $decoded.recs[0].cc -ne 0 -or
+        $decoded.recs[0].decodes -ne 2 -or $decoded.recs[0].crc_pass -ne 2 -or
+        $decoded.recs[0].crc_fail -ne 0 -or $decoded.recs[0].pass_bytes -ne 52) {
+        throw "SM8550 B888 v3.0 raw counters failed at timing $timing"
+    }
+}
+foreach ($fault in 3, 4) {
+    if ([NrConfigTest]::Pdsch(0x30000, 1, 2, 0, $fault)) {
+        throw "Malformed B888 v3.0 total accepted: $fault"
+    }
+}
+Write-Output 'PASS SM8550 B888 v3.0: captured 92-byte layout, changing timing, exact counter deltas and invalid total rejection'
+
 $snr = [NrConfigTest]::Snr(1, 293, 0x30002, 0, 28, 10240, 12000) | ConvertFrom-Json
 if ($snr.carrier -ne 1 -or $snr.pci -ne 293 -or $snr.sinr -ne 10 -or $snr.rs -ne 'SSB' -or
     $snr.PSObject.Properties.Name -contains 'arfcn') { throw 'Invalid SCC SINR record' }
@@ -290,6 +347,7 @@ $liveMask = @(
     (Block 'struct code_info {' '#define MAX_CODES '),
     (Block '/* Idle NR devices' '/* Extra baseband measurements'),
     (Block 'static uint16_t k_qmdl_codes[]' '/* Optional live subscription'),
+    (Block '/* LL1 neighbor tracking/CER' 'static uint16_t g_codes['),
     (Block 'struct dci_mask_result {' "`n"),
     (Block 'static struct dci_mask_result g_base_mask' 'static int g_dci_init_rc'),
     (Block 'static int dci_enable_logs(' 'static void dci_enable_events('),
