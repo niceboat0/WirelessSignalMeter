@@ -322,7 +322,9 @@ internal fun RootSignalScreen(
                 servingCellFields(identity, servingData, records, details = true, sinrChains = servingSinrChains),
             )
         }
-        item("nas:$rat") { NasConfiguration(rat, allRecords) }
+        // Keep the NAS session picker within the SIM selected by the shared signal-page switch.
+        // The picker may still choose another PDU/bearer on that SIM, but must not switch cards.
+        item("nas:$rat") { NasConfiguration(rat, records) }
         item("throughput:$rat") { LayerThroughput(rat, records, identity, isSignalTab) }
         item("scheduling:$rat") { PhysicalScheduling(rat, identity, servingData, records) }
     }
