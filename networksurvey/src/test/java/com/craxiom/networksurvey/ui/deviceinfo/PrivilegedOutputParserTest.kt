@@ -35,4 +35,11 @@ class PrivilegedOutputParserTest {
         assertNull(output.uid)
         assertTrue(output.slots.isEmpty())
     }
+
+    @Test
+    fun invalidOrUnboundedSlotNumbersAreIgnored() {
+        val output = PrivilegedOutputParser.parse("uid=0\nsim.999999999999999999999.imei=x\nsim.8.imsi=y\nsim.0.imei=123\n")
+        assertEquals(setOf(0), output.slots.keys)
+        assertEquals("123", output.slots[0]?.get("imei"))
+    }
 }

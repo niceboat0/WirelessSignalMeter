@@ -35,6 +35,8 @@ import com.craxiom.networksurvey.ui.common.PreferenceGroup
 import com.craxiom.networksurvey.ui.main.appbar.TitleBar
 import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Scaffold
 
 /** 设置 › 诊断 › 设备信息：手机与 SIM 卡的基本信息，未注册网络时也能看（#98）。 */
@@ -45,12 +47,15 @@ internal fun DeviceInfoScreen(onBack: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         try {
-            snapshot = DeviceInfoReader.read(context)
+            val initial = withContext(Dispatchers.IO) { DeviceInfoReader.readPublic(context) }
+            snapshot = initial
+            snapshot = DeviceInfoReader.read(context, initial)
             failed = false
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             failed = true
+            snapshot = snapshot?.copy(root = RootRead.Failed("读取失败"))
         }
     }
 
@@ -110,7 +115,11 @@ private fun PhoneSection(phone: PhoneInfo) {
 
 @Composable
 private fun SimSection(sim: SimSlotInfo, root: RootRead) {
-    val missing = if (root is RootRead.Ok) "—" else "需要 root"
+    val missing = when (root) {
+        RootRead.Ok -> "—"
+        RootRead.Pending -> "读取中"
+        is RootRead.Failed -> "需要 root"
+    }
     PreferenceGroup("卡槽 ${sim.slot + 1}") {
         InfoRow("SIM 状态", sim.simState)
         InfoRow("IMEI", sim.imei ?: missing)
@@ -134,6 +143,7 @@ private fun SimSection(sim: SimSlotInfo, root: RootRead) {
 private fun RootNote(info: DeviceInfoSnapshot) {
     val colors = MaterialTheme.colorScheme
     val text = when (val root = info.root) {
+        RootRead.Pending -> return
         RootRead.Ok -> if (info.rootErrors.isEmpty()) "IMEI、IMSI、ICCID 等由 root 读取。"
         else "IMEI、IMSI、ICCID 等由 root 读取，部分接口报错：\n" + info.rootErrors.distinct().joinToString("\n")
         is RootRead.Failed -> "root 读取失败：${root.reason}。Android 10 起普通应用读不到 IMEI、IMSI、ICCID。"

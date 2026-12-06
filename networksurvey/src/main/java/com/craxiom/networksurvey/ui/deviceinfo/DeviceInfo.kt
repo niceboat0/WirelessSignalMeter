@@ -3,7 +3,6 @@ package com.craxiom.networksurvey.ui.deviceinfo
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
-import android.os.SystemClock
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import com.craxiom.networksurvey.deviceinfo.PrivilegedPhoneInfo
@@ -11,8 +10,6 @@ import com.craxiom.networksurvey.util.DeviceSoc
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 /** One SIM slot. Identifiers stay null when neither the public API nor root returned them. */
 internal data class SimSlotInfo(
@@ -54,6 +51,7 @@ internal data class PhoneInfo(
 )
 
 internal sealed interface RootRead {
+    data object Pending : RootRead
     data object Ok : RootRead
     data class Failed(val reason: String) : RootRead
 }
@@ -90,7 +88,8 @@ internal object PrivilegedOutputParser {
                 key.startsWith("error.") -> errors += "${key.removePrefix("error.")}: $value"
                 else -> slotKey.matchEntire(key)?.let { match ->
                     if (value.isNotEmpty()) {
-                        slots.getOrPut(match.groupValues[1].toInt()) { mutableMapOf() }[match.groupValues[2]] = value
+                        val slot = match.groupValues[1].toIntOrNull()?.takeIf { it in 0..7 }
+                        if (slot != null) slots.getOrPut(slot) { mutableMapOf() }[match.groupValues[2]] = value
                     }
                 }
             }
@@ -100,10 +99,15 @@ internal object PrivilegedOutputParser {
 }
 
 internal object DeviceInfoReader {
-    private const val ROOT_TIMEOUT_MS = 10_000L
+    internal fun readPublic(context: Context): DeviceInfoSnapshot = DeviceInfoSnapshot(
+        phoneInfo(),
+        publicSims(safeRead { context.getSystemService(TelephonyManager::class.java) },
+            safeRead { context.getSystemService(SubscriptionManager::class.java) }),
+        RootRead.Pending,
+    )
 
-    suspend fun read(context: Context): DeviceInfoSnapshot = withContext(Dispatchers.IO) {
-        val sims = publicSims(context)
+    suspend fun read(context: Context, initial: DeviceInfoSnapshot): DeviceInfoSnapshot = withContext(Dispatchers.IO) {
+        val sims = initial.sims
         val apk = context.applicationInfo.sourceDir
         val (root, output) = runPrivileged(apk, sims)
         val merged = if (output == null) sims else sims.map { sim ->
@@ -117,7 +121,7 @@ internal object DeviceInfoReader {
                 msisdn = values["msisdn"] ?: sim.msisdn,
             )
         }
-        DeviceInfoSnapshot(phoneInfo(), merged, root, output?.errors.orEmpty())
+        initial.copy(sims = merged, root = root, rootErrors = output?.errors.orEmpty())
     }
 
     private fun phoneInfo() = PhoneInfo(
@@ -127,49 +131,46 @@ internal object DeviceInfoReader {
         device = Build.DEVICE,
         product = Build.PRODUCT,
         hardware = Build.HARDWARE,
-        soc = DeviceSoc.model,
+        soc = safeRead { DeviceSoc.model }.orEmpty(),
         android = "${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）",
         securityPatch = Build.VERSION.SECURITY_PATCH,
         buildId = Build.DISPLAY,
         incremental = Build.VERSION.INCREMENTAL,
         fingerprint = Build.FINGERPRINT,
         kernel = System.getProperty("os.version").orEmpty(),
-        baseband = Build.getRadioVersion().orEmpty(),
+        baseband = safeRead { Build.getRadioVersion() }.orEmpty(),
         bootloader = Build.BOOTLOADER,
     )
 
     @SuppressLint("MissingPermission")
-    private fun publicSims(context: Context): List<SimSlotInfo> {
-        val telephony = context.getSystemService(TelephonyManager::class.java) ?: return emptyList()
-        val subscriptions = context.getSystemService(SubscriptionManager::class.java)
-        val active = try {
-            subscriptions?.activeSubscriptionInfoList.orEmpty()
-        } catch (_: SecurityException) {
-            emptyList()
-        }
-        val slotCount = maxOf(telephony.activeModemCount, (active.maxOfOrNull { it.simSlotIndex } ?: -1) + 1)
+    internal fun publicSims(telephony: TelephonyManager?, subscriptions: SubscriptionManager?): List<SimSlotInfo> {
+        if (telephony == null) return emptyList()
+        val active = safeRead { subscriptions?.activeSubscriptionInfoList }.orEmpty()
+            .filter { safeRead { it.simSlotIndex }?.let { slot -> slot in 0..7 } == true }
+        val reported = safeRead { telephony.activeModemCount } ?: safeRead { telephony.phoneCount } ?: 0
+        val slotCount = maxOf(reported, (active.maxOfOrNull { it.simSlotIndex } ?: -1) + 1).coerceIn(0, 8)
         return (0 until slotCount).map { slot ->
             val info = active.firstOrNull { it.simSlotIndex == slot }
             val simState = simStateName(runCatching { telephony.getSimState(slot) }.getOrDefault(TelephonyManager.SIM_STATE_UNKNOWN))
             if (info == null) {
                 SimSlotInfo(slot, null, simState, imei = publicImei(telephony, slot))
             } else {
-                val scoped = telephony.createForSubscriptionId(info.subscriptionId)
+                val scoped = safeRead { telephony.createForSubscriptionId(info.subscriptionId) }
                 SimSlotInfo(
                     slot = slot,
                     subscriptionId = info.subscriptionId,
                     simState = simState,
-                    carrierName = info.carrierName?.toString().orEmpty(),
-                    displayName = info.displayName?.toString().orEmpty(),
-                    mcc = info.mccString.orEmpty(),
-                    mnc = info.mncString.orEmpty(),
-                    countryIso = info.countryIso.orEmpty().uppercase(),
-                    registeredPlmn = scoped.networkOperator.orEmpty(),
-                    registeredOperator = scoped.networkOperatorName.orEmpty(),
-                    dataNetwork = runCatching { networkTypeName(scoped.dataNetworkType) }.getOrDefault(""),
+                    carrierName = safeRead { info.carrierName?.toString() }.orEmpty(),
+                    displayName = safeRead { info.displayName?.toString() }.orEmpty(),
+                    mcc = safeRead { info.mccString }.orEmpty(),
+                    mnc = safeRead { info.mncString }.orEmpty(),
+                    countryIso = safeRead { info.countryIso }.orEmpty().uppercase(),
+                    registeredPlmn = safeRead { scoped?.networkOperator }.orEmpty(),
+                    registeredOperator = safeRead { scoped?.networkOperatorName }.orEmpty(),
+                    dataNetwork = safeRead { scoped?.dataNetworkType?.let(::networkTypeName) }.orEmpty(),
                     imei = publicImei(telephony, slot),
-                    imsi = runCatching { scoped.subscriberId }.getOrNull()?.takeIf { it.isNotBlank() },
-                    iccid = info.iccId?.takeIf { it.isNotBlank() },
+                    imsi = safeRead { scoped?.subscriberId }?.takeIf { it.isNotBlank() },
+                    iccid = safeRead { info.iccId }?.takeIf { it.isNotBlank() },
                 )
             }
         }
@@ -178,36 +179,15 @@ internal object DeviceInfoReader {
     /** Only privileged or carrier apps get these on Android 10+; root fills them in. */
     @SuppressLint("MissingPermission", "HardwareIds")
     private fun publicImei(telephony: TelephonyManager, slot: Int): String? =
-        runCatching { telephony.getImei(slot) }.getOrNull()?.takeIf { it.isNotBlank() }
+        safeRead { telephony.getImei(slot) }?.takeIf { it.isNotBlank() }
 
-    private fun runPrivileged(apk: String, sims: List<SimSlotInfo>): Pair<RootRead, PrivilegedOutput?> {
+    private suspend fun runPrivileged(apk: String, sims: List<SimSlotInfo>): Pair<RootRead, PrivilegedOutput?> {
         if (sims.isEmpty()) return RootRead.Failed("没有 SIM 卡槽") to null
         if (!File(apk).isFile) return RootRead.Failed("找不到安装包") to null
         val targets = sims.joinToString(" ") { "${it.slot}:${it.subscriptionId ?: -1}" }
         val command = "CLASSPATH=${quote(apk)} exec app_process /system/bin " +
             "${PrivilegedPhoneInfo::class.java.name} $targets"
-        val process = try {
-            ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-        } catch (_: IOException) {
-            return RootRead.Failed("没有 root") to null
-        }
-        val started = SystemClock.elapsedRealtime()
-        val text = StringBuilder()
-        val reader = Thread {
-            runCatching { process.inputStream.bufferedReader().forEachLine { if (text.length < 16_000) text.appendLine(it) } }
-        }.apply { isDaemon = true; start() }
-        val finished = process.waitFor(ROOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        if (!finished) {
-            process.destroyForcibly()
-            return RootRead.Failed("root 读取超时") to null
-        }
-        reader.join(maxOf(0L, ROOT_TIMEOUT_MS - (SystemClock.elapsedRealtime() - started)))
-        val output = PrivilegedOutputParser.parse(text.toString())
-        if (output.uid == null) {
-            val reason = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
-            return RootRead.Failed(reason?.take(120) ?: "root 被拒绝（退出码 ${process.exitValue()}）") to null
-        }
-        return RootRead.Ok to output
+        return PrivilegedPhoneReader().read(command)
     }
 
     private fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
@@ -238,4 +218,10 @@ internal object DeviceInfoReader {
         TelephonyManager.NETWORK_TYPE_UNKNOWN -> "无"
         else -> "类型 $type"
     }
+}
+
+private inline fun <T> safeRead(block: () -> T): T? = try {
+    block()
+} catch (_: RuntimeException) {
+    null
 }
