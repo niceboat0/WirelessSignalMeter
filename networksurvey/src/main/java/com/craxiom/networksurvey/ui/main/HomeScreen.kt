@@ -195,6 +195,9 @@ fun HomeScreen(
                                 onNavigateToAcknowledgments = { mainNavController.navigate(NavOption.Acknowledgments.name) },
                                 onNavigateToEngParams = { mainNavController.navigate(NavDrawerOption.EngineeringParams.name) },
                                 onNavigateToTheme = { mainNavController.navigate(NavOption.ColorPalette.name) },
+                                onNavigateToDeviceInfo = {
+                                    mainNavController.navigate(NavOption.DeviceInfo.name) { launchSingleTop = true }
+                                },
                                 bottomContentPadding = bottomPadding,
                                 rootDiag = rootDiag,
                             )
