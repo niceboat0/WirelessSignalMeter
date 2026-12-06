@@ -666,13 +666,14 @@ private fun PhysicalScheduling(
     fun samples(suffix: String) = scheduleByCarrier(snapshots, "${prefix}_$suffix", now)
     val dl = samples("dl_sched")
     val ul = samples("ul_sched")
+    val grants = samples("grants")
     val gmTx = samples("ul_tx")
     val pdsch = samples("pdsch")
     val csi = samples("csf")
     val demapper = samples("rank")
     val layersLabel = stringResource(R.string.diag_mimo_layers)
     val retxLabel = stringResource(R.string.diag_retransmission)
-    val carriers = (dl.keys + ul.keys + gmTx.keys + pdsch.keys + csi.keys + 0).sorted()
+    val carriers = (dl.keys + ul.keys + grants.keys + gmTx.keys + pdsch.keys + csi.keys + 0).sorted()
     var selected by rememberSaveable(rat) { mutableStateOf(0) }
     val cc = selected.takeIf { it in carriers } ?: carriers.firstOrNull() ?: 0
     val up = ul[cc]?.data
@@ -681,11 +682,6 @@ private fun PhysicalScheduling(
     val feedback = csi[cc]?.data
     // 0xB126 demapper reports the true serving-cell rank and the TX/RX chain count.
     val antenna = demapper[cc]?.data
-    fun transportBlocksPerSecond(carrier: JSONObject?): String {
-        val blocks = carrier?.number("tb")?.takeIf { it >= 0 } ?: return SIGNAL_UNAVAILABLE
-        val ms = carrier?.number("dt_ms")?.takeIf { it > 0 } ?: return SIGNAL_UNAVAILABLE
-        return String.format(Locale.ROOT, "%.1f", 1000 * blocks / ms)
-    }
     // 0xB126 rank window (mean over one second) with the UL CSF rank as fallback.
     val rankSample = antenna?.optDouble("rank_avg", Double.NaN)?.takeIf { it.isFinite() }
     val mimoText = antenna?.let { a ->
@@ -710,13 +706,15 @@ private fun PhysicalScheduling(
                 rankSample?.let { String.format(Locale.ROOT, "%.1f", it) }.signalDisplayValue()),
         DirectionRow("MCS", (if (nr) up else ulTx).signalValue("mcs_avg"), down.signalValue("mcs_avg")),
         DirectionRow("RBs", up.signalValue("rb_avg"), down.signalValue("rb_avg")),
+        DirectionRow("RB/s", up.scheduledRbPerSecond().rbText(), down.scheduledRbPerSecond().rbText()),
         DirectionRow("Modulation", up.signalValue("mod"), down.signalValue("mod")),
         DirectionRow(layersLabel, up.signalValue("layers_avg"), down.signalValue("layers_avg")),
         DirectionRow("TX / RX", dl = mimoText.signalDisplayValue()),
         DirectionRow(stringResource(R.string.diag_mimo_tx_mode),
             if (nr) up.signalValue("tx_mode") else SIGNAL_UNAVAILABLE,
             if (nr) SIGNAL_UNAVAILABLE else feedback.signalValue("tx_mode")),
-        DirectionRow("TB/s", transportBlocksPerSecond(up), transportBlocksPerSecond(down)),
+        DirectionRow("Grant/s", grants[cc]?.data.grantsPerSecond("ul_grants").grantText(),
+            grants[cc]?.data.grantsPerSecond("dl_grants").grantText()),
         DirectionRow("BLER", dl = (down?.number("bler_pct") ?: pdsch[cc]?.data?.number("bler_pct"))
             ?.let { "$it%" }.signalDisplayValue()),
     ) + (if (nr) listOf(

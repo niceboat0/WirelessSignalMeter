@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import org.json.JSONObject
 
 /** Logical pixel size of the blank sheet used when no floor-plan image is imported. */
 internal const val CQT_BLANK_WIDTH_PX = 1_000
@@ -28,6 +29,11 @@ internal data class CqtFloorPlan(
     val widthPx: Int,
     val heightPx: Int,
     val sourceName: String?,
+    val floorId: String = "floor-1",
+    val floorName: String = "",
+    val building: String = "",
+    val metersPerPixel: Double? = null,
+    val revision: Int = 1,
 ) {
     companion object {
         fun blank() = CqtFloorPlan(CqtFloorKind.BLANK, CQT_BLANK_WIDTH_PX, CQT_BLANK_HEIGHT_PX, null)
@@ -51,6 +57,8 @@ internal data class CqtCanvasPoint(
     val clockId: String,
     val taskId: String,
     val gnss: RecordedFix?,
+    val floorId: String = "floor-1",
+    val floorRevision: Int = 1,
 ) {
     fun fits(plan: CqtFloorPlan): Boolean =
         canvasWidthPx == plan.widthPx && canvasHeightPx == plan.heightPx &&
@@ -158,7 +166,7 @@ internal fun floorSourceName(raw: String?): String? {
 internal class CqtFloorPlanLibrary(private val directory: File) {
     fun recall(taskId: String): StoredCqtFloor {
         val meta = readMeta(taskId) ?: return StoredCqtFloor(CqtFloorPlan.blank(), null)
-        if (meta.kind != CqtFloorKind.IMAGE) return StoredCqtFloor(CqtFloorPlan.blank(), null)
+        if (meta.kind != CqtFloorKind.IMAGE) return StoredCqtFloor(meta, null)
         val image = imageFile(taskId)
         if (!image.isFile || image.length() <= 0L || image.length() > CQT_FLOOR_IMAGE_MAX_BYTES) {
             return StoredCqtFloor(CqtFloorPlan.blank(), null)
@@ -171,6 +179,13 @@ internal class CqtFloorPlanLibrary(private val directory: File) {
         require(taskId.isNotBlank())
         metaFile(taskId).delete()
         imageFile(taskId).delete()
+    }
+
+    fun saveMetadata(taskId: String, plan: CqtFloorPlan) {
+        require(plan.floorId.matches(Regex("[A-Za-z0-9_-]{1,80}")) && plan.revision > 0)
+        require(plan.metersPerPixel == null || plan.metersPerPixel.isFinite() && plan.metersPerPixel > 0)
+        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Unable to store floor metadata")
+        com.craxiom.networksurvey.db.atomicDatasetText(metaFile(taskId), plan.toJson().toString())
     }
 
     fun saveImage(taskId: String, sourceName: String?, widthPx: Int, heightPx: Int, bytes: ByteArray): CqtFloorPlan {
@@ -187,14 +202,7 @@ internal class CqtFloorPlanLibrary(private val directory: File) {
         image.writeBytes(bytes)
         val plan = CqtFloorPlan(CqtFloorKind.IMAGE, widthPx, heightPx, floorSourceName(sourceName))
         try {
-            meta.writeText(buildString {
-                append("{\"kind\":\"image\"")
-                append(",\"width_px\":").append(widthPx)
-                append(",\"height_px\":").append(heightPx)
-                append(",\"source_name\":")
-                append(if (plan.sourceName == null) "null" else jsonString(plan.sourceName))
-                append("}\n")
-            })
+            saveMetadata(taskId, plan)
         } catch (error: IOException) {
             image.delete()
             throw error
@@ -205,14 +213,7 @@ internal class CqtFloorPlanLibrary(private val directory: File) {
     private fun readMeta(taskId: String): CqtFloorPlan? {
         val file = metaFile(taskId)
         if (!file.isFile) return null
-        val text = file.readText()
-        if (!text.contains("\"kind\":\"image\"")) return CqtFloorPlan.blank()
-        val width = Regex("\"width_px\":(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        val height = Regex("\"height_px\":(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        if (width !in 1..CQT_FLOOR_MAX_EDGE_PX || height !in 1..CQT_FLOOR_MAX_EDGE_PX) return null
-        val name = Regex("\"source_name\":\"((?:\\\\.|[^\"\\\\])*)\"").find(text)?.groupValues?.get(1)
-            ?.let(::unescapeFloorName)
-        return CqtFloorPlan(CqtFloorKind.IMAGE, width, height, floorSourceName(name))
+        return runCatching { cqtFloorFromJson(JSONObject(file.readText())) }.getOrNull()
     }
 
     private fun metaFile(taskId: String) = File(directory, "${sanitizeTaskId(taskId)}.json")
@@ -252,7 +253,7 @@ internal object CqtFloorMarks {
         sessionActive.value = false
     }
 
-    fun canReplaceFloor(): Boolean = !sessionActive.value || points.value.isEmpty()
+    fun canReplaceFloor(): Boolean = true
 
     /** Drop on-screen dots after the base map changes and the segment is no longer open. */
     fun noteFloorEdited() {
@@ -261,7 +262,7 @@ internal object CqtFloorMarks {
 
     fun mark(point: CqtCanvasPoint): Boolean {
         val ok = onMark?.invoke(point) == true
-        if (ok) points.value = points.value + point
+        if (ok) points.value = points.value + point.copy(floorId = floor.value.floorId, floorRevision = floor.value.revision)
         return ok
     }
 
@@ -274,9 +275,23 @@ internal object CqtFloorMarks {
     fun replaceFloor(plan: CqtFloorPlan, image: ByteArray?): Boolean {
         val callback = onReplaceFloor ?: return !sessionActive.value
         val ok = callback(plan, image)
-        if (ok) floor.value = plan
+        if (ok) { floor.value = plan; points.value = emptyList() }
         return ok
     }
+}
+
+internal fun CqtFloorPlan.toJson(): JSONObject = JSONObject().put("kind", if (kind == CqtFloorKind.IMAGE) "image" else "blank")
+    .put("width_px", widthPx).put("height_px", heightPx).put("source_name", sourceName ?: JSONObject.NULL)
+    .put("floor_id", floorId).put("floor_name", floorName).put("building", building)
+    .put("meters_per_pixel", metersPerPixel ?: JSONObject.NULL).put("revision", revision)
+
+internal fun cqtFloorFromJson(value: JSONObject): CqtFloorPlan {
+    val width = value.getInt("width_px"); val height = value.getInt("height_px")
+    require(width in 1..CQT_FLOOR_MAX_EDGE_PX && height in 1..CQT_FLOOR_MAX_EDGE_PX)
+    return CqtFloorPlan(if (value.optString("kind") == "image") CqtFloorKind.IMAGE else CqtFloorKind.BLANK,
+        width, height, value.optString("source_name").takeIf { it.isNotBlank() && it != "null" },
+        value.optString("floor_id", "floor-1"), value.optString("floor_name"), value.optString("building"),
+        value.optDouble("meters_per_pixel").takeIf { it.isFinite() && it > 0 }, value.optInt("revision", 1))
 }
 
 /** Keep a location sidecar only when the air-interface segment itself is kept. */

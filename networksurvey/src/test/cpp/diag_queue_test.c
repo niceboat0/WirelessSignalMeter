@@ -64,6 +64,8 @@ static int run_queue_tests(void) {
     CHECK(diag_code_priority(0xB868) == DIAG_PRIO_LOW);
     CHECK(diag_code_priority(0xB881) == DIAG_PRIO_LOW);
     CHECK(diag_code_priority(0xB887) == DIAG_PRIO_LOW);
+    CHECK(diag_code_lane(0xB16C) == DIAG_LANE_LOW && !diag_code_coalesce(0xB16C));
+    CHECK(diag_code_lane(0xB885) == DIAG_LANE_LOW && !diag_code_coalesce(0xB885));
     /* Cumulative counters collapse to the newest frame. Samples and signalling do not. */
     CHECK(diag_code_coalesce(0xB888) && diag_code_lane(0xB888) == DIAG_LANE_COALESCE);
     CHECK(diag_code_coalesce(0xB842) && diag_code_coalesce(0xB860));

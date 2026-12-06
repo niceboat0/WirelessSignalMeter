@@ -11,6 +11,7 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.Locale
+import org.json.JSONObject
 import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.sin
@@ -79,6 +80,31 @@ internal fun MapPointRecord.toRoadSample(): RoadSample? {
         taskId, missionId, subscriptionId.takeIf { it >= 0 }, elapsedRealtimeMs.takeIf { it > 0 },
         clockId, locationAgeMs.takeIf { it >= 0 }, locationAccuracyM.toDouble().takeIf { it >= 0 }, locationProvider,
     )
+}
+
+internal fun JSONObject.toReplayRoadSample(taskId: String): RoadSample? {
+    val latitude = optDouble("latitude", Double.NaN)
+    val longitude = optDouble("longitude", Double.NaN)
+    val time = optLong("time_ms", -1)
+    if (!validRoadCoordinate(latitude, longitude) || time <= 0) return null
+    fun nullableDouble(key: String) = opt(key).takeUnless { it == JSONObject.NULL }?.toString()?.toDoubleOrNull()
+    fun nullableLong(key: String) = opt(key).takeUnless { it == JSONObject.NULL }?.toString()?.toLongOrNull()
+    fun nullableInt(key: String) = nullableLong(key)?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
+    val mcc = nullableInt("mcc")
+    val mnc = nullableInt("mnc")
+    return RoadSample(time, latitude, longitude,
+        nullableDouble("rsrp_dbm")?.inRange(-160.0, -20.0),
+        nullableDouble("sinr_db")?.inRange(-40.0, 50.0),
+        nullableDouble("rsrq_db")?.inRange(-45.0, 10.0),
+        roadRat(optString("rat").ifBlank { optString("net_type") }),
+        nullableInt("pci")?.takeIf { it in 0..1007 },
+        nullableInt("arfcn")?.takeIf { it in 0..3_279_165 },
+        normalizePlmn(optString("plmn").takeIf(String::isNotBlank) ?: if (mcc != null && mnc != null) "$mcc-$mnc" else null),
+        nullableInt("sim_slot")?.takeIf { it >= 0 }, nullableLong("cell_id"), nullableInt("gnb_id"),
+        nullableInt("tac"), taskId, optString("mission_id").takeIf(String::isNotBlank),
+        nullableInt("subscription_id")?.takeIf { it >= 0 }, nullableLong("elapsed_ms"),
+        optString("clock_id").takeIf(String::isNotBlank), nullableLong("location_age_ms"),
+        nullableDouble("location_accuracy_m"), optString("location_provider").takeIf(String::isNotBlank))
 }
 
 internal fun roadTracks(samples: List<RoadSample>): List<RoadTrack> = buildList {
