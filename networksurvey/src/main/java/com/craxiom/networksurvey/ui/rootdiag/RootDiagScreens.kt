@@ -146,6 +146,7 @@ private val fieldLabels = mapOf(
     "dnn" to "DNN", "apn" to "APN", "qci" to "QCI", "5qi" to "5QI", "qfi" to "QFI",
     "ch" to "Channel", "msg" to "Message", "dir" to "Direction", "len" to "Length (bytes)",
     "psi" to "PDU session ID", "ebi" to "EPS bearer ID", "linked_ebi" to "Linked bearer ID",
+    "release" to "Release kind", "reject" to "Reject kind",
     "pti" to "Procedure transaction ID", "ngksi" to "ngKSI", "ksi" to "KSI",
     "registration_type" to "Registration type", "registration_result" to "Registration result",
     "attach_type" to "Attach type", "attach_result" to "Attach result",
@@ -419,6 +420,10 @@ private fun processEventTitle(key: String): String = stringResource(when (key) {
     "bearer_activation_request" -> R.string.diag_pe_bearer_activation_request
     "dedicated_bearer_request" -> R.string.diag_pe_dedicated_bearer_request
     "bearer_release" -> R.string.diag_pe_bearer_release
+    "pdu_session_establishment_rejected" -> R.string.diag_pe_pdu_session_establishment_rejected
+    "pdu_session_modification_rejected" -> R.string.diag_pe_pdu_session_modification_rejected
+    "bearer_activation_rejected" -> R.string.diag_pe_bearer_activation_rejected
+    "dedicated_bearer_rejected" -> R.string.diag_pe_dedicated_bearer_rejected
     "call_attempt" -> R.string.diag_pe_call_attempt
     "call_progress" -> R.string.diag_pe_call_progress
     "call_alerting" -> R.string.diag_pe_call_alerting
@@ -443,6 +448,7 @@ private fun processPhaseLabel(phase: String): String = stringResource(when (phas
     "success" -> R.string.diag_phase_success
     "failure" -> R.string.diag_phase_failure
     "release" -> R.string.diag_phase_release
+    "release_abnormal" -> R.string.diag_phase_release_abnormal
     "state" -> R.string.diag_phase_state
     "loss" -> R.string.diag_phase_loss
     "start" -> R.string.diag_phase_start
@@ -513,6 +519,8 @@ private fun processNonClaim(key: String): String = stringResource(when (key) {
     "result_without_request" -> R.string.diag_nc_result_without_request
     "bye_abnormal_is_heuristic" -> R.string.diag_nc_bye_abnormal_is_heuristic
     "not_a_success_rate" -> R.string.diag_nc_not_a_success_rate
+    "reject_is_a_single_result" -> R.string.diag_nc_reject_is_a_single_result
+    "abnormal_release_is_not_a_drop" -> R.string.diag_nc_abnormal_release_is_not_a_drop
     DiagEventSemantics.NC_MODEM_REPORT -> R.string.diag_nc_diag_event_is_modem_report
     DiagEventSemantics.NC_END_IS_NOT_SUCCESS -> R.string.diag_nc_diag_event_end_is_not_success
     DiagEventSemantics.NC_OOS_IS_MODEM_STATE -> R.string.diag_nc_oos_is_modem_state
