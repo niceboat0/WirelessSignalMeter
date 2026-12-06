@@ -89,6 +89,19 @@ class ThresholdMonitorTest {
     }
 
     @Test
+    fun recoveredPeriodRequiresANewFullBadStreakBeforeReopening() {
+        val m = monitor()
+        feedLowPdcp(m, 0L, 11)
+        for (i in 0..10) m.sample(ThresholdRules.NR_PDCP_DL_LOW.key, 5.0, 11_000L + i * 1_000)
+        assertTrue(m.openRules.isEmpty())
+
+        assertTrue(feedLowPdcp(m, 22_000, 10).isEmpty())
+        val reopened = m.sample(ThresholdRules.NR_PDCP_DL_LOW.key, 0.2, 32_000).single()
+        assertEquals("start", reopened.phase)
+        assertEquals(22_000L, reopened.startedAt)
+    }
+
+    @Test
     fun aBadSampleAfterRecoveryStartedKeepsThePeriodOpen() {
         val m = monitor()
         feedLowPdcp(m, 0L, 11)

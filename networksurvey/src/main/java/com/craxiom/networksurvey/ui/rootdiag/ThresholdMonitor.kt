@@ -212,7 +212,7 @@ internal class ThresholdMonitor(val sim: Int, rules: List<ThresholdRule> = Thres
         openPci = null
         openArfcn = null
         samplesInPeriod = 0
-        goodSince = null
+        resetStreak(this)
         return transition
     }
 }
