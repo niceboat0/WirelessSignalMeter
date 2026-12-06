@@ -35,6 +35,10 @@ struct timespec { long long tv_sec, tv_nsec; };
 #define PTHREAD_COND_INITIALIZER 0
 #define CLOCK_REALTIME 0
 #define DCI_OK 1001
+#define EBUSY 16
+#define EINVAL 22
+#define ECANCELED 125
+#define SIGCONT 18
 
 static int g_mu, g_client = 7, g_cur_sim, g_in_rec;
 static int64_t clock_ms = 100;
@@ -43,15 +47,32 @@ static int64_t pkt_now_ms(void) { return clock_ms; }
 static void emit_locked(const char *json) { (void)json; }
 static void elog(const char *format, ...) { (void)format; }
 static int (*p_health)(int, struct diag_dci_health *, int);
+static int g_stop, g_proc, g_dci_client_id, g_dci_client_rc, g_dci_setver_rc, g_dci_stream_rc, g_sim_tags;
+static unsigned g_dci_client_generation;
+static int (*p_reg)(int *, uint16_t *, int, void *);
+static int (*p_rel)(int *);
+static int (*p_setver)(int, int);
+static int (*p_stream)(void (*)(unsigned char *, int), void (*)(unsigned char *, int));
+static int (*p_stream_proc)(int, void (*)(unsigned char *, int), void (*)(unsigned char *, int));
+static void on_log(unsigned char *p, int n) { (void)p; (void)n; }
+static void on_event(unsigned char *p, int n) { (void)p; (void)n; }
+static pthread_mutex_t g_dci_client_mu;
 static atomic_uint g_dci_channel_generation;
-static int collector_depth, request_depth, lock_errors;
+static int collector_depth, request_depth, client_depth, lock_errors;
 static int create_calls, create_result, join_calls, timed_waits;
 static void pthread_mutex_lock(int *m) {
     if (m == &g_mu) collector_depth++;
+    else if (m == &g_dci_client_mu) client_depth++;
     else request_depth++;
 }
+static int pthread_mutex_trylock(int *m) {
+    if (m != &g_dci_client_mu) { lock_errors++; return EBUSY; }
+    if (client_depth) return EBUSY;
+    client_depth++;
+    return 0;
+}
 static void pthread_mutex_unlock(int *m) {
-    int *depth = m == &g_mu ? &collector_depth : &request_depth;
+    int *depth = m == &g_mu ? &collector_depth : m == &g_dci_client_mu ? &client_depth : &request_depth;
     if (--*depth < 0) lock_errors++;
 }
 static void pthread_cond_signal(int *c) { (void)c; }
@@ -83,6 +104,37 @@ static int pthread_join(int thread, void *result) {
 #include "diag_health_json_under_test.inc"
 #include "diag_health_state_under_test.inc"
 #include "diag_health_worker_under_test.inc"
+#include "diag_health_reregister_under_test.inc"
+
+static int released_calls, registered_calls, version_calls, stream_calls;
+static int release_rc = DCI_OK, register_rc = DCI_OK, version_rc = DCI_OK, stream_rc = DCI_OK;
+static int next_client = 8;
+static int release_client(int *id) {
+    released_calls++;
+    if (client_depth != 1 || collector_depth || request_depth || *id < 0) lock_errors++;
+    *id = -1;
+    return release_rc;
+}
+static int register_client(int *id, uint16_t *list, int proc, void *signal) {
+    registered_calls++;
+    if (client_depth != 1 || collector_depth || request_depth || proc != g_proc ||
+        *list != 0xffff || *(int *)signal != SIGCONT) lock_errors++;
+    *id = next_client;
+    return register_rc;
+}
+static int set_version(int id, int version) {
+    version_calls++;
+    if (client_depth != 1 || collector_depth || id != next_client || version != 1) lock_errors++;
+    return version_rc;
+}
+static int stream_client(int id, void (*log)(unsigned char *, int), void (*event)(unsigned char *, int)) {
+    stream_calls++;
+    if (client_depth != 1 || collector_depth || id != next_client || log != on_log || event != on_event) lock_errors++;
+    return stream_rc;
+}
+static int stream_legacy(void (*log)(unsigned char *, int), void (*event)(unsigned char *, int)) {
+    return stream_client(g_client, log, event);
+}
 
 static void pthread_cond_wait(int *c, int *m) { (void)c; (void)m; g_health_exit = 1; }
 static int contains(const char *line, const char *needle) {
@@ -108,7 +160,7 @@ static int64_t previous_call, shortest_interval;
 
 static int vendor_query(int client, struct diag_dci_health *sample, int peripheral) {
     vendor_calls++;
-    if (collector_depth || request_depth || client != 7 || peripheral != 0 ||
+    if (collector_depth || request_depth || client_depth != 1 || client != 7 || peripheral != 0 ||
         sample->reset_status || sample->log_dropped || sample->event_dropped ||
         sample->log_received || sample->event_received) vendor_errors++;
     if (previous_call) {
@@ -125,6 +177,8 @@ static int vendor_query(int client, struct diag_dci_health *sample, int peripher
         if (!contains(j.b, "\"inflight_ms\":25")) vendor_errors++;
         dci_health_request(DCI_HEALTH_BEFORE_RECOVERY);
         dci_health_request(DCI_HEALTH_AFTER_RECOVERY);
+        int before = released_calls;
+        if (dci_reregister_client() != -EBUSY || released_calls != before || g_client != 7) vendor_errors++;
     }
     *sample = vendor_sample;
     if (--queries_left == 0) g_health_exit = 1;
@@ -151,6 +205,10 @@ HEALTH_EXPORT int test_diag_dci_health(void) {
     CHECK(!create_calls && !g_health_pending && !join_calls);
 
     p_health = vendor_query;
+    p_rel = release_client;
+    p_reg = register_client;
+    p_setver = set_version;
+    p_stream_proc = stream_client;
     g_health.available = 1;
     g_client = -1;
     dci_health_start();
@@ -200,6 +258,44 @@ HEALTH_EXPORT int test_diag_dci_health(void) {
     dci_health_stop();
     dci_health_stop();
     CHECK(join_calls == 1 && !g_health_started && !vendor_errors && !lock_errors);
+
+    /* Exercise the actual production helper, not the lifecycle test's stub. */
+    g_client = g_dci_client_id = 7;
+    g_health.valid = g_sim_tags = 1;
+    release_rc = 1008;
+    CHECK(dci_reregister_client() == 1008);
+    CHECK(g_client == 7 && g_dci_client_id == 7 && !registered_calls && g_health.valid);
+    CHECK(!client_depth && !g_dci_client_generation);
+    release_rc = DCI_OK;
+    register_rc = 1009;
+    CHECK(dci_reregister_client() == 1009);
+    CHECK(g_client == -1 && g_dci_client_id == -1 && !g_health.valid && !g_sim_tags);
+    CHECK(g_dci_client_generation == 1 && !version_calls && !stream_calls && !client_depth);
+    register_rc = DCI_OK;
+    next_client = -1;
+    CHECK(dci_reregister_client() == -EINVAL && g_client == -1 && !stream_calls && !client_depth);
+    next_client = 8;
+    stream_rc = 1010;
+    CHECK(dci_reregister_client() == 1010 && g_client == 8 && g_dci_stream_rc == 1010);
+    CHECK(g_sim_tags && !client_depth && version_calls == 1 && stream_calls == 1);
+    stream_rc = DCI_OK;
+    p_stream_proc = NULL;
+    p_stream = stream_legacy;
+    p_setver = NULL;
+    g_health.valid = 1;
+    CHECK(dci_reregister_client() == DCI_OK && g_client == 8 && !g_health.valid);
+    CHECK(!g_sim_tags && g_dci_setver_rc == -2 && !client_depth);
+    p_setver = set_version;
+    version_rc = 1008;
+    CHECK(dci_reregister_client() == DCI_OK && !g_sim_tags && g_dci_setver_rc == 1008);
+    CHECK(!client_depth && g_client == 8);
+    int released_before = released_calls;
+    g_stop = 1;
+    CHECK(dci_reregister_client() == -ECANCELED && released_before == released_calls && !client_depth);
+    g_stop = 0;
+    p_reg = NULL;
+    CHECK(dci_reregister_client() == -2 && released_before == released_calls && !client_depth);
+    CHECK(!lock_errors && !collector_depth && !request_depth);
     return 0;
 }
 
