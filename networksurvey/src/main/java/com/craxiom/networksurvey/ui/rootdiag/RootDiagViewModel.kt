@@ -2343,6 +2343,14 @@ class RootDiagViewModel internal constructor(
                         }
                     }
                 }
+                /* A rejected establishment leaves no session, so the stored
+                   session picture must not outlive it. A rejected modification
+                   keeps the session that is already up. */
+                "nas_reject" -> if (value.optString("reject") == "establishment") {
+                    val session = value.optString("psi", value.optString("ebi"))
+                    lastConfiguration.remove("nas_pdu:$scope:$session")
+                    lastConfiguration.remove("nas_qos:$scope:$session")
+                }
                 "nas_pdu", "nas_qos" -> {
                     val session = value.optString("psi", value.optString("ebi"))
                     val key = "${record.type}:$scope:$session"
@@ -3405,7 +3413,8 @@ class RootDiagViewModel internal constructor(
             "lte_rank", "lte_ca", "ims_media", "lte_grants", "nr_grants",
         )
         val processObservationTypes =
-            setOf("rrc", "nas", "sip", "nr_rach", "lte_rach", "cell_change", "nas_pdu", "nas_qos", "nas_release")
+            setOf("rrc", "nas", "sip", "nr_rach", "lte_rach", "cell_change", "nas_pdu", "nas_qos", "nas_release",
+                "nas_reject")
         val signalingTypes = setOf(
             "rrc", "nas", "nas_pdu", "nas_qos", "nas_mm", "nas_release", "sip", "event", "nr_rach", "lte_rach",
             "ims_call", "ims_reg", "ims_session", "ims_reg_log", "ims_state", "cell_change",

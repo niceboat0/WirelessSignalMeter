@@ -494,6 +494,7 @@
     <string name="diag_phase_success">成功</string>
     <string name="diag_phase_failure">失败</string>
     <string name="diag_phase_release">释放</string>
+    <string name="diag_phase_release_abnormal">异常释放</string>
     <string name="diag_phase_state">状态</string>
     <string name="diag_phase_loss">失去服务</string>
     <string name="diag_phase_start">开始</string>
@@ -575,6 +576,10 @@
     <string name="diag_pe_bearer_activation_request">默认承载激活请求</string>
     <string name="diag_pe_dedicated_bearer_request">专用承载激活请求</string>
     <string name="diag_pe_bearer_release">承载释放</string>
+    <string name="diag_pe_pdu_session_establishment_rejected">PDU 会话建立被拒绝</string>
+    <string name="diag_pe_pdu_session_modification_rejected">PDU 会话修改被拒绝</string>
+    <string name="diag_pe_bearer_activation_rejected">默认承载激活被拒绝</string>
+    <string name="diag_pe_dedicated_bearer_rejected">专用承载激活被拒绝</string>
     <string name="diag_pe_call_attempt">呼叫尝试</string>
     <string name="diag_pe_call_progress">呼叫进展</string>
     <string name="diag_pe_call_alerting">呼叫振铃</string>
@@ -611,6 +616,8 @@
     <string name="diag_nc_result_without_request">看到了这个结果，但这条跟踪里没有对应的请求。</string>
     <string name="diag_nc_bye_abnormal_is_heuristic">掉话是根据 SIP Reason 文本做的启发式判断（RTP、超时或若干 cause）。不是运营商掉话计数。</string>
     <string name="diag_nc_not_a_success_rate">这里只记录一次过程，不展示成功率。</string>
+    <string name="diag_nc_reject_is_a_single_result">这是空口上的单次拒绝结果，附带消息里的 cause；本应用没有为该请求建立过程跟踪，因此不统计成功率，也不计为掉线。</string>
+    <string name="diag_nc_abnormal_release_is_not_a_drop">释放原因不是常规去激活，说明网络因其他原因结束了会话。这不等于掉话，也不计入任何掉线率。</string>
     <string name="diag_nc_diag_event_is_modem_report">这是基带上报，不是空口消息，不计入过程成功率或失败率。</string>
     <string name="diag_nc_diag_event_end_is_not_success">结束上报只说明源侧流程结束，不能证明目标网络已接入成功。</string>
     <string name="diag_nc_oos_is_modem_state">无服务是基带状态上报，可能短暂且自行恢复，不等于掉线次数。</string>

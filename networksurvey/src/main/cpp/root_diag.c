@@ -6140,13 +6140,26 @@ static double ambr_mbps(const uint8_t *field) {
  * Complete (0xD4), which previously emitted 4 identical nas_release events.
  * Cleared on fresh session establishment (0xC2 / 0xC1 / 0xC5). */
 static int64_t g_last_nas_release_ms[2][DIAG_SIM_STATES][16];
-static void emit_nas_release(int nr, int id) {
+static void emit_nas_release(int nr, int id, int cause, const char *kind) {
     int64_t now = mono_ms();
     int64_t *last = (id >= 0 && id < 16) ? &g_last_nas_release_ms[nr ? 1 : 0][g_cur_sim][id] : NULL;
     if (last && *last && now >= *last && now - *last < 2000) return;
     if (last) *last = now ? now : 1;
     struct jb j; jb_init(&j, "nas_release");
-    jb_add(&j, ",\"rat\":\"%s\",\"%s\":%d", nr ? "NR" : "LTE", nr ? "psi" : "ebi", id);
+    jb_add(&j, ",\"rat\":\"%s\",\"%s\":%d,\"release\":\"%s\"", nr ? "NR" : "LTE", nr ? "psi" : "ebi", id, kind);
+    /* The cause is on the air and already parsed for the detail tree; carrying
+       it here is what lets the ledger tell a regular deactivation (36 / 0x24)
+       from a network-initiated teardown for some other reason. */
+    if (cause >= 0) jb_add(&j, ",\"cause\":%d", cause);
+    jb_emit(&j);
+}
+
+/* A session or bearer request was rejected. The cause is the message's own
+   cause IE; the reject kinds are stable English tokens the Kotlin ledger maps. */
+static void emit_nas_reject(int nr, int id, const char *reject, int cause) {
+    struct jb j; jb_init(&j, "nas_reject");
+    jb_add(&j, ",\"rat\":\"%s\",\"%s\":%d,\"reject\":\"%s\"", nr ? "NR" : "LTE", nr ? "psi" : "ebi", id, reject);
+    if (cause >= 0) jb_add(&j, ",\"cause\":%d", cause);
     jb_emit(&j);
 }
 static void nr_5gsm(const uint8_t *sm, int n, int dl) {
@@ -6170,10 +6183,21 @@ static void nr_5gsm(const uint8_t *sm, int n, int dl) {
         s->pdu_type = sm[4] & 7;
         s->ssc_mode = (sm[4] >> 4) & 7;
     } else if (mt == 0xcb) p = 4;            /* MODIFICATION COMMAND */
-    else if (mt == 0xd3 || mt == 0xd4) {    /* RELEASE COMMAND / COMPLETE */
+    else if (mt == 0xc3) {                   /* ESTABLISHMENT REJECT */
+        int stale_ims = s->ims;
+        emit_nas_reject(1, psi, "establishment", n >= 5 ? sm[4] : -1);
+        /* A rejected establishment leaves no session on this PSI, so a stale
+           record from an earlier session must not survive it. */
+        memset(s, 0, sizeof(*s));
+        if (stale_ims) update_ims_bearer("ims_pdu");
+        return;
+    } else if (mt == 0xc7) {                 /* MODIFICATION REJECT */
+        emit_nas_reject(1, psi, "modification", n >= 5 ? sm[4] : -1);
+        return;                              /* the existing session stays */
+    } else if (mt == 0xd3 || mt == 0xd4) {   /* RELEASE COMMAND / COMPLETE */
         int had = 0; for (int q = 0; q < 64; q++) if (s->qfi5qi[q] == 1 || s->qfi5qi[q] == 2) had = 1;
         if (s->ims && mt == 0xd3) ims_event(NULL, "ims_pdu_session_release", "");
-        emit_nas_release(1, psi);
+        emit_nas_release(1, psi, mt == 0xd3 && n >= 5 ? sm[4] : -1, mt == 0xd3 ? "command" : "complete");
         memset(s, 0, sizeof(*s));
         update_ims_bearer("ims_pdu");
         if (had) voice_update("NR", 0, 0, "pdu_release");
@@ -6320,9 +6344,16 @@ static void parse_lte_esm_plain(const uint8_t *b, int n, int dl) {
         jb_emit(&j);
         if (qci == 1) voice_update("LTE", 1, 1, "dedicated_bearer");
         else if (qci == 2) { if (!g_voice_on) voice_update("LTE", 1, 2, "dedicated_bearer"); uc_video(1); }
+    } else if (mt == 0xc3 && dl) {              /* ACTIVATE DEFAULT EPS BEARER CONTEXT REJECT */
+        emit_nas_reject(0, ebi, "default_bearer", ml >= 4 ? m[3] : -1);
+        /* The bearer this EBI would have carried was not established. */
+        memset(e, 0, sizeof(*e));
+    } else if (mt == 0xc7 && dl) {              /* ACTIVATE DEDICATED EPS BEARER CONTEXT REJECT */
+        emit_nas_reject(0, ebi, "dedicated_bearer", ml >= 4 ? m[3] : -1);
+        memset(e, 0, sizeof(*e));
     } else if (mt == 0xcd && dl) {
         int q = e->used ? e->qci : 0;
-        emit_nas_release(0, ebi);
+        emit_nas_release(0, ebi, ml >= 4 ? m[3] : -1, "command");
         memset(e, 0, sizeof(*e));
         update_ims_bearer("ims_pdu");
         int still1 = 0, still2 = 0;

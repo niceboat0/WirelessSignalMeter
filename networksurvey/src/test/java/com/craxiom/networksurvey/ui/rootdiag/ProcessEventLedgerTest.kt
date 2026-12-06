@@ -4,6 +4,7 @@ import android.app.Application
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -382,6 +383,106 @@ class ProcessEventLedgerTest {
         assertEquals("process_event", json.getString("type"))
         assertEquals(event.messageIds.single(), json.getJSONArray("message_ids").getLong(0))
         assertTrue(!json.toString().contains("sip:"))
+    }
+
+    @Test
+    fun pduSessionEstablishmentRejectIsAFailureWithItsCause() {
+        val rejected = feed(
+            session("nas_reject", "NR", "psi", 5) {
+                put("reject", "establishment")
+                put("cause", 26)
+            },
+        ).single()
+        assertEquals("pdu_session", rejected.family)
+        assertEquals("failure", rejected.phase)
+        assertEquals("pdu_session_establishment_rejected", rejected.titleKey)
+        assertEquals("establishment_reject", rejected.evidence)
+        assertEquals(26, rejected.cause)
+        assertEquals("PSI 5", rejected.detail)
+        assertEquals("reject_is_a_single_result", rejected.nonClaim)
+    }
+
+    @Test
+    fun pduSessionModificationRejectStaysInTheSessionFamily() {
+        val rejected = feed(
+            session("nas_reject", "NR", "psi", 5) {
+                put("reject", "modification")
+                put("cause", 43)
+            },
+        ).single()
+        assertEquals("pdu_session", rejected.family)
+        assertEquals("failure", rejected.phase)
+        assertEquals("pdu_session_modification_rejected", rejected.titleKey)
+        assertEquals(43, rejected.cause)
+    }
+
+    @Test
+    fun lteBearerRejectsMapToTheErabFamily() {
+        val default = feed(
+            session("nas_reject", "LTE", "ebi", 6) {
+                put("reject", "default_bearer")
+                put("cause", 26)
+            },
+        ).single()
+        assertEquals("erab", default.family)
+        assertEquals("bearer_activation_rejected", default.titleKey)
+        assertEquals("EBI 6", default.detail)
+
+        val dedicated = feed(
+            session("nas_reject", "LTE", "ebi", 7) {
+                put("reject", "dedicated_bearer")
+                put("cause", 43)
+            },
+        ).single()
+        assertEquals("dedicated_bearer_rejected", dedicated.titleKey)
+    }
+
+    @Test
+    fun unknownRejectKindProducesNothing() {
+        assertTrue(feed(session("nas_reject", "NR", "psi", 1) { put("reject", "bogus") }).isEmpty())
+    }
+
+    @Test
+    fun releaseWithRegularDeactivationIsANormalRelease() {
+        val released = feed(
+            session("nas_release", "NR", "psi", 1) {
+                put("release", "command")
+                put("cause", 0x24)
+            },
+        ).single()
+        assertEquals("release", released.phase)
+        assertEquals(36, released.cause)
+        assertEquals("pdu_session_release", released.titleKey)
+        assertEquals("not_a_success_rate", released.nonClaim)
+    }
+
+    @Test
+    fun releaseWithAnotherCauseIsAnAbnormalReleaseNotADrop() {
+        val released = feed(
+            session("nas_release", "NR", "psi", 1) {
+                put("release", "command")
+                put("cause", 26)
+            },
+        ).single()
+        assertEquals("release_abnormal", released.phase)
+        assertEquals(26, released.cause)
+        assertEquals("abnormal_release_is_not_a_drop", released.nonClaim)
+    }
+
+    @Test
+    fun releaseWithoutACauseIsNotClassifiedAsNormalEither() {
+        val noCause = feed(session("nas_release", "NR", "psi", 1)).single()
+        assertEquals("release", noCause.phase)
+        assertNull(noCause.cause)
+        assertEquals("not_a_success_rate", noCause.nonClaim)
+    }
+
+    @Test
+    fun releaseCompleteKeepsTheReleaseTitleButSaysItIsTheComplete() {
+        val complete = feed(session("nas_release", "NR", "psi", 1) { put("release", "complete") }).single()
+        assertEquals("pdu_session_release", complete.titleKey)
+        assertEquals("release_complete", complete.evidence)
+        assertEquals("release", complete.phase)
     }
 
     private fun feed(data: JSONObject): List<ProcessEvent> {
