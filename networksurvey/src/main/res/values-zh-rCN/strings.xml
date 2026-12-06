@@ -106,9 +106,8 @@
     <string name="lock_backup_needed">首次锁频段前需成功读取并备份本机原始频段。</string>
     <string name="lock_network_mode">网络制式</string>
     <string name="lock_radio_info_title">系统手机信息</string>
-    <string name="lock_radio_info_subtitle">用系统自带的手机信息页设置首选网络类型，免 root，高通、MTK、展锐都能用。</string>
     <string name="lock_radio_info_open">打开手机信息</string>
-    <string name="lock_radio_info_missing">这台手机没有系统手机信息页，或被 ROM 屏蔽。可在拨号盘输入 *#*#4636#*#* 试试。</string>
+    <string name="lock_radio_info_missing">系统未开放此手机信息页。可尝试在拨号盘输入 *#*#4636#*#*。</string>
     <string name="lock_mode_auto">自动</string>
     <string name="lock_apply_mode">应用网络制式</string>
     <string name="lock_execution_log">执行记录</string>

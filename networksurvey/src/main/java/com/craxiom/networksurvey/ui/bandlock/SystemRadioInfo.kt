@@ -7,9 +7,8 @@ import android.content.Intent
 
 /**
  * Opens the phone's own "Phone information" (RadioInfo) page, where the
- * preferred network type can be set without root on Qualcomm, MediaTek and
- * Unisoc phones alike (#99). Its location moved between releases and some ROMs
- * remove or protect it, so each known component is tried in turn.
+ * network options may be available without root (#99). Availability and edit
+ * permissions depend on the ROM; try each known component in turn.
  */
 internal object SystemRadioInfo {
     val candidates = listOf(

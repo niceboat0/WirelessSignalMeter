@@ -1,5 +1,6 @@
 package com.craxiom.networksurvey.ui.bandlock
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -95,7 +96,13 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun BandLockScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit, model: BandLockViewModel) {
+internal fun BandLockScreen(
+    rootDiag: RootDiagViewModel,
+    onBack: () -> Unit,
+    model: BandLockViewModel,
+    openRadioInfo: (Context) -> Boolean = { SystemRadioInfo.open(it) },
+) {
+    val context = LocalContext.current
     val state by model.state.collectAsStateWithLifecycle()
     val qmi by model.qmi.collectAsStateWithLifecycle()
     val selectedSim by SimSelection.target.collectAsStateWithLifecycle()
@@ -118,6 +125,7 @@ internal fun BandLockScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit, mod
     val lockScroll = rememberLazyListState()
     val advancedScroll = rememberLazyListState()
     var networkMode by rememberSaveable { mutableStateOf(state.appliedMode ?: LockNetworkMode.Auto) }
+    var radioInfoUnavailable by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.appliedMode) { state.appliedMode?.let { networkMode = it } }
     var lteBands by rememberSaveable { mutableStateOf("") }
     var nrBands by rememberSaveable { mutableStateOf("") }
@@ -458,25 +466,13 @@ internal fun BandLockScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit, mod
                             { pending = BandLockCommand.mode(networkMode); confirmation = "$modeLabel · $modeValue" },
                             Modifier.fillMaxWidth(), enabled = !busy,
                         ) { LockButtonContent(Icons.Rounded.SettingsInputAntenna, modeLabel) }
-                    }
-                }
-                item("radio-info") {
-                    val context = LocalContext.current
-                    var missing by rememberSaveable { mutableStateOf(false) }
-                    LockCard(stringResource(R.string.lock_radio_info_title), Icons.Rounded.Info) {
-                        Text(
-                            stringResource(R.string.lock_radio_info_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Button({ missing = !SystemRadioInfo.open(context) }, Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { radioInfoUnavailable = !openRadioInfo(context) },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                        ) {
                             LockButtonContent(Icons.Rounded.Info, stringResource(R.string.lock_radio_info_open))
                         }
-                        if (missing) Text(
-                            stringResource(R.string.lock_radio_info_missing),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
                     }
                 }
                 item("console") {
@@ -521,6 +517,15 @@ internal fun BandLockScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit, mod
                 }
             }
         }
+    }
+    if (radioInfoUnavailable) AppDialog(
+        show = true,
+        onDismissRequest = { radioInfoUnavailable = false },
+        title = stringResource(R.string.lock_radio_info_title),
+        confirmText = stringResource(android.R.string.ok),
+        onConfirm = { radioInfoUnavailable = false },
+    ) {
+        Text(stringResource(R.string.lock_radio_info_missing))
     }
     pending?.let { action ->
         AppDialog(
