@@ -34,6 +34,7 @@
 #include "sip_sniff.h"
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <sys/system_properties.h>
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -6699,6 +6700,8 @@ static int g_dci_client_rc = -1, g_dci_support_rc = -1, g_dci_stream_rc = -1, g_
 static int g_dci_client_id = -1, g_dci_support_mask = -1;
 static int g_diag_lifecycle_rc = -999;
 static int g_diag_router_restart_rc = -999;
+static const char *g_diag_router_service; /* NULL until a restart was considered; "none" when absent */
+static int g_dci_reregister_rc = -999;
 static int g_live_details_before_first_packet;
 static atomic_int g_diag_recovery_attempts = ATOMIC_VAR_INIT(0);
 static atomic_int g_diag_recovery_last_rc = ATOMIC_VAR_INIT(-2);
@@ -6771,6 +6774,8 @@ static void emit_status_locked(const char *state, int rc) {
     if (g_dci_init_errno) jb_i(&j, "dci_init_errno", g_dci_init_errno);
     if (g_diag_lifecycle_rc != -999) jb_i(&j, "diag_lifecycle_rc", g_diag_lifecycle_rc);
     if (g_diag_router_restart_rc != -999) jb_i(&j, "diag_router_restart_rc", g_diag_router_restart_rc);
+    if (g_diag_router_service) jb_add(&j, ",\"diag_router_service\":\"%s\"", g_diag_router_service);
+    if (g_dci_reregister_rc != -999) jb_i(&j, "dci_reregister_rc", g_dci_reregister_rc);
     if (g_dci_client_rc >= 0) jb_i(&j, "dci_client_rc", g_dci_client_rc);
     if (g_dci_client_id >= 0) jb_i(&j, "dci_client_id", g_dci_client_id);
     if (g_dci_support_rc >= 0) jb_i(&j, "dci_support_rc", g_dci_support_rc);
@@ -7335,15 +7340,35 @@ static int run_diag_router_restart_command(const char *service) {
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -EIO;
 }
 
+/* `setprop ctl.restart X` exits 0 even when init has no service X, so a phone
+ * without a userspace diag-router (kernel /dev/diag) used to look restarted and
+ * the collector stopped itself for nothing (#97). init publishes init.svc.<name>
+ * for every service it knows; restart only a service that exists. */
+static const char *diag_router_service_name(void) {
+#ifdef __ANDROID__
+    static const char *const services[] = { "vendor.diag-router", "diag-router" };
+    for (size_t i = 0; i < sizeof(services) / sizeof(services[0]); i++) {
+        char key[PROP_NAME_MAX], value[PROP_VALUE_MAX];
+        snprintf(key, sizeof(key), "init.svc.%s", services[i]);
+        if (__system_property_get(key, value) > 0) return services[i];
+    }
+    return NULL;
+#else
+    return "vendor.diag-router";
+#endif
+}
+
 static int restart_vendor_diag_router(void) {
     const char *marker = "/data/local/tmp/.wireless-root-diag.router-restart";
+    const char *service = diag_router_service_name();
+    g_diag_router_service = service ? service : "none";
+    if (!service) return -ENOENT;
     struct stat info;
     if (stat(marker, &info) == 0) {
         time_t now = time(NULL);
         if (info.st_mtime > 0 && now >= info.st_mtime && now - info.st_mtime < 45) return 1;
     }
-    int rc = run_diag_router_restart_command("vendor.diag-router");
-    if (rc != 0) rc = run_diag_router_restart_command("diag-router");
+    int rc = run_diag_router_restart_command(service);
     if (rc == 0) {
         int fd = open(marker, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (fd >= 0) {
@@ -7356,9 +7381,36 @@ static int restart_vendor_diag_router(void) {
     return rc;
 }
 
+/* With no router to restart, drop and re-register this process's DCI client
+ * in place instead of restarting the whole collector. Mask worker only; the
+ * caller re-enables the masks on the new client. */
+static int dci_reregister_client(void) {
+    if (!p_reg || !p_rel || (!p_stream && !p_stream_proc)) return -2;
+    if (g_client >= 0) {
+        int id = g_client;
+        int released = p_rel(&id);
+        elog("recovery: diag_release_dci_client -> %d", released);
+        g_client = -1;
+    }
+    int sigtype = SIGCONT; uint16_t list = 0xFFFF; int cid = -1;
+    int rc = p_reg(&cid, &list, g_proc, &sigtype);
+    elog("recovery: diag_register_dci_client -> %d client=%d", rc, cid);
+    if (rc != DCI_OK) return rc;
+    g_client = cid;
+    g_dci_client_id = cid;
+    if (p_setver) {
+        g_dci_setver_rc = p_setver(cid, 1);
+        g_sim_tags = g_dci_setver_rc == DCI_OK;
+    }
+    rc = g_dci_stream_rc = p_stream_proc ? p_stream_proc(cid, on_log, on_event) : p_stream(on_log, on_event);
+    elog("recovery: register dci stream -> %d", rc);
+    return rc;
+}
+
 static void dci_resubscribe_base(int attempt) {
     dci_health_request(DCI_HEALTH_BEFORE_RECOVERY);
     unsigned long callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
+    int reregistered = 0;
     if (diag_router_restart_allowed(attempt, callbacks, atomic_load(&g_dci_channel))) {
         g_diag_router_restart_rc = restart_vendor_diag_router();
         elog("vendor.diag-router restart -> %d", g_diag_router_restart_rc);
@@ -7368,6 +7420,19 @@ static void dci_resubscribe_base(int attempt) {
             pthread_mutex_unlock(&g_mu);
             g_stop = 1;
             return;
+        }
+        if (g_diag_router_restart_rc == -ENOENT) {
+            g_dci_reregister_rc = dci_reregister_client();
+            elog("no diag-router service; re-register DCI client -> %d", g_dci_reregister_rc);
+            if (g_dci_reregister_rc != DCI_OK) {
+                /* Without a client the masks below cannot land; let the app start a fresh collector. */
+                pthread_mutex_lock(&g_mu);
+                emit_status_locked("restarting", 7);
+                pthread_mutex_unlock(&g_mu);
+                g_stop = 1;
+                return;
+            }
+            reregistered = 1;
         }
     }
     struct dci_mask_result result = {0};
@@ -7390,12 +7455,12 @@ static void dci_resubscribe_base(int attempt) {
     jb_add(&j, ",\"reason\":\"no_diag_output\",\"attempt\":%d,\"silent_ms\":%lld,\"callbacks\":%lu"
                ",\"channel\":\"%s\""
                ",\"requested\":%d,\"batch_rc\":%d,\"accepted\":%d,\"result\":\"%s\""
-               ",\"action\":\"resubscribe\",\"restored_scopes\":%u,\"details_accepted\":%d,\"nr_bootstrap_accepted\":%d"
+               ",\"action\":\"%s\",\"restored_scopes\":%u,\"details_accepted\":%d,\"nr_bootstrap_accepted\":%d"
                ",\"event_subscribe_rc\":%d,\"event_accepted\":%d",
            attempt, (long long)silent_ms, callbacks, dci_channel_name(atomic_load(&g_dci_channel)),
            result.count, result.batch_rc, accepted,
            accepted == result.count ? "ok" : accepted ? "partial" : "failed",
-           wanted, g_details_mask.accepted, g_nr_bootstrap_mask.accepted,
+           reregistered ? "reregister" : "resubscribe", wanted, g_details_mask.accepted, g_nr_bootstrap_mask.accepted,
            g_event_subscribe_rc, g_events_accepted);
     jb_emit(&j);
     pthread_mutex_unlock(&g_mu);

@@ -60,6 +60,9 @@ typedef long long ssize_t;
 #define EINTR 4
 #define CLOCK_REALTIME 0
 #define DCI_OK 1001
+#ifndef ENOENT
+#define ENOENT 2
+#endif
 #define N_LIVE_BASE 7
 #define LIVE_MASK_ADD_DETAILS 1
 #define LIVE_MASK_ADD_OPTIONAL 2
@@ -195,6 +198,8 @@ static void dci_enable_nr_bootstrap(void) { nr_bootstrap_calls++; }
 static int g_diag_router_restart_rc, restart_calls, restart_result, restarting_status;
 static int g_event_subscribe_rc, g_events_accepted;
 static int restart_vendor_diag_router(void) { restart_calls++; return restart_result; }
+static int g_dci_reregister_rc, reregister_calls, reregister_result = DCI_OK;
+static int dci_reregister_client(void) { reregister_calls++; return reregister_result; }
 static void elog(const char *format, ...) { (void)format; }
 static void emit_status_locked(const char *state, int rc) {
     if (contains(state, "restarting") && rc == 7) restarting_status++;
@@ -343,6 +348,34 @@ DCI_EXPORT int test_diag_dci(void) {
     atomic_store(&g_dci_channel, DIAG_CHANNEL_UNKNOWN);
     dci_resubscribe_base(2);
     CHECK(restart_calls == 2 && !g_stop && base_calls == previous_base_calls + 2);
+    /* #97: no diag-router service (kernel /dev/diag). Re-register the DCI client
+     * in place and restore the masks instead of stopping the collector. */
+    atomic_store(&g_dci_callbacks, 0);
+    atomic_store(&g_diag_recovery_callbacks, 0);
+    restart_result = -ENOENT;
+    previous_base_calls = base_calls;
+    int previous_restarting = restarting_status;
+    emitted_count = 0;
+    dci_resubscribe_base(1);
+    CHECK(reregister_calls == 1 && g_dci_reregister_rc == DCI_OK && !g_stop);
+    CHECK(base_calls == previous_base_calls + 1 && restarting_status == previous_restarting);
+    CHECK(contains(emitted[0], "\"action\":\"reregister\""));
+    /* Attempt 2 never restarts or re-registers; it only resubscribes. */
+    emitted_count = 0;
+    dci_resubscribe_base(2);
+    CHECK(reregister_calls == 1 && base_calls == previous_base_calls + 2);
+    CHECK(contains(emitted[0], "\"action\":\"resubscribe\""));
+    /* A failed re-registration hands over to a fresh collector. */
+    reregister_result = 1001 + 1;
+    previous_base_calls = base_calls;
+    dci_resubscribe_base(1);
+    CHECK(reregister_calls == 2 && g_stop && restarting_status == previous_restarting + 1);
+    CHECK(base_calls == previous_base_calls);
+    g_stop = 0;
+    reregister_result = DCI_OK;
+    restart_result = 0;
+    atomic_store(&g_dci_callbacks, 1581);
+    atomic_store(&g_diag_recovery_callbacks, 1581);
     int previous_nr_bootstrap = nr_bootstrap_calls;
     previous_details = details_calls;
     atomic_store(&g_live_requested, LIVE_MASK_ADD_NR_BOOTSTRAP);
