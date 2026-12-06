@@ -151,6 +151,18 @@ public class NetworkSurveyService extends Service implements
     // OpenCelliD/BeaconDB upload scans, which discard the Mission ID.
     private volatile String missionId = null;
     private boolean missionSessionActive = false;
+    public static final String ACTION_TASK_CAPTURE_START = "com.craxiom.networksurvey.TASK_CAPTURE_START";
+    public static final String ACTION_TASK_CAPTURE_STOP = "com.craxiom.networksurvey.TASK_CAPTURE_STOP";
+    private volatile String taskCaptureId;
+    private final ICellularSurveyRecordListener taskCaptureListener = new ICellularSurveyRecordListener() {
+        @Override public void onCellularBatch(java.util.List<com.craxiom.networksurvey.model.CellularRecordWrapper> records,
+                                               int subscriptionId) {
+            com.craxiom.networksurvey.db.TaskLocationCapture.recordCellularBatch(taskCaptureId, records, subscriptionId);
+        }
+        @Override public void onNetworkType(com.craxiom.networksurvey.model.NetworkTechnologyInfo technologyInfo, int subscriptionId) {
+            com.craxiom.networksurvey.db.TaskLocationCapture.recordNetworkType(taskCaptureId, technologyInfo, subscriptionId);
+        }
+    };
 
     public NetworkSurveyService()
     {
@@ -251,6 +263,35 @@ public class NetworkSurveyService extends Service implements
     public int onStartCommand(Intent intent, int flags, int startId)
     {
         if (intent == null) return START_NOT_STICKY;
+        if (ACTION_TASK_CAPTURE_START.equals(intent.getAction()))
+        {
+            try {
+                CaptureServiceNotification.startSurvey(this, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION, "");
+            } catch (RuntimeException error) {
+                Timber.w(error, "Unable to maintain task measurements in foreground");
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            String requested = intent.getStringExtra("task_id");
+            if (requested != null && requested.equals(com.craxiom.networksurvey.db.SurveyTaskStore.peekActiveTaskId()))
+            {
+                boolean register = taskCaptureId == null;
+                taskCaptureId = requested;
+                if (register) registerCellularSurveyRecordListener(taskCaptureListener);
+            }
+            updateServiceNotification();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_TASK_CAPTURE_STOP.equals(intent.getAction()))
+        {
+            if (taskCaptureId != null && taskCaptureId.equals(intent.getStringExtra("task_id")))
+            {
+                taskCaptureId = null;
+                unregisterCellularSurveyRecordListener(taskCaptureListener);
+                updateServiceNotification();
+            }
+            return START_NOT_STICKY;
+        }
 
         // This component is private. Only the app's boot receiver/worker can request boot logging;
         // the exported control receiver forwards an allowlist of recording flags, never this extra.
@@ -874,7 +915,7 @@ public class NetworkSurveyService extends Service implements
     @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     public boolean isBeingUsed()
     {
-        return cellularController.isLoggingEnabled()
+        return taskCaptureId != null || cellularController.isLoggingEnabled()
                 || cellularController.isPhoneStateLoggingEnabled()
                 || wifiController.isLoggingEnabled()
                 || bluetoothController.isLoggingEnabled()
@@ -1943,7 +1984,7 @@ public class NetworkSurveyService extends Service implements
     public void updateServiceNotification()
     {
         // Live measurements shown in the activity do not require a second foreground service.
-        if (isAnySurveyActive()) showServiceNotification();
+        if (taskCaptureId != null || isAnySurveyActive()) showServiceNotification();
         else shutdownNotifications();
     }
 

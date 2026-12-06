@@ -180,7 +180,8 @@ class TestPlanService : Service() {
                 val tasks = SurveyTaskStore.get(context)
                 check(tasks.observationTask() == null) { "请先结束当前测试任务" }
                 val task = tasks.start(plan.name, plan.needLog, plan.locationMode,
-                    if (plan.needLog) plan.recordingFormat.name else null, requireIdle = true, executionPlanId = plan.id)
+                    if (plan.needLog) plan.recordingFormat.name else null, requireIdle = true, executionPlanId = plan.id,
+                    volumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy(plan.volumeMiB, plan.volumeMinutes))
                 taskId = task.id
                 TestPlanStore.get(context).begin(task.id, plan)
                 event("test_plan_start", "测试计划开始", "${plan.attempts} 次 · 默认网络路由")

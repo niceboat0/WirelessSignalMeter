@@ -96,4 +96,15 @@ class TestPlanStoreTest {
         assertThrows(IllegalArgumentException::class.java) { store.save(plan().copy(steps = listOf(TestStep(enabled = false)))) }
         assertThrows(IllegalArgumentException::class.java) { store.save(plan().copy(loops = 0)) }
     }
+
+    @Test fun taskPackageExportsTheExecutionSnapshotWithoutAnyServerCredentials() {
+        val plan = plan()
+        store.begin("task", plan)
+        store.finish("task", TestRunOutcome.Completed, "done")
+        val exported = store.taskExport("task")!!.toString()
+        assertFalse(exported.contains("secret-password")); assertFalse(exported.contains("/uploads/"))
+        assertFalse(exported.contains("example.invalid")); assertFalse(exported.contains("\"user\""))
+        assertTrue(exported.contains("WebDAV")); assertTrue(exported.contains("CQT"))
+        assertNull(store.taskExport("missing"))
+    }
 }

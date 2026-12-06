@@ -10,8 +10,18 @@ import android.location.LocationManager
 import android.os.Looper
 import android.os.SystemClock
 import com.craxiom.networksurvey.model.SurveyLocationMode
+import com.craxiom.networksurvey.db.TaskDiagnosticArchive
 import timber.log.Timber
+import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import com.craxiom.networksurvey.model.CellularRecordWrapper
+import com.craxiom.networksurvey.model.NetworkTechnologyInfo
+import com.craxiom.networksurvey.ui.cellular.baidumap.mapServingCell
+import com.craxiom.networksurvey.ui.cellular.baidumap.toStationInfo
+import org.json.JSONObject
+import android.telephony.SubscriptionManager
 
 /**
  * One location request owned by the recording session.
@@ -30,9 +40,11 @@ internal class RecordingLocationFeed(context: Context) {
     private var taskId: String = ""
     private var clockId: String = ""
     @Volatile private var latest: RecordedFix? = null
+    private val generation = AtomicLong()
 
     fun start(taskId: String, clockId: String, onFix: (RecordedFix) -> Unit) {
         stop()
+        val session = generation.get()
         this.taskId = taskId
         this.clockId = clockId
         val locationManager = manager ?: return
@@ -44,10 +56,12 @@ internal class RecordingLocationFeed(context: Context) {
         )
         if (order.isEmpty()) return
         val next = LocationListener { location ->
+            if (generation.get() != session) return@LocationListener
             val fix = location.toRecordedFix(taskId, clockId) ?: return@LocationListener
             latest = fix
             callbacks.execute {
-                runCatching { onFix(fix) }.onFailure { Timber.w(it, "Could not record location") }
+                if (generation.get() == session)
+                    runCatching { onFix(fix) }.onFailure { Timber.w(it, "Could not record location") }
             }
         }
         for (provider in order) {
@@ -92,6 +106,7 @@ internal class RecordingLocationFeed(context: Context) {
     }
 
     fun stop() {
+        generation.incrementAndGet()
         listener?.let { current -> runCatching { manager?.removeUpdates(current) } }
         listener = null
         latest = null
@@ -130,21 +145,27 @@ internal class RecordingLocationCoordinator(
     private val clockId: () -> String,
     private val floorPlans: CqtFloorPlanLibrary,
 ) {
-    fun onSessionStarted(taskId: String) {
+    private var activeTaskId: String? = null
+
+    fun onTaskStarted(taskId: String, directory: File) {
+        if (activeTaskId == taskId) return
+        activeTaskId?.let(::onTaskFinished)
         if (sidecar.isAccepting()) {
             Timber.w("Location sidecar was still open")
             return
         }
-        val mode = recallMode(taskId)
-        if (!shouldOpenLocationSidecar(recordingSessionOpen = true, mode)) return
+        val mode = recallMode(taskId) ?: return
         val clock = clockId()
         val stored = if (mode == SurveyLocationMode.CQT) floorPlans.recall(taskId) else null
         try {
-            sidecar.open(taskId, mode!!, clock, stored?.plan ?: CqtFloorPlan.blank(), stored?.image)
+            if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Unable to create task location directory")
+            sidecar.useDirectory(directory)
+            sidecar.open(taskId, mode, clock, stored?.plan ?: CqtFloorPlan.blank(), stored?.image)
         } catch (error: Exception) {
             Timber.w(error, "Could not open location sidecar")
-            return
+            throw error
         }
+        activeTaskId = taskId
         feed.start(taskId, clock) { fix ->
             if (mode == SurveyLocationMode.DT) sidecar.accept(fix)
         }
@@ -160,18 +181,51 @@ internal class RecordingLocationCoordinator(
         )
     }
 
-    /** Stop new fixes before the air file is renamed, without archiving the sidecar yet. */
-    fun park() {
+    fun onTaskFinished(taskId: String) {
+        if (activeTaskId != taskId) return
         sidecar.stopAccepting()
         feed.stop()
         CqtFloorMarks.clear()
+        try { sidecar.finish("task-${sanitizeTaskId(taskId)}") }
+        finally { activeTaskId = null }
     }
 
-    fun archiveBeside(airFileName: String) {
-        sidecar.finish(airFileName)
+    fun recordCellularBatch(taskId: String, records: List<CellularRecordWrapper>, subscriptionId: Int) {
+        if (activeTaskId != taskId) return
+        val wrapper = records.mapServingCell() ?: return
+        val station = wrapper.toStationInfo() ?: return
+        val fix = feed.latestFix()?.takeIf { it.taskId == taskId && it.qualified() }
+        val slot = runCatching { SubscriptionManager.getSlotIndex(subscriptionId) }.getOrDefault(-1).takeIf { it >= 0 }
+        TaskDiagnosticArchive.append(taskId, JSONObject().put("type", "android_map_sample")
+            .put("source", "android").put("task_id", taskId).put("clock_id", clockId())
+            .put("time_ms", System.currentTimeMillis()).put("elapsed_ms", android.os.SystemClock.elapsedRealtime())
+            .put("subscription_id", subscriptionId).put("sim_slot", slot ?: JSONObject.NULL)
+            .put("rat", station.networkType).put("cell_id", station.cellId).put("gnb_id", station.gnbId)
+            .put("pci", station.pci).put("arfcn", station.earfcn).put("tac", station.tac)
+            .put("mcc", station.mcc).put("mnc", station.mnc)
+            .put("rsrp_dbm", station.rsrp.takeIf { it in -160..-20 } ?: JSONObject.NULL)
+            .put("sinr_db", station.sinr.takeIf { it in -40..50 } ?: JSONObject.NULL)
+            .put("rsrq_db", station.rsrq.takeIf { it in -45..10 } ?: JSONObject.NULL)
+            .put("latitude", fix?.latitude ?: JSONObject.NULL).put("longitude", fix?.longitude ?: JSONObject.NULL)
+            .put("location_age_ms", fix?.ageMs ?: JSONObject.NULL)
+            .put("location_accuracy_m", fix?.accuracyM ?: JSONObject.NULL)
+            .put("location_provider", fix?.provider ?: JSONObject.NULL))
+    }
+
+    fun recordNetworkType(taskId: String, state: NetworkTechnologyInfo, subscriptionId: Int) {
+        if (activeTaskId != taskId) return
+        TaskDiagnosticArchive.append(taskId, JSONObject().put("type", "android_network_state")
+            .put("source", "android").put("task_id", taskId).put("clock_id", clockId())
+            .put("time_ms", System.currentTimeMillis()).put("elapsed_ms", android.os.SystemClock.elapsedRealtime())
+            .put("subscription_id", subscriptionId)
+            .put("sim_slot", runCatching { SubscriptionManager.getSlotIndex(subscriptionId) }.getOrDefault(-1))
+            .put("registration_lost", state.registrationLost).put("data_rat", state.dataDisplay)
+            .put("voice_bearer", state.voiceDisplay).put("plmn", state.registeredPlmn ?: JSONObject.NULL))
     }
 
     fun discard() {
+        feed.stop()
         sidecar.discard()
+        activeTaskId = null
     }
 }

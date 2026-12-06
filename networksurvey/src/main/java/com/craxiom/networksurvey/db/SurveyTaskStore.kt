@@ -32,6 +32,12 @@ internal class SurveyTaskStore private constructor(context: Context) :
             "SELECT id,name,started_at,started_elapsed_ms,clock_id,need_log FROM survey_task WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1", null,
         ).use { if (it.moveToFirst()) activeState.value = SurveyTask(it.getString(0), it.getString(1), it.getLong(2),
             startedElapsedMs = it.getLong(3), clockId = it.getString(4), needLog = it.getInt(5) != 0) }
+        activeState.value?.let { active ->
+            runCatching { TaskDiagnosticArchive.start(appContext, taskMetadata(active.id).put("recovered", true)) }
+                .onFailure { timber.log.Timber.w(it, "Could not resume task diagnostic archive") }
+            runCatching { TaskLocationCapture.start(appContext, active.id) }
+                .onFailure { timber.log.Timber.w(it, "Could not resume task location capture") }
+        }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -68,8 +74,10 @@ internal class SurveyTaskStore private constructor(context: Context) :
         recordingFormat: String? = null,
         requireIdle: Boolean = false,
         executionPlanId: String? = null,
+        volumePolicy: RecordingVolumePolicy = RecordingVolumePolicy(),
     ): SurveyTask {
         check(!requireIdle || activeState.value == null) { "请先结束当前测试任务" }
+        val previousTask = activeState.value
         val now = System.currentTimeMillis()
         val requested = name.trim().take(80)
         val task = SurveyTask(UUID.randomUUID().toString(), requested.ifBlank {
@@ -97,11 +105,18 @@ internal class SurveyTaskStore private constructor(context: Context) :
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+        previousTask?.let { previous ->
+            runCatching { TaskDiagnosticArchive.finish(appContext, previous.id, taskMetadata(previous.id)) }
+                .onFailure { timber.log.Timber.w(it, "Could not flush previous task archive") }
+            runCatching { TaskLocationCapture.finish(previous.id) }
+                .onFailure { timber.log.Timber.w(it, "Could not finish previous task location") }
+        }
         locationMode?.let { mode ->
             val remembered = runCatching { rememberSurveyLocationMode(appContext, task.id, mode) }.getOrDefault(false)
             if (!remembered) timber.log.Timber.w("Could not remember DT/CQT choice for this task")
         }
         if (task.needLog) {
+            rememberVolumePolicy(appContext, task.id, volumePolicy)
             val formatName = recordingFormat?.trim().orEmpty()
             if (formatName.isNotEmpty()) {
                 val remembered = runCatching {
@@ -111,6 +126,10 @@ internal class SurveyTaskStore private constructor(context: Context) :
             }
         }
         activeState.value = task
+        runCatching { TaskDiagnosticArchive.start(appContext, taskMetadata(task.id)) }
+            .onFailure { timber.log.Timber.w(it, "Could not start task diagnostic archive") }
+        runCatching { TaskLocationCapture.start(appContext, task.id) }
+            .onFailure { timber.log.Timber.w(it, "Could not start task location capture") }
         activeMission?.let { boundMissions.add(task.id to it) }
         revisionState.value++
         return task
@@ -127,6 +146,10 @@ internal class SurveyTaskStore private constructor(context: Context) :
             insertEvent(db, lifecycle(task, now, "task_end", "任务结束"))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+        runCatching { TaskDiagnosticArchive.finish(appContext, task.id, taskMetadata(task.id)) }
+            .onFailure { timber.log.Timber.w(it, "Could not flush task diagnostic archive") }
+        runCatching { TaskLocationCapture.finish(task.id) }
+            .onFailure { timber.log.Timber.w(it, "Could not finish task location capture") }
         activeState.value = null
         revisionState.value++
     }
@@ -176,6 +199,29 @@ internal class SurveyTaskStore private constructor(context: Context) :
             }.asReversed()
         }
 
+    fun writeEvents(taskId: String, output: java.io.Writer): Long =
+        readableDatabase.query("survey_event", null, "task_id=?", arrayOf(taskId),
+            null, null, "time ASC,rowid ASC").use { c ->
+            var count = 0L
+            while (c.moveToNext()) {
+                fun text(key: String) = c.getString(c.getColumnIndexOrThrow(key))
+                fun long(key: String) = c.getLong(c.getColumnIndexOrThrow(key))
+                fun optional(key: String): Any = c.getColumnIndexOrThrow(key).let { index ->
+                    if (c.isNull(index)) JSONObject.NULL else c.getLong(index)
+                }
+                output.append(JSONObject().put("type", "task_event").put("id", text("id"))
+                    .put("task_id", taskId).put("time_ms", long("time")).put("elapsed_ms", long("elapsed_ms"))
+                    .put("clock_id", text("clock_id")).put("source", text("source")).put("kind", text("kind"))
+                    .put("title", text("title")).put("detail", text("detail"))
+                    .put("subscription_id", optional("subscription_id")).put("sim_slot", optional("sim_slot"))
+                    .put("rat", text("rat") ?: JSONObject.NULL).put("pci", optional("pci"))
+                    .put("arfcn", optional("arfcn")).put("source_time_ms", optional("source_time_ms"))
+                    .put("time_basis", text("time_basis")).toString()).append('\n')
+                count++
+            }
+            count
+        }
+
     fun taskMetadata(taskId: String): JSONObject {
         val result = JSONObject().put("task_id", taskId)
         readableDatabase.rawQuery("SELECT name,started_at,ended_at,started_elapsed_ms,clock_id,need_log,execution_plan_id FROM survey_task WHERE id=?", arrayOf(taskId)).use {
@@ -188,8 +234,16 @@ internal class SurveyTaskStore private constructor(context: Context) :
         val missions = org.json.JSONArray()
         readableDatabase.rawQuery("SELECT mission_id FROM task_mission WHERE task_id=? ORDER BY mission_id", arrayOf(taskId))
             .use { while (it.moveToNext()) missions.put(it.getString(0)) }
-        return result.put("mission_ids", missions)
+        val volume = recallVolumePolicy(appContext, taskId)
+        return result.put("mission_ids", missions).put("recording_volume_mib", volume.mebibytes)
+            .put("recording_volume_minutes", volume.minutes)
     }
+
+    fun task(taskId: String): SurveyTask? = readableDatabase.rawQuery(
+        "SELECT id,name,started_at,ended_at,started_elapsed_ms,clock_id,need_log FROM survey_task WHERE id=?",
+        arrayOf(taskId),
+    ).use { c -> if (!c.moveToFirst()) null else SurveyTask(c.getString(0), c.getString(1), c.getLong(2),
+        if (c.isNull(3)) null else c.getLong(3), c.getLong(4), c.getString(5), c.getInt(6) != 0) }
 
     fun recentTasks(): List<SurveyTask> = readableDatabase.rawQuery(
         "SELECT id,name,started_at,ended_at,started_elapsed_ms,clock_id,need_log FROM survey_task ORDER BY started_at DESC LIMIT 200", null,

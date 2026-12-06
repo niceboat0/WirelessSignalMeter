@@ -948,6 +948,9 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
     var confirmQmdl by rememberSaveable { mutableStateOf(false) }
     var confirmExport by rememberSaveable { mutableStateOf(false) }
     var recordDlf by rememberSaveable { mutableStateOf(false) }
+    var volumeSize by rememberSaveable { mutableStateOf("128") }
+    var volumeMinutes by rememberSaveable { mutableStateOf("0") }
+    val validVolume = volumeSize.toIntOrNull() in 16..1024 && volumeMinutes.toIntOrNull() in 0..120
     val qmdlExporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
@@ -966,9 +969,11 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
         title = stringResource(R.string.diag_qmdl_start),
         confirmText = stringResource(R.string.diag_qmdl_start),
         dismissText = stringResource(android.R.string.cancel),
+        confirmEnabled = validVolume,
         onConfirm = {
             confirmQmdl = false
-            viewModel.startQmdl(if (recordDlf) DiagLogFormat.Dlf else DiagLogFormat.Qmdl)
+            viewModel.startQmdl(if (recordDlf) DiagLogFormat.Dlf else DiagLogFormat.Qmdl,
+                com.craxiom.networksurvey.db.RecordingVolumePolicy(volumeSize.toInt(), volumeMinutes.toInt()))
         },
     ) {
         Text(stringResource(R.string.diag_qmdl_description))
@@ -980,6 +985,8 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
             RadioButton(selected = recordDlf, onClick = { recordDlf = true })
             Text(stringResource(R.string.diag_qmdl_format_dlf))
         }
+        OutlinedTextField(volumeSize, { volumeSize = it.take(4) }, label = { Text("单卷大小 (MiB)") }, singleLine = true)
+        OutlinedTextField(volumeMinutes, { volumeMinutes = it.take(3) }, label = { Text("单卷分钟数 (0 不限)") }, singleLine = true)
     }
     AppDialog(
         show = confirmExport,
@@ -1016,6 +1023,9 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
                         else stringResource(R.string.diag_qmdl_export_short),
                     )
                 }
+            }
+            if (qmdl.phase == QmdlPhase.Recording) {
+                TextButton(onClick = viewModel::rotateQmdl) { Text("分卷") }
             }
             if (progress != null) {
                 Text(stringResource(R.string.diag_qmdl_exporting, progress))

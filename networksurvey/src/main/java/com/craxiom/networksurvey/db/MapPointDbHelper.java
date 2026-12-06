@@ -140,6 +140,17 @@ public class MapPointDbHelper extends SQLiteOpenHelper {
         return queryPoints(null, null, COL_TIME + " DESC, " + COL_ID + " DESC", String.valueOf(limit));
     }
 
+    /** All saved radio samples associated with one task, in timeline order. */
+    public List<MapPointRecord> getByTask(String taskId) {
+        if (taskId == null || taskId.trim().isEmpty()) return new ArrayList<>();
+        return queryPoints("task_id=?", new String[]{taskId}, COL_TIME + " ASC, " + COL_ID + " ASC", null);
+    }
+
+    public List<MapPointRecord> getTaskPage(String taskId, long afterId, int limit) {
+        return queryPoints("task_id=? AND id>?", new String[]{taskId, String.valueOf(afterId)},
+                "id ASC", String.valueOf(Math.max(1, Math.min(1000, limit))));
+    }
+
     public List<MapPointRecord> getByRange(double minLat, double minLon, double maxLat, double maxLon,
                                            String network, boolean sinr, int limit) {
         String selection = COL_LAT + " BETWEEN ? AND ? AND " + COL_LON + " BETWEEN ? AND ? AND " +

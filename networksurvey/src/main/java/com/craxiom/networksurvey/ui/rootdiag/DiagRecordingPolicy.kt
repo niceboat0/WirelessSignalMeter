@@ -69,7 +69,7 @@ internal object DiagRecordingPolicy {
     }
 }
 
-/** One recording per task. QMDL is the default; DLF is the same log items without HDLC. */
+/** QMDL is the default; DLF is the same log items without HDLC. */
 internal enum class DiagLogFormat {
     Qmdl, Dlf;
 
@@ -88,8 +88,8 @@ internal enum class DiagLogFormat {
 
 /**
  * One test task owns one recording session's files.
- * Live viewing must not create files in [root]. Writes go to a single
- * active file that is only created in [start] and renamed in [finish].
+ * New recordings use session directories; legacy active files remain recoverable.
+ * Live viewing must not create recording files.
  */
 internal class DiagRecordingSession(
     private val root: File,
@@ -97,10 +97,14 @@ internal class DiagRecordingSession(
 ) {
     private var openTaskId: String? = null
     private var format: DiagLogFormat = DiagLogFormat.Qmdl
+    private var segmented: SegmentedRecordingFiles? = null
     private val taskMarker = File(root, TASK_MARKER)
 
     val directory: File get() = root
-    val activeFile get() = File(root, format.activeName)
+    val activeFile get() = segmented?.activeFile ?: File(root, format.activeName)
+    val activeDirectory: File get() = segmented?.directory ?: root
+    val sessionId: String? get() = segmented?.id
+    fun currentBytes(): Long = segmented?.bytes() ?: activeFile.length()
 
     fun isOpen(): Boolean = openTaskId != null
 
@@ -112,7 +116,7 @@ internal class DiagRecordingSession(
     fun exportableRecordings(): List<File> {
         val active = DiagLogFormat.entries.map { File(root, it.activeName) }
             .filter { it.isFile && it.length() > 0L }
-        return (committedFiles() + active).sortedBy { it.name }
+        return (committedFiles() + active).sortedBy { it.absolutePath }
     }
 
     fun latestRecording(): File? = exportableRecordings().maxByOrNull { it.lastModified() }
@@ -140,9 +144,28 @@ internal class DiagRecordingSession(
         return file
     }
 
-    fun finish(): File? {
+    fun startSegmented(taskId: String, logFormat: DiagLogFormat, clockId: String,
+                       policy: com.craxiom.networksurvey.db.RecordingVolumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy()): File {
+        check(openTaskId == null) { "Previous recording session is still open" }
+        recoverLeftoverActive()
+        val next = SegmentedRecordingFiles.start(root, taskId, logFormat, clockId, policy)
+        segmented = next
+        format = logFormat
+        openTaskId = taskId
+        return next.activeFile
+    }
+
+    fun finish(outcome: String = "stopped"): File? {
         val id = openTaskId ?: return null
         openTaskId = null
+        val session = segmented
+        if (session != null) {
+            try {
+                return session.finish(outcome)
+            } finally {
+                segmented = null
+            }
+        }
         val archived = archiveFile(activeFile, id, format)
         if (taskMarker.exists() && !taskMarker.delete()) throw IOException("Unable to clear recording task marker")
         return archived
@@ -178,12 +201,13 @@ internal class DiagRecordingSession(
             }
         }
         if (taskMarker.exists() && !taskMarker.delete()) throw IOException("Unable to clear recording task marker")
+        SegmentedRecordingFiles.recover(root)
     }
 
-    private fun committedFiles(): List<File> = root.listFiles()
+    private fun committedFiles(): List<File> = (root.listFiles()
         ?.filter { it.isFile && DiagLogFormat.fromFileName(it.name) != null && !it.name.startsWith("active.") }
         ?.sortedBy { it.name }
-        ?: emptyList()
+        ?: emptyList()) + SegmentedRecordingFiles.recordings(root)
 
     private fun rememberedTaskId(): String? =
         taskMarker.takeIf { it.isFile }?.readText()?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }

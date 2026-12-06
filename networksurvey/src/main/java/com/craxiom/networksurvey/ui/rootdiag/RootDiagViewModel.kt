@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.craxiom.networksurvey.BuildConfig
 import com.craxiom.networksurvey.db.SurveyTaskStore
+import com.craxiom.networksurvey.db.TaskDiagnosticArchive
 import com.craxiom.networksurvey.db.TestTaskRecovery
 import com.craxiom.networksurvey.db.recallSurveyLocationMode
 import com.craxiom.networksurvey.db.recallSurveyRecordingFormat
@@ -216,7 +217,17 @@ internal data class QmdlState(
     val result: QmdlResult? = null,
     val recovering: Boolean = false,
     val errorCode: Int? = null,
-)
+    val sessionId: String? = null,
+    val fileOpen: Boolean = false,
+    val persistedBytes: Long = 0,
+    val maskDone: Boolean = false,
+    val maskAccepted: Int = 0,
+    val maskRejected: Int = 0,
+    val currentSegment: Int = 0,
+) {
+    val ready: Boolean get() = phase == QmdlPhase.Recording && fileOpen &&
+        packets > 0 && persistedBytes > 0 && errorCode == null
+}
 
 internal data class RecordingExportPlan(
     val files: List<File>,
@@ -369,15 +380,6 @@ class RootDiagViewModel internal constructor(
     private val recordingDirectory by lazy { File(app.noBackupFilesDir, "qmdl") }
     private val recordingSession by lazy { DiagRecordingSession(recordingDirectory) }
     private val floorPlans by lazy { CqtFloorPlanLibrary(File(recordingDirectory, "floor-plans")) }
-    private val locationRecording by lazy {
-        RecordingLocationCoordinator(
-            sidecar = RecordingLocationSidecar(recordingDirectory),
-            feed = RecordingLocationFeed(app),
-            recallMode = { recallSurveyLocationMode(app, it) },
-            clockId = { SurveyTaskStore.CLOCK_ID },
-            floorPlans = floorPlans,
-        )
-    }
     private var qmdlTaskId: String? = null
     private var qmdlAutoStartBlockedTask: String? = null
     private var recordingFormat = DiagLogFormat.Qmdl
@@ -534,10 +536,12 @@ class RootDiagViewModel internal constructor(
         }
     }
 
-    internal fun startQmdl(format: DiagLogFormat = DiagLogFormat.Qmdl) {
+    internal fun startQmdl(format: DiagLogFormat = DiagLogFormat.Qmdl,
+                           policy: com.craxiom.networksurvey.db.RecordingVolumePolicy? = null) {
         recordingFormat = format
         activeTask?.id?.let { id ->
             runCatching { rememberSurveyRecordingFormat(app, id, format.name) }
+            if (policy != null) runCatching { com.craxiom.networksurvey.db.rememberVolumePolicy(app, id, policy) }
         }
         requestQmdlStart(manual = true)
     }
@@ -562,7 +566,9 @@ class RootDiagViewModel internal constructor(
         qmdlTaskId = taskId
         lastQmdlStatus = null
         qmdlState.value = qmdlState.value.copy(phase = QmdlPhase.Starting, packets = 0, bytes = 0,
-            result = null, errorCode = null, format = recordingFormat)
+            result = null, errorCode = null, format = recordingFormat, sessionId = null,
+            fileOpen = false, persistedBytes = 0, maskDone = false, maskAccepted = 0, maskRejected = 0,
+            currentSegment = 0)
     }
 
     internal fun stopQmdl() {
@@ -571,7 +577,13 @@ class RootDiagViewModel internal constructor(
         requestQmdlStop()
     }
 
-    /** The task runner waits for the modem ACK rather than treating a start request as recording. */
+    internal fun rotateQmdl() {
+        val session = capture ?: return
+        if (qmdlState.value.phase != QmdlPhase.Recording) return
+        viewModelScope.launch { session.rotateRecording() }
+    }
+
+    /** File-open alone is insufficient: require a valid raw record written by this session. */
     internal suspend fun awaitTaskRecording(taskId: String) {
         val ready = withTimeoutOrNull(20_000) {
             while (true) {
@@ -579,13 +591,16 @@ class RootDiagViewModel internal constructor(
                 check(!pausedByUser) { "DIAG 采集已暂停" }
                 check(signalState.value.status !in setOf(RootDiagStatus.Denied, RootDiagStatus.Unavailable,
                     RootDiagStatus.Unsupported)) { "DIAG 采集不可用，无法录制" }
-                if (activeTask?.id == taskId && qmdlTaskId == taskId && qmdlState.value.phase == QmdlPhase.Recording) break
+                if (activeTask?.id == taskId && qmdlTaskId == taskId && qmdlState.value.ready) break
                 if (qmdlAutoStartBlockedTask == taskId) error("录制启动失败")
                 delay(100)
             }
             true
         }
-        check(ready == true) { "等待录制启动超时，未开始流量测试" }
+        check(ready == true) {
+            if (qmdlState.value.fileOpen) "录制文件已打开，但未收到有效原始记录，未开始流量测试"
+            else "等待录制启动超时，未开始流量测试"
+        }
     }
 
     internal fun isTaskRecording(taskId: String): Boolean =
@@ -622,24 +637,10 @@ class RootDiagViewModel internal constructor(
 
     private suspend fun finishQmdl(result: QmdlResult) {
         val saved = withContext(captureIo) {
-            // Saved, empty, error, interrupt, and the 128 MB limit all end here, so the sidecar stops too.
-            // An empty air segment is deleted; its sidecar is deleted with it.
             val open = recordingSession.isOpen()
-            val bytes = if (open) recordingSession.activeFile.length() else 0L
-            val retain = shouldRetainLocationSidecar(open, bytes)
-            // Park first so the sidecar can take the air file's final name, including .qmdl versus .dlf.
-            runCatching { locationRecording.park() }.onFailure {
-                timber.log.Timber.w(it, "Could not stop location sidecar")
-            }
-            val retained = runCatching { recordingSession.finish() }.onFailure {
+            val bytes = if (open) recordingSession.currentBytes() else 0L
+            val retained = runCatching { recordingSession.finish(result.name.lowercase()) }.onFailure {
                 timber.log.Timber.w(it, "Could not archive recording file")
-            }
-            runCatching {
-                val airName = retained.getOrNull()?.name
-                if (retain && airName != null) locationRecording.archiveBeside(airName)
-                else locationRecording.discard()
-            }.onFailure {
-                timber.log.Timber.w(it, "Could not archive location sidecar")
             }
             val files = recordingSession.exportableRecordings()
             val outcome = when {
@@ -655,16 +656,20 @@ class RootDiagViewModel internal constructor(
         qmdlState.value = qmdlState.value.copy(
             phase = QmdlPhase.Idle, result = saved.first, hasRecording = saved.second.isNotEmpty(),
             segments = saved.second.size, recovering = false, bytes = saved.third,
+            fileOpen = false,
         )
     }
 
-    internal fun prepareRecordingExport(stamp: String, onReady: (String) -> Unit) {
+    internal fun prepareRecordingExport(stamp: String, taskId: String? = null, onReady: (String) -> Unit) {
         if (qmdlExport.value != null || qmdlState.value.phase != QmdlPhase.Idle || qmdlState.value.recovering) return
         viewModelScope.launch {
             val plan = withContext(Dispatchers.IO) {
                 runCatching { recordingSession.recoverLeftoverActive() }
-                val air = recordingSession.exportableRecordings()
-                val sidecars = locationSidecarsFor(recordingSession.directory, air)
+                val air = recordingSession.exportableRecordings().filter {
+                    taskId == null || SegmentedRecordingFiles.taskId(it) == taskId
+                }
+                val sidecars = locationSidecarsFor(recordingSession.directory, air) +
+                    SegmentedRecordingFiles.metadata(air)
                 recordingExportPlan(air, sidecars, stamp)
             } ?: return@launch
             pendingExport = plan
@@ -688,7 +693,7 @@ class RootDiagViewModel internal constructor(
                     } else {
                         ZipOutputStream(output).use { zip ->
                             for (file in plan.files) {
-                                zip.putNextEntry(ZipEntry(file.name))
+                                zip.putNextEntry(ZipEntry(file.relativeTo(recordingDirectory).invariantSeparatorsPath))
                                 file.inputStream().use { input ->
                                     while (true) {
                                         ensureActive()
@@ -1737,6 +1742,11 @@ class RootDiagViewModel internal constructor(
                     }
                     record.type == "nr_pdsch" -> if (row.has("bler_pct") || row.has("retx_pct") || row.has("phy_tb_mbps")) keep(row, record.type)
                     record.type == "lte_rank" -> if (row.has("rank_avg") || row.has("tx") || row.has("rx")) keep(row, record.type)
+                    record.type.endsWith("_grants") -> {
+                        if (data.optLong("dt_ms", 0) > 0 &&
+                            row.optLong("ul_grants", -1) >= 0 && row.optLong("dl_grants", -1) >= 0)
+                            keep(row, record.type)
+                    }
                     row.optInt("tb") > 0 -> keep(row, record.type)
                 }
             }
@@ -1756,14 +1766,17 @@ class RootDiagViewModel internal constructor(
             // Task ownership is metadata for replay; it never gates the live stream.
             val tasks = taskStore
             val fileTask = qmdlTaskId?.takeIf { qmdlState.value.phase != QmdlPhase.Idle }
-            val task = if (fileTask != null) null else tasks?.active?.value?.takeIf {
+            val observationTask = tasks?.active?.value
+            val task = observationTask?.takeIf {
                 it.ownsDiagnostic(value.optLong("t"), receivedTime, now, SurveyTaskStore.CLOCK_ID)
             }
-            val taskId = fileTask ?: task?.id
+            val taskId = fileTask ?: observationTask?.id
             value.put("task_id", taskId ?: JSONObject.NULL).put("received_time_ms", receivedTime)
                 .put("received_elapsed_ms", now).put("clock_id", SurveyTaskStore.CLOCK_ID)
                 .put("collector_run", run.optLong("id"))
                 .put("subscription_epoch", contextEpoch)
+                .put("selected_slot", SimSelection.target.value.slot)
+                .put("display_subscription_id", SimSelection.target.value.subscriptionId ?: JSONObject.NULL)
             if (taskId != null && runTaskIds.add(taskId)) run.put("task_ids", JSONArray(runTaskIds.toList()))
             val messageRat = value.optString("rat")
             associateRrcEvent(value, type, messageRat, now)
@@ -1965,10 +1978,24 @@ class RootDiagViewModel internal constructor(
             if (qmdlCommand == null) return
             val current = qmdlState.value
             if (current.recovering) return
+            val expectedSession = recordingSession.sessionId
+            if (expectedSession != null && value.optString("session_id") != expectedSession) return
+            val state = value.optString("state")
             qmdlState.value = current.copy(
                 packets = value.optLong("packets"), bytes = value.optLong("bytes"),
-                phase = if (current.phase == QmdlPhase.Stopping) QmdlPhase.Stopping else QmdlPhase.Recording,
+                phase = when {
+                    current.phase == QmdlPhase.Stopping || state == "stopping" -> QmdlPhase.Stopping
+                    state == "starting" -> QmdlPhase.Starting
+                    else -> QmdlPhase.Recording
+                },
                 errorCode = value.optInt("rc").takeIf { it != 0 },
+                sessionId = expectedSession,
+                fileOpen = value.optBoolean("file_open"),
+                persistedBytes = value.optLong("persisted_bytes"),
+                maskDone = value.optBoolean("mask_done"),
+                maskAccepted = value.optInt("mask_accepted"),
+                maskRejected = value.optInt("mask_rejected"),
+                currentSegment = value.optInt("segment"),
             )
             val result = when (value.optString("state")) {
                 "stopped" -> QmdlResult.Saved
@@ -1976,7 +2003,8 @@ class RootDiagViewModel internal constructor(
                 "error" -> QmdlResult.Error
                 else -> null
             }
-            if (qmdlCommand == 'Q' || qmdlCommand == 'D' || result != null) qmdlDeadline = null
+            if ((state == "recording" && value.optBoolean("file_open") &&
+                    (qmdlCommand == 'Q' || qmdlCommand == 'D')) || result != null) qmdlDeadline = null
             if (result != null) {
                 qmdlCommand = null
                 withContext(NonCancellable) { finishQmdl(result) }
@@ -2052,11 +2080,14 @@ class RootDiagViewModel internal constructor(
             when (record.type) {
                 "nas_release", "nas_pdu", "nas_qos", "nas_mm" -> receiveNas(record, rat)
                 in configurationTypes -> lastConfiguration[simKey(record.type)] = record
-                "cell_change" -> if (rat == "NR") {
-                    removeMeasurements("nr_rach:")
-                    removeMeasurements("nr_ssb_rx:")
-                } else {
-                    removeMeasurements("lte_rach:")
+                "cell_change" -> {
+                    removeMeasurements("schedule_sample:$rat:")
+                    if (rat == "NR") {
+                        removeMeasurements("nr_rach:")
+                        removeMeasurements("nr_ssb_rx:")
+                    } else {
+                        removeMeasurements("lte_rach:")
+                    }
                 }
                 "nr_rach" -> if (record.source == "0xB88A" && value.has("ta") &&
                     value.optInt("pci", -1) in 0..1007 && value.optInt("arfcn", -1) in 1..3_279_165) {
@@ -2914,10 +2945,8 @@ class RootDiagViewModel internal constructor(
             val format = recordingFormat
             val prepared = taskId != null && taskId == eligibleQmdlTask() && withContext(captureIo) {
                 runCatching {
-                    recordingSession.start(taskId, format)
-                    runCatching { locationRecording.onSessionStarted(taskId) }.onFailure {
-                        timber.log.Timber.w(it, "Could not open location sidecar")
-                    }
+                    recordingSession.startSegmented(taskId, format, SurveyTaskStore.CLOCK_ID,
+                        com.craxiom.networksurvey.db.recallVolumePolicy(app, taskId))
                 }.onFailure {
                     timber.log.Timber.w(it, "Could not prepare QMDL file")
                 }.isSuccess
@@ -2937,6 +2966,14 @@ class RootDiagViewModel internal constructor(
             withContext(captureIo) {
                 running.outputStream.write(command.code)
                 running.outputStream.flush()
+            }
+        }
+
+        suspend fun rotateRecording() {
+            val running = process ?: return
+            withContext(captureIo) {
+                runCatching { running.outputStream.write('R'.code); running.outputStream.flush() }
+                    .onFailure { timber.log.Timber.w(it, "Could not request recording volume rotation") }
             }
         }
 
@@ -2990,6 +3027,8 @@ class RootDiagViewModel internal constructor(
                 receiveWallMaxMs = maxOf(receiveWallMaxMs, receiveCost)
                 if (receiveCost > PERFORMANCE_BUDGET_MS) receiveWallOverBudget++
             }
+            val archivedTaskId = value.optString("task_id").takeIf { !value.isNull("task_id") && it.isNotBlank() }
+            if (archivedTaskId != null) TaskDiagnosticArchive.append(archivedTaskId, value)
             val lineCost = SystemClock.elapsedRealtime() - entered
             linesSinceStatus++
             if (type.isNotEmpty()) lastLineType = type
@@ -3168,12 +3207,13 @@ class RootDiagViewModel internal constructor(
         )
         val nrBroadcastTypes = mapOf("mib" to "nr_mib_config", "sib1_config" to "nr_sib1_config")
         val schedulingTypes = setOf("nr_dl_sched", "nr_ul_sched", "nr_csf", "lte_csf", "nr_ul_pwr", "nr_pdsch",
-            "lte_dl_sched", "lte_ul_sched", "lte_ul_pwr", "lte_ul_tx", "lte_pucch_power", "lte_pucch_tx", "lte_rank")
+            "lte_dl_sched", "lte_ul_sched", "lte_ul_pwr", "lte_ul_tx", "lte_pucch_power", "lte_pucch_tx", "lte_rank",
+            "lte_grants", "nr_grants")
         val signalTypes = setOf(
             "serving", "nr_cell", "lte_meas", "nr_meas", "nr_mib", "nr_snr", "lte_phr", "lte_bsr", "lte_csf",
             "nr_cfg", "nr_pdsch", "nr_csf", "nr_dl_sched", "nr_ul_sched", "nr_ul_pwr", "layer_throughput",
             "lte_dl_sched", "lte_ul_sched", "lte_ul_pwr", "lte_ul_tx", "lte_pucch_power", "lte_pucch_tx",
-            "lte_rank", "lte_ca", "ims_media",
+            "lte_rank", "lte_ca", "ims_media", "lte_grants", "nr_grants",
         )
         val processObservationTypes =
             setOf("rrc", "nas", "sip", "nr_rach", "lte_rach", "cell_change", "nas_pdu", "nas_qos", "nas_release")

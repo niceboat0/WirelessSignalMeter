@@ -1,5 +1,6 @@
 package com.craxiom.networksurvey.ui.rootdiag
 
+import org.json.JSONObject
 import java.util.Locale
 
 /** PHY rate and the scheduling fields shown beside it share this window. */
@@ -11,6 +12,20 @@ internal const val THROUGHPUT_FRESH_MS = 3_000L
  */
 internal fun Double?.mbpsText(): String =
     if (this == null) SIGNAL_UNAVAILABLE else String.format(Locale.ROOT, "%.2f", this)
+
+internal fun Double?.rbText(): String =
+    if (this == null || !isFinite()) SIGNAL_UNAVAILABLE else String.format(Locale.ROOT, "%.0f", this)
+
+/** UL and DL scheduling averages both use tb from this carrier's own window. */
+internal fun JSONObject?.scheduledRbPerSecond(): Double? =
+    rbPerSecond(this?.optDouble("rb_avg"), this?.optDouble("tb"), this?.optDouble("dt_ms"))
+
+internal fun Double?.grantText(): String =
+    if (this == null || !isFinite()) SIGNAL_UNAVAILABLE else String.format(Locale.ROOT, "%.1f", this)
+
+/** Only explicit DCI counts qualify; transport blocks and decodes are different counters. */
+internal fun JSONObject?.grantsPerSecond(direction: String): Double? =
+    countPerSecond(this?.optDouble(direction), this?.optDouble("dt_ms"))
 
 /**
  * Downlink PHY prefers the cumulative PDSCH counters. They still produce a
