@@ -439,6 +439,38 @@ private fun processPhaseLabel(phase: String): String = stringResource(when (phas
     "success" -> R.string.diag_phase_success
     "failure" -> R.string.diag_phase_failure
     "release" -> R.string.diag_phase_release
+    "state" -> R.string.diag_phase_state
+    "loss" -> R.string.diag_phase_loss
+    else -> R.string.diag_pe_generic
+})
+
+/** Localized titles for modem DIAG hardware events, keyed by `DiagEventSemantics`. */
+@Composable
+private fun diagEventTitle(key: String): String = stringResource(when (key) {
+    "cm_operational_mode" -> R.string.diag_de_cm_operational_mode
+    "cm_system_mode" -> R.string.diag_de_cm_system_mode
+    "cm_plmn_found" -> R.string.diag_de_cm_plmn_found
+    "cm_service_confirmed" -> R.string.diag_de_cm_service_confirmed
+    "cm_ds_operational_mode" -> R.string.diag_de_cm_ds_operational_mode
+    "cm_ds_plmn_found" -> R.string.diag_de_cm_ds_plmn_found
+    "cm_ds_service_confirmed" -> R.string.diag_de_cm_ds_service_confirmed
+    "cm_ds_system_mode" -> R.string.diag_de_cm_ds_system_mode
+    "lte_rrc_out_of_service" -> R.string.diag_de_lte_rrc_out_of_service
+    "lte_rrc_radio_link_failure" -> R.string.diag_de_lte_rrc_radio_link_failure
+    "lte_rrc_cell_resel_failure" -> R.string.diag_de_lte_rrc_cell_resel_failure
+    "lte_rrc_ho_failure" -> R.string.diag_de_lte_rrc_ho_failure
+    "lte_rrc_cell_resel_started" -> R.string.diag_de_lte_rrc_cell_resel_started
+    "lte_rrc_irat_redir_from_eutran_start" -> R.string.diag_de_lte_rrc_irat_redir_from_eutran_start
+    "lte_rrc_irat_redir_from_eutran_end" -> R.string.diag_de_lte_rrc_irat_redir_from_eutran_end
+    "nr_rrc_ho_failure_v2" -> R.string.diag_de_nr_rrc_ho_failure_v2
+    "nr_rrc_ho_failure_v3" -> R.string.diag_de_nr_rrc_ho_failure_v3
+    "nr_rrc_scg_failure" -> R.string.diag_de_nr_rrc_scg_failure
+    "nr_rrc_mcg_failure" -> R.string.diag_de_nr_rrc_mcg_failure
+    "nr_rrc_irat_ho_from_nr_start" -> R.string.diag_de_nr_rrc_irat_ho_from_nr_start
+    "nr_rrc_irat_ho_from_nr_failure" -> R.string.diag_de_nr_rrc_irat_ho_from_nr_failure
+    "nr_rrc_irat_ho_from_nr_end" -> R.string.diag_de_nr_rrc_irat_ho_from_nr_end
+    "nr_rrc_irat_redir_from_nr_start" -> R.string.diag_de_nr_rrc_irat_redir_from_nr_start
+    "nr_rrc_irat_redir_from_nr_end" -> R.string.diag_de_nr_rrc_irat_redir_from_nr_end
     else -> R.string.diag_pe_generic
 })
 
@@ -465,6 +497,11 @@ private fun processNonClaim(key: String): String = stringResource(when (key) {
     "result_without_request" -> R.string.diag_nc_result_without_request
     "bye_abnormal_is_heuristic" -> R.string.diag_nc_bye_abnormal_is_heuristic
     "not_a_success_rate" -> R.string.diag_nc_not_a_success_rate
+    DiagEventSemantics.NC_MODEM_REPORT -> R.string.diag_nc_diag_event_is_modem_report
+    DiagEventSemantics.NC_END_IS_NOT_SUCCESS -> R.string.diag_nc_diag_event_end_is_not_success
+    DiagEventSemantics.NC_OOS_IS_MODEM_STATE -> R.string.diag_nc_oos_is_modem_state
+    DiagEventSemantics.NC_SCG_IS_NOT_RRC_DROP -> R.string.diag_nc_scg_failure_is_not_rrc_drop
+    DiagEventSemantics.NC_LINK_IS_TEMPORAL -> R.string.diag_nc_diag_event_rrc_link_is_temporal
     else -> R.string.diag_nc_not_a_success_rate
 })
 
@@ -496,15 +533,21 @@ private val DiagRecord.isWorkbenchEvent: Boolean
     get() = type == "process_event" || type == "event" || type == "cell_change" || type == "nas_release" ||
         type == "ims_call" || type == "ims_reg" || type == "ims_state"
 
+/** A modem DIAG hardware event, as opposed to an RRC-derived `type="event"` record. */
+private val DiagRecord.isDiagHardwareEvent: Boolean
+    get() = type == "event" &&
+        DiagEventSemantics.isHardwareEvent(data.optString("src"), data.optInt("event_id", -1))
+
 private fun DiagRecord.matchesEvent(filter: EventFilter): Boolean {
     val family = data.optString("family")
     val legacy = type != "process_event"
     val grouped = family in setOf(
-        "handover", "redirection", "prach", "rrc_access", "attach", "tau", "registration", "call", "ims_register",
+        "handover", "redirection", "reselection", "prach", "rrc_access", "attach", "tau", "registration", "call",
+        "ims_register",
     )
     return when (filter) {
         EventFilter.All -> true
-        EventFilter.Handover -> family == "handover" || family == "redirection"
+        EventFilter.Handover -> family == "handover" || family == "redirection" || family == "reselection"
         EventFilter.Access -> family == "prach" || family == "rrc_access"
         EventFilter.Registration -> family in setOf("attach", "tau", "registration", "ims_register")
         EventFilter.Call -> family == "call"
@@ -552,7 +595,12 @@ private fun DiagRecord.signalingHeading(protocol: String): String =
         when (type) {
             "cell_change" -> stringResource(R.string.diag_event_cell_change)
             "process_event" -> processEventTitle(data.optString("title_key"))
-            else -> title().replaceFirstChar { it.uppercase() }
+            else -> {
+                val key = DiagEventSemantics.effectiveTitleKey(
+                    data.optString("title_key"), data.optInt("event_id", -1))
+                if (isDiagHardwareEvent && key.isNotBlank()) diagEventTitle(key)
+                else title().replaceFirstChar { it.uppercase() }
+            }
         }).filter(String::isNotBlank).joinToString("  ")
 
 @Composable
@@ -563,6 +611,15 @@ private fun DiagRecord.signalingInfo(protocol: String): String {
         add(phaseLabel)
         data.optString("evidence").takeIf { it.isNotBlank() }?.let { add(it) }
         data.optString("detail").takeIf { it == "MO" || it == "MT" }?.let { add(it) }
+        return@buildList
+    }
+    if (isDiagHardwareEvent) {
+        add(processPhaseLabel(DiagEventSemantics.effectivePhase(
+            data.optString("phase"), data.optInt("event_id", -1))))
+        data.optString("evidence").takeIf { it.isNotBlank() }?.let { add(it) }
+        if (data.optString("association_basis") == "time_window") {
+            add(stringResource(R.string.diag_event_link_temporal))
+        }
         return@buildList
     }
     val rat = data.optString("rat")
@@ -1286,16 +1343,23 @@ private fun ProcessEventSummary(record: DiagRecord, linked: List<DiagRecord>, mi
                                 onOpen: (DiagRecord) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(processPhaseLabel(record.data.optString("phase")), style = MaterialTheme.typography.titleSmall,
+        Text(processPhaseLabel(DiagEventSemantics.effectivePhase(
+            record.data.optString("phase"), record.data.optInt("event_id", -1))),
+            style = MaterialTheme.typography.titleSmall,
             color = colors.primary)
         val evidence = record.data.optString("evidence")
         if (evidence.isNotBlank()) {
             Text("${stringResource(R.string.diag_event_evidence)}: $evidence",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
-        val claim = record.data.optString("non_claim")
+        val claim = DiagEventSemantics.effectiveNonClaim(
+            record.data.optString("non_claim"), record.data.optInt("event_id", -1))
         if (claim.isNotBlank()) {
             Text(processNonClaim(claim), style = MaterialTheme.typography.bodySmall, color = colors.tertiary)
+        }
+        if (record.data.optString("association_basis") == "time_window") {
+            Text(processNonClaim(DiagEventSemantics.NC_LINK_IS_TEMPORAL),
+                style = MaterialTheme.typography.bodySmall, color = colors.tertiary)
         }
         if (record.data.has("cause")) {
             Text("${stringResource(R.string.diag_event_evidence)} cause ${record.data.optInt("cause")}",
@@ -1462,7 +1526,7 @@ private fun MessageDetailsScreen(record: DiagRecord, onClose: () -> Unit,
                                 }
                             }
                         }
-                        if (record.type == "process_event") item("process") {
+                        if (record.type == "process_event" || record.isDiagHardwareEvent) item("process") {
                             ProcessEventSummary(record, linkedMessages, missingLinks, onOpenLinked)
                         }
                         if (onRelatedPacket != null) item("related") {
