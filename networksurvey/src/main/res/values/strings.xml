@@ -136,6 +136,10 @@
     <string name="lock_backup_available">Original band backup available. Uninstalling or clearing app data deletes this backup.</string>
     <string name="lock_backup_needed">The original bands must be read and backed up before the first band lock.</string>
     <string name="lock_network_mode">Network mode</string>
+    <string name="lock_radio_info_title">System phone information</string>
+    <string name="lock_radio_info_subtitle">The phone\'s own RadioInfo page can set the preferred network type without root, on Qualcomm, MediaTek and Unisoc.</string>
+    <string name="lock_radio_info_open">Open phone information</string>
+    <string name="lock_radio_info_missing">This phone has no system phone information page, or the ROM blocks it. Try dialing *#*#4636#*#*.</string>
     <string name="lock_mode_auto">Automatic</string>
     <string name="lock_apply_mode">Apply network mode</string>
     <string name="lock_execution_log">Execution log</string>

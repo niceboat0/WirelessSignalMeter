@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MyLocation
@@ -59,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
@@ -456,6 +458,25 @@ internal fun BandLockScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit, mod
                             { pending = BandLockCommand.mode(networkMode); confirmation = "$modeLabel · $modeValue" },
                             Modifier.fillMaxWidth(), enabled = !busy,
                         ) { LockButtonContent(Icons.Rounded.SettingsInputAntenna, modeLabel) }
+                    }
+                }
+                item("radio-info") {
+                    val context = LocalContext.current
+                    var missing by rememberSaveable { mutableStateOf(false) }
+                    LockCard(stringResource(R.string.lock_radio_info_title), Icons.Rounded.Info) {
+                        Text(
+                            stringResource(R.string.lock_radio_info_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button({ missing = !SystemRadioInfo.open(context) }, Modifier.fillMaxWidth()) {
+                            LockButtonContent(Icons.Rounded.Info, stringResource(R.string.lock_radio_info_open))
+                        }
+                        if (missing) Text(
+                            stringResource(R.string.lock_radio_info_missing),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                 }
                 item("console") {
