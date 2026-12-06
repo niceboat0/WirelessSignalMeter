@@ -758,6 +758,86 @@ class RootDiagBackgroundCollectionTest {
         assertFalse(event.data.has("cause"))
         assertFalse(event.data.has("rrc_transaction_id"))
     }
+
+    @Test
+    fun thresholdPeriodOpensOnSustainedLowRateAndStaysOutOfProcedureOutcomes() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+
+        fun lowRate() = process.emit(
+            """{"type":"layer_throughput","rat":"NR","layer":"PDCP","dir":"DL","source":"0xB842",""" +
+                """"src":"0xB842","dt_ms":1000,"mbps":0.20}""",
+        )
+
+        /* One bad sample per second: the 11th reaches the 10 s dwell. */
+        for (i in 0 until 11) {
+            lowRate()
+            advance(1_000)
+        }
+        advance(600)
+
+        val start = model.signaling.value.single { it.type == "threshold_period" }
+        assertEquals("start", start.data.optString("phase"))
+        assertEquals("threshold", start.data.optString("family"))
+        assertEquals("nr_pdcp_dl_low", start.data.optString("threshold_key"))
+        assertEquals("low_throughput_may_be_idle", start.data.optString("non_claim"))
+        assertEquals("threshold_reported_samples_only", start.data.optString("non_claim_general"))
+        assertEquals(1.0, start.data.optDouble("threshold", Double.NaN), 1e-9)
+        assertFalse(start.data.has("period_end_ms"))
+        /* A period is an observation, never a procedure outcome. */
+        assertTrue(model.signaling.value.none { it.type == "process_event" })
+    }
+
+    @Test
+    fun thresholdPeriodClosesOnRecoveryAndOnSampleGap() {
+        fun lowRate(process: FakeCollectorProcess, mbps: Double) = process.emit(
+            """{"type":"layer_throughput","rat":"NR","layer":"PDCP","dir":"DL","src":"0xB842",""" +
+                """"dt_ms":1000,"mbps":$mbps}""",
+        )
+
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        for (i in 0 until 11) {
+            lowRate(process, 0.20)
+            advance(1_000)
+        }
+        /* Ten seconds of healthy samples close the period as recovered. */
+        for (i in 0 until 11) {
+            lowRate(process, 5.00)
+            advance(1_000)
+        }
+        advance(600)
+        val end = model.signaling.value.filter { it.type == "threshold_period" }
+            .single { it.data.optString("phase") == "end" }
+        assertEquals("recovered", end.data.optString("end_basis"))
+        assertTrue(end.data.optLong("duration_ms", 0) >= 10_000)
+        assertTrue(end.data.optInt("sample_count", 0) >= 11)
+
+        /* A second model: the samples stop instead of recovering. */
+        val quiet = model()
+        quiet.enterForeground()
+        advance()
+        val quietProcess = collectors.last()
+        for (i in 0 until 11) {
+            lowRate(quietProcess, 0.20)
+            advance(1_000)
+        }
+        /* Nothing but heartbeats for 18 s: the collector stays alive, the KPI
+           stream does not, and the heartbeat tick closes the period where the
+           samples stopped instead of stretching it. */
+        for (i in 0 until 18) {
+            quietProcess.heartbeat(60)
+            advance(1_000)
+        }
+        advance(600)
+        val gapEnd = quiet.signaling.value.filter { it.type == "threshold_period" }
+            .single { it.data.optString("phase") == "end" }
+        assertEquals("sample_gap", gapEnd.data.optString("end_basis"))
+    }
 }
 
 private class FakeCollectorProcess(initialPackets: Int, private val ignoreClose: Boolean = false) : Process() {

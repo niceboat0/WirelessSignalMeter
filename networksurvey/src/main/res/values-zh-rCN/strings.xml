@@ -495,6 +495,8 @@
     <string name="diag_phase_release">释放</string>
     <string name="diag_phase_state">状态</string>
     <string name="diag_phase_loss">失去服务</string>
+    <string name="diag_phase_start">开始</string>
+    <string name="diag_phase_end">结束</string>
     <string name="diag_event_link_temporal">仅时间相邻</string>
     <string name="diag_de_cm_operational_mode">无线运行模式</string>
     <string name="diag_de_cm_system_mode">无线系统模式</string>
@@ -520,6 +522,16 @@
     <string name="diag_de_nr_rrc_irat_ho_from_nr_end">NR 异系统切换结束</string>
     <string name="diag_de_nr_rrc_irat_redir_from_nr_start">NR 异系统重定向开始</string>
     <string name="diag_de_nr_rrc_irat_redir_from_nr_end">NR 异系统重定向结束</string>
+    <string name="diag_th_nr_pdcp_dl_low">NR PDCP 下行速率持续偏低</string>
+    <string name="diag_th_nr_weak_rsrp">NR 服务小区 RSRP 持续偏弱</string>
+    <string name="diag_th_lte_weak_rsrp">LTE 服务小区 RSRP 持续偏弱</string>
+    <string name="diag_th_nr_pdsch_bler_high">NR PDSCH BLER 持续偏高</string>
+    <string name="diag_threshold_label">门限</string>
+    <string name="diag_threshold_value">观测值</string>
+    <string name="diag_threshold_duration">持续</string>
+    <string name="diag_threshold_samples">个有效样本</string>
+    <string name="diag_threshold_end_recovered">恢复后结束</string>
+    <string name="diag_threshold_end_gap">样本中断而结束</string>
     <string name="diag_pe_handover_request">切换请求</string>
     <string name="diag_pe_handover_in_progress">切换进行中</string>
     <string name="diag_pe_handover_success">切换成功</string>
@@ -603,6 +615,10 @@
     <string name="diag_nc_oos_is_modem_state">无服务是基带状态上报，可能短暂且自行恢复，不等于掉线次数。</string>
     <string name="diag_nc_scg_failure_is_not_rrc_drop">SCG 失败释放的是辅小区组，RRC 连接可能仍然保持。</string>
     <string name="diag_nc_diag_event_rrc_link_is_temporal">关联的 RRC 消息只是时间上相邻，不代表因果关系。</string>
+    <string name="diag_nc_threshold_reported_samples_only">门限判定只使用上报到的样本：样本缺失或分母不足视为无观测，绝不按零处理；门限为本地默认值，不代表运营商规范。</string>
+    <string name="diag_nc_low_throughput_may_be_idle">持续低速率可能只是没有业务或调度很少，不代表网络能力上限。</string>
+    <string name="diag_nc_weak_rsrp_is_serving_report">弱 RSRP 判定只基于服务小区上报值，不代表整网覆盖结论。</string>
+    <string name="diag_nc_high_bler_pdsch_cc0">高 BLER 判定只统计 PDSCH 载波 0 的 CRC 结果；传输块过少的窗口视为无观测。</string>
     <string name="diag_no_matching_messages">当前筛选下没有信令</string>
     <string name="diag_identity_masked">标识已隐藏</string>
     <string name="diag_paging_unsupported">这条寻呼的记录列表暂无法解析</string>

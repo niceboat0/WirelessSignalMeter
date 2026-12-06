@@ -1395,6 +1395,7 @@ class RootDiagViewModel internal constructor(
         private var currentRecordSim = 0
         private val processLedgers = mutableMapOf<Int, ProcessEventLedger>()
         private val processLedger get() = processLedgers.getOrPut(currentRecordSim) { ProcessEventLedger() }
+        private val thresholdMonitors = mutableMapOf<Int, ThresholdMonitor>()
         private val providerNotices = mutableMapOf<String, Pair<ImsProviderStatus, Long>>()
 
         private fun simKey(key: String) = if (currentRecordSim == 0) key else "$key:sim$currentRecordSim"
@@ -1410,6 +1411,7 @@ class RootDiagViewModel internal constructor(
             neighborMeasurementsBySim.clear()
             lastNeighborMeasurementAt.clear()
             processLedgers.clear()
+            thresholdMonitors.clear()
             recentRrc.clear()
             lastEventStates.clear()
             lastChartRecords.clear()
@@ -1798,6 +1800,9 @@ class RootDiagViewModel internal constructor(
             }
             if (type == "status") {
                 receiveStatus(value, now)
+                // The heartbeat is the only steady clock once a KPI stream goes quiet;
+                // it is what closes a period whose samples simply stopped.
+                emitThresholdTransitions(tickThresholdMonitors(now), task, tasks, value, now)
                 val receipts = JSONArray()
                 reception.snapshot().forEach { (sim, source) ->
                     receipts.put(JSONObject().put("sim", sim).put("packets", source.packets)
@@ -1893,6 +1898,139 @@ class RootDiagViewModel internal constructor(
             }
             value.put("related_message_id", recent.optLong("message_id"))
             value.put("association_basis", "time_window")
+        }
+
+        /**
+         * Maps a measurement record onto threshold-rule samples. Extraction
+         * lives in ThresholdFeeds so the gating (what counts as a sample at
+         * all) stays pure and unit-tested; this only picks the fields.
+         */
+        private fun feedThresholdMonitor(value: JSONObject, type: String, now: Long): List<Pair<Int, ThresholdTransition>> {
+            if (type != "layer_throughput" && type != "serving" && type != "nr_pdsch") return emptyList()
+            val monitor = thresholdMonitors.getOrPut(currentRecordSim) { ThresholdMonitor(currentRecordSim) }
+            val transitions: List<ThresholdTransition> = when (type) {
+                "layer_throughput" -> {
+                    val mbps = ThresholdFeeds.nrPdcpDlMbps(
+                        value.optString("rat"), value.optString("layer"), value.optString("dir"),
+                        value.optDouble("mbps", Double.NaN).takeIf { it.isFinite() },
+                    )
+                    if (mbps == null) emptyList()
+                    else monitor.sample(ThresholdRules.NR_PDCP_DL_LOW.key, mbps, now)
+                }
+                "serving" -> {
+                    val rsrp = value.optDouble("rsrp", Double.NaN).takeIf { it.isFinite() }
+                    val rule = ThresholdFeeds.weakRsrpRule(value.optString("rat"), rsrp)
+                    if (rule == null || rsrp == null) emptyList()
+                    else monitor.sample(rule, rsrp, now,
+                        value.optInt("pci", -1).takeIf { it >= 0 },
+                        value.optInt("arfcn", -1).takeIf { it >= 0 })
+                }
+                "nr_pdsch" -> {
+                    val recs = value.optJSONArray("recs")
+                    val bler = if (recs == null) null else (0 until recs.length()).firstNotNullOfOrNull { index ->
+                        val row = recs.optJSONObject(index) ?: return@firstNotNullOfOrNull null
+                        ThresholdFeeds.nrPdschCc0Bler(
+                            row.optInt("cc", -1),
+                            row.optDouble("bler_pct", Double.NaN).takeIf { it.isFinite() },
+                            row.optLong("crc_pass", 0), row.optLong("crc_fail", 0),
+                        )
+                    }
+                    if (bler == null) emptyList()
+                    else monitor.sample(ThresholdRules.NR_PDSCH_BLER_HIGH.key, bler, now,
+                        value.optInt("pci", -1).takeIf { it >= 0 },
+                        value.optInt("arfcn", -1).takeIf { it >= 0 })
+                }
+                else -> emptyList()
+            }
+            return transitions.map { currentRecordSim to it }
+        }
+
+        private fun tickThresholdMonitors(now: Long): List<Pair<Int, ThresholdTransition>> =
+            thresholdMonitors.flatMap { (sim, monitor) -> monitor.tick(now).map { sim to it } }
+
+        /**
+         * Publishes threshold transitions through the same channels as process
+         * events: diagnostic journal, signaling list and, when a task owns the
+         * stream, the task event store that the map and reports read.
+         */
+        private suspend fun emitThresholdTransitions(
+            transitions: List<Pair<Int, ThresholdTransition>>,
+            task: SurveyTask?,
+            tasks: SurveyTaskStore?,
+            value: JSONObject,
+            now: Long,
+        ) {
+            for ((sim, transition) in transitions) {
+                val rule = transition.rule
+                val json = JSONObject()
+                    .put("type", "threshold_period")
+                    .put("event", "threshold_period")
+                    .put("msg", rule.titleZh)
+                    .put("display_msg", rule.titleZh)
+                    .put("title_key", rule.titleKey)
+                    .put("title_zh", rule.titleZh)
+                    .put("threshold_key", rule.key)
+                    .put("family", "threshold")
+                    .put("phase", transition.phase)
+                    .put("non_claim", rule.nonClaim)
+                    .put("non_claim_general", THRESHOLD_NON_CLAIM_GENERAL)
+                    .put("threshold", rule.threshold)
+                    .put("unit", rule.unit)
+                    .put("value", transition.value)
+                    .put("rat", rule.rat)
+                    .put("period_start_ms", transition.startedAt)
+                    .put("received_time_ms", value.optLong("received_time_ms"))
+                    .put("received_elapsed_ms", now)
+                    .put("clock_id", SurveyTaskStore.CLOCK_ID)
+                    .put("collector_run", value.opt("collector_run"))
+                    .put("task_id", value.opt("task_id"))
+                    .put("timeline_event", true)
+                    .put("t", value.optLong("t"))
+                    .put("sim", sim)
+                    .put("dci_source", if (sim > 0) "tagged" else "untagged")
+                    .put("subscription_epoch", contextEpoch)
+                transition.pci?.let { json.put("pci", it) }
+                transition.arfcn?.let { json.put("arfcn", it) }
+                if (transition.phase == "end") {
+                    json.put("period_end_ms", transition.endedAt)
+                        .put("duration_ms", transition.endedAt - transition.startedAt)
+                        .put("sample_count", transition.sampleCount)
+                        .put("end_basis", transition.endBasis)
+                }
+                recordDiagnostic(json)
+                queueSignaling(pending, DiagRecord(nextId++, now, json))
+                if (task != null) {
+                    val title = rule.titleZh + if (transition.phase == "end") " 结束" else " 开始"
+                    val detail = listOfNotNull(
+                        "rule=${rule.key}",
+                        "phase=${transition.phase}",
+                        "threshold=${rule.threshold} ${rule.unit}",
+                        "value=${transition.value}",
+                        "period_start_ms=${transition.startedAt}",
+                        if (transition.phase == "end") "duration_ms=${transition.endedAt - transition.startedAt}" else null,
+                        if (transition.phase == "end") "sample_count=${transition.sampleCount}" else null,
+                        transition.endBasis?.let { "end_basis=$it" },
+                        "non_claim=${rule.nonClaim}",
+                        "non_claim_general=$THRESHOLD_NON_CLAIM_GENERAL",
+                    ).joinToString(" · ")
+                    try {
+                        withContext(Dispatchers.IO) {
+                            tasks?.append(SurveyEvent(
+                                java.util.UUID.randomUUID().toString(), task.id,
+                                value.optLong("received_time_ms").takeIf { it > 0 } ?: System.currentTimeMillis(),
+                                now, SurveyTaskStore.CLOCK_ID, "root_diag", "threshold_period",
+                                title, detail,
+                                rat = rule.rat.takeIf { it == "NR" || it == "LTE" },
+                                pci = transition.pci, arfcn = transition.arfcn,
+                                sourceTimeMs = value.optLong("t").takeIf { it > 0 },
+                                timeBasis = "received",
+                            ))
+                        }
+                    } catch (error: android.database.SQLException) {
+                        timber.log.Timber.w(error, "Could not save threshold event")
+                    }
+                }
+            }
         }
 
         private suspend fun appendTaskEvent(
@@ -2173,6 +2311,10 @@ class RootDiagViewModel internal constructor(
                     }
                 }
             }
+            emitThresholdTransitions(
+                feedThresholdMonitor(value, record.type, now),
+                task, tasks, value, now,
+            )
         }
 
         private fun receiveNas(record: DiagRecord, rat: String) {

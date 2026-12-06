@@ -139,6 +139,10 @@ private val fieldLabels = mapOf(
     "mbps" to "Throughput", "pathloss_db" to "Pathloss", "pusch_dbm" to "PUSCH Tx Power",
     "pucch_dbm" to "PUCCH Tx Power", "prach_n" to "PRACH Count",
     "ambr_dl_mbps" to "DL Session-AMBR", "ambr_ul_mbps" to "UL Session-AMBR",
+    "threshold_key" to "Rule", "threshold" to "Threshold", "unit" to "Unit",
+    "value" to "Observed Value", "period_start_ms" to "Period Start (elapsed ms)",
+    "period_end_ms" to "Period End (elapsed ms)", "duration_ms" to "Duration (ms)",
+    "sample_count" to "Samples", "end_basis" to "End Basis", "non_claim_general" to "General Non-claim",
     "dnn" to "DNN", "apn" to "APN", "qci" to "QCI", "5qi" to "5QI", "qfi" to "QFI",
     "ch" to "Channel", "msg" to "Message", "dir" to "Direction", "len" to "Length (bytes)",
     "psi" to "PDU session ID", "ebi" to "EPS bearer ID", "linked_ebi" to "Linked bearer ID",
@@ -441,6 +445,18 @@ private fun processPhaseLabel(phase: String): String = stringResource(when (phas
     "release" -> R.string.diag_phase_release
     "state" -> R.string.diag_phase_state
     "loss" -> R.string.diag_phase_loss
+    "start" -> R.string.diag_phase_start
+    "end" -> R.string.diag_phase_end
+    else -> R.string.diag_pe_generic
+})
+
+/** Localized titles for threshold periods, keyed by `ThresholdRules`. */
+@Composable
+private fun thresholdTitle(key: String): String = stringResource(when (key) {
+    "nr_pdcp_dl_low" -> R.string.diag_th_nr_pdcp_dl_low
+    "nr_weak_rsrp" -> R.string.diag_th_nr_weak_rsrp
+    "lte_weak_rsrp" -> R.string.diag_th_lte_weak_rsrp
+    "nr_pdsch_bler_high" -> R.string.diag_th_nr_pdsch_bler_high
     else -> R.string.diag_pe_generic
 })
 
@@ -502,6 +518,10 @@ private fun processNonClaim(key: String): String = stringResource(when (key) {
     DiagEventSemantics.NC_OOS_IS_MODEM_STATE -> R.string.diag_nc_oos_is_modem_state
     DiagEventSemantics.NC_SCG_IS_NOT_RRC_DROP -> R.string.diag_nc_scg_failure_is_not_rrc_drop
     DiagEventSemantics.NC_LINK_IS_TEMPORAL -> R.string.diag_nc_diag_event_rrc_link_is_temporal
+    "threshold_reported_samples_only" -> R.string.diag_nc_threshold_reported_samples_only
+    "low_throughput_may_be_idle" -> R.string.diag_nc_low_throughput_may_be_idle
+    "weak_rsrp_is_serving_report" -> R.string.diag_nc_weak_rsrp_is_serving_report
+    "high_bler_pdsch_cc0" -> R.string.diag_nc_high_bler_pdsch_cc0
     else -> R.string.diag_nc_not_a_success_rate
 })
 
@@ -531,7 +551,7 @@ private val DiagRecord.isSignalingMessage: Boolean
 
 private val DiagRecord.isWorkbenchEvent: Boolean
     get() = type == "process_event" || type == "event" || type == "cell_change" || type == "nas_release" ||
-        type == "ims_call" || type == "ims_reg" || type == "ims_state"
+        type == "ims_call" || type == "ims_reg" || type == "ims_state" || type == "threshold_period"
 
 /** A modem DIAG hardware event, as opposed to an RRC-derived `type="event"` record. */
 private val DiagRecord.isDiagHardwareEvent: Boolean
@@ -595,6 +615,7 @@ private fun DiagRecord.signalingHeading(protocol: String): String =
         when (type) {
             "cell_change" -> stringResource(R.string.diag_event_cell_change)
             "process_event" -> processEventTitle(data.optString("title_key"))
+            "threshold_period" -> thresholdTitle(data.optString("title_key"))
             else -> {
                 val key = DiagEventSemantics.effectiveTitleKey(
                     data.optString("title_key"), data.optInt("event_id", -1))
@@ -620,6 +641,16 @@ private fun DiagRecord.signalingInfo(protocol: String): String {
         if (data.optString("association_basis") == "time_window") {
             add(stringResource(R.string.diag_event_link_temporal))
         }
+        return@buildList
+    }
+    if (type == "threshold_period") {
+        add(processPhaseLabel(data.optString("phase")))
+        val threshold = data.optDouble("threshold", Double.NaN)
+        if (threshold.isFinite()) {
+            add("${stringResource(R.string.diag_threshold_label)} " +
+                String.format(Locale.ROOT, "%.1f", threshold) + " ${data.optString("unit")}")
+        }
+        data.optString("evidence").takeIf { it.isNotBlank() }?.let { add(it) }
         return@buildList
     }
     val rat = data.optString("rat")
@@ -1357,6 +1388,36 @@ private fun ProcessEventSummary(record: DiagRecord, linked: List<DiagRecord>, mi
         if (claim.isNotBlank()) {
             Text(processNonClaim(claim), style = MaterialTheme.typography.bodySmall, color = colors.tertiary)
         }
+        if (record.type == "threshold_period") {
+            val threshold = record.data.optDouble("threshold", Double.NaN)
+            if (threshold.isFinite()) {
+                Text("${stringResource(R.string.diag_threshold_label)} " +
+                    String.format(Locale.ROOT, "%.1f", threshold) + " ${record.data.optString("unit")}",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            val observed = record.data.optDouble("value", Double.NaN)
+            if (observed.isFinite()) {
+                Text("${stringResource(R.string.diag_threshold_value)} " +
+                    String.format(Locale.ROOT, "%.2f", observed),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            val general = record.data.optString("non_claim_general")
+            if (general.isNotBlank()) {
+                Text(processNonClaim(general), style = MaterialTheme.typography.bodySmall, color = colors.tertiary)
+            }
+            if (record.data.has("period_end_ms")) {
+                Text("${stringResource(R.string.diag_threshold_duration)} " +
+                    String.format(Locale.ROOT, "%.1f s", record.data.optLong("duration_ms", 0) / 1000.0) +
+                    " · ${record.data.optInt("sample_count", 0)} ${stringResource(R.string.diag_threshold_samples)}",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            when (record.data.optString("end_basis")) {
+                "recovered" -> Text(stringResource(R.string.diag_threshold_end_recovered),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                "sample_gap" -> Text(stringResource(R.string.diag_threshold_end_gap),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+        }
         if (record.data.optString("association_basis") == "time_window") {
             Text(processNonClaim(DiagEventSemantics.NC_LINK_IS_TEMPORAL),
                 style = MaterialTheme.typography.bodySmall, color = colors.tertiary)
@@ -1526,7 +1587,8 @@ private fun MessageDetailsScreen(record: DiagRecord, onClose: () -> Unit,
                                 }
                             }
                         }
-                        if (record.type == "process_event" || record.isDiagHardwareEvent) item("process") {
+                        if (record.type == "process_event" || record.isDiagHardwareEvent ||
+                            record.type == "threshold_period") item("process") {
                             ProcessEventSummary(record, linkedMessages, missingLinks, onOpenLinked)
                         }
                         if (onRelatedPacket != null) item("related") {

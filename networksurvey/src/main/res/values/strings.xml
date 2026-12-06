@@ -704,6 +704,8 @@
     <string name="diag_phase_release">Release</string>
     <string name="diag_phase_state">State</string>
     <string name="diag_phase_loss">Service loss</string>
+    <string name="diag_phase_start">Started</string>
+    <string name="diag_phase_end">Ended</string>
     <string name="diag_event_link_temporal">temporal link only</string>
     <string name="diag_de_cm_operational_mode">Radio operational mode</string>
     <string name="diag_de_cm_system_mode">Radio system mode</string>
@@ -729,6 +731,16 @@
     <string name="diag_de_nr_rrc_irat_ho_from_nr_end">NR inter-RAT handover ended</string>
     <string name="diag_de_nr_rrc_irat_redir_from_nr_start">NR inter-RAT redirection started</string>
     <string name="diag_de_nr_rrc_irat_redir_from_nr_end">NR inter-RAT redirection ended</string>
+    <string name="diag_th_nr_pdcp_dl_low">Sustained low NR PDCP DL rate</string>
+    <string name="diag_th_nr_weak_rsrp">Sustained weak NR serving RSRP</string>
+    <string name="diag_th_lte_weak_rsrp">Sustained weak LTE serving RSRP</string>
+    <string name="diag_th_nr_pdsch_bler_high">Sustained high NR PDSCH BLER</string>
+    <string name="diag_threshold_label">Threshold</string>
+    <string name="diag_threshold_value">Observed value</string>
+    <string name="diag_threshold_duration">Lasted</string>
+    <string name="diag_threshold_samples">valid samples</string>
+    <string name="diag_threshold_end_recovered">Closed after sustained recovery samples</string>
+    <string name="diag_threshold_end_gap">Closed because the samples stopped</string>
     <string name="diag_pe_handover_request">Handover request</string>
     <string name="diag_pe_handover_in_progress">Handover in progress</string>
     <string name="diag_pe_handover_success">Handover success</string>
@@ -812,6 +824,10 @@
     <string name="diag_nc_oos_is_modem_state">Out of service is a modem state report. It may be brief and self-recovering, so it is not a drop counter.</string>
     <string name="diag_nc_scg_failure_is_not_rrc_drop">An SCG failure releases the secondary cell group. The RRC connection may still be up.</string>
     <string name="diag_nc_diag_event_rrc_link_is_temporal">The linked RRC message is only a neighbour in time. It is not a proven cause.</string>
+    <string name="diag_nc_threshold_reported_samples_only">Threshold verdicts use reported samples only: a missing sample or a small denominator counts as no observation, never as zero, and the thresholds are local defaults, not an operator spec.</string>
+    <string name="diag_nc_low_throughput_may_be_idle">A sustained low rate can simply mean no traffic or light scheduling. It is not a network capacity verdict.</string>
+    <string name="diag_nc_weak_rsrp_is_serving_report">The weak-RSRP verdict is based on the serving-cell report only. It is not a whole-network coverage verdict.</string>
+    <string name="diag_nc_high_bler_pdsch_cc0">The high-BLER verdict counts PDSCH carrier 0 CRC results only. Windows with too few transport blocks count as no observation.</string>
     <string name="diag_no_matching_messages">No messages for this filter</string>
     <string name="diag_identity_masked">Identifier masked</string>
     <string name="diag_paging_unsupported">Paging record list could not be decoded</string>
