@@ -2273,6 +2273,16 @@ class RootDiagViewModel internal constructor(
                     storeMeasurement("lte_rach:serving", record)
                 }
                 "lte_cell", "lte_mib" -> receiveLteCell(record)
+                /* 0xB96D v3.5 names cells the modem will measure. Only identity
+                   is decoded, so it is kept apart from the measured-neighbour
+                   table and never enters a signal-level average. */
+                "nr_meas_candidate" -> {
+                    val arfcn = value.optInt("arfcn", -1)
+                    val pci = value.optInt("pci", -1)
+                    if (arfcn in 1..3_279_165 && pci in 0..1007) {
+                        storeMeasurement("nr_meas_candidate:$arfcn:$pci", record)
+                    }
+                }
                 in signalTypes -> receiveMeasurement(record, rat)
                 "nr_neighbor_sinr" -> receiveNrNeighborSinr(record)
                 "rrc" -> if ((rat == "NR" || rat == "LTE") && !record.isEstimated()) receiveRrc(record, rat)
