@@ -41,6 +41,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowToast
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
@@ -63,7 +64,18 @@ class BandLockLayoutTest {
         checkLayout(width = 640, height = 1520, suffix = "-compact")
     }
 
-    private fun checkLayout(width: Int = 720, height: Int = 1760, suffix: String = "") {
+    @Test
+    fun unavailableSystemRadioInfoShowsFallbackDialog() {
+        checkLayout(openRadioInfo = { false }, expectRadioInfoFallback = true)
+    }
+
+    private fun checkLayout(
+        width: Int = 720,
+        height: Int = 1760,
+        suffix: String = "",
+        openRadioInfo: (android.content.Context) -> Boolean = { true },
+        expectRadioInfoFallback: Boolean = false,
+    ) {
         val context = RuntimeEnvironment.getApplication()
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         prefs.edit().clear().commit()
@@ -95,7 +107,10 @@ class BandLockLayoutTest {
             setParentCompositionContext(recomposer)
             setContent {
                 NsTheme {
-                    BandLockScreen(rootDiag, {}, model, openRadioInfo = { systemPageLaunches++; true })
+                    BandLockScreen(rootDiag, {}, model, openRadioInfo = {
+                        systemPageLaunches++
+                        openRadioInfo(it)
+                    })
                 }
             }
         }
@@ -176,6 +191,9 @@ class BandLockLayoutTest {
             settle()
             click("打开手机信息")
             assertEquals(1, systemPageLaunches)
+            if (expectRadioInfoFallback) {
+                assertTrue(ShadowToast.getTextOfLatestToast().contains("系统未开放此手机信息页"))
+            }
             scrollUntil("命令控制台")
             assertTrue(
                 root().allNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.Text) }

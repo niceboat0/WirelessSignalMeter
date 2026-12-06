@@ -1,6 +1,7 @@
 package com.craxiom.networksurvey.ui.bandlock
 
 import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -125,7 +126,6 @@ internal fun BandLockScreen(
     val lockScroll = rememberLazyListState()
     val advancedScroll = rememberLazyListState()
     var networkMode by rememberSaveable { mutableStateOf(state.appliedMode ?: LockNetworkMode.Auto) }
-    var radioInfoUnavailable by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.appliedMode) { state.appliedMode?.let { networkMode = it } }
     var lteBands by rememberSaveable { mutableStateOf("") }
     var nrBands by rememberSaveable { mutableStateOf("") }
@@ -467,7 +467,11 @@ internal fun BandLockScreen(
                             Modifier.fillMaxWidth(), enabled = !busy,
                         ) { LockButtonContent(Icons.Rounded.SettingsInputAntenna, modeLabel) }
                         Button(
-                            onClick = { radioInfoUnavailable = !openRadioInfo(context) },
+                                onClick = {
+                                    if (!openRadioInfo(context)) {
+                                        Toast.makeText(context, R.string.lock_radio_info_missing, Toast.LENGTH_LONG).show()
+                                    }
+                                },
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !busy,
                         ) {
@@ -517,15 +521,6 @@ internal fun BandLockScreen(
                 }
             }
         }
-    }
-    if (radioInfoUnavailable) AppDialog(
-        show = true,
-        onDismissRequest = { radioInfoUnavailable = false },
-        title = stringResource(R.string.lock_radio_info_title),
-        confirmText = stringResource(android.R.string.ok),
-        onConfirm = { radioInfoUnavailable = false },
-    ) {
-        Text(stringResource(R.string.lock_radio_info_missing))
     }
     pending?.let { action ->
         AppDialog(
