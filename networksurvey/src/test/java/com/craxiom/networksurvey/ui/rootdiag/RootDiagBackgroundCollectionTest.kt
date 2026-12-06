@@ -593,6 +593,65 @@ class RootDiagBackgroundCollectionTest {
         assertTrue(samples.contentEquals(archived.readBytes()))
         assertEquals(RootDiagStatus.Running, model.signal.value.status)
     }
+
+    @Test
+    fun modemEventIsLocalizedButKeepsEnglishEvidenceAndIsNotAProcedure() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+
+        process.emit(
+            """{"type":"event","rat":"LTE","src":"EVENT","event_id":1607,""" +
+                """"event":"LTE_RRC_OUT_OF_SERVICE","msg":"LTE_RRC_OUT_OF_SERVICE",""" +
+                """"display_msg":"LTE_RRC_OUT_OF_SERVICE","payload_len":0,"t":1}""",
+        )
+        advance(600)
+
+        val event = model.signaling.value.single { it.type == "event" }
+        assertEquals("service", event.data.optString("family"))
+        assertEquals("loss", event.data.optString("phase"))
+        assertEquals("oos_is_modem_state", event.data.optString("non_claim"))
+        /* Display is localized... */
+        assertEquals("LTE 无服务", event.data.optString("display_msg"))
+        assertEquals("LTE 无服务", event.title())
+        /* ...but the collector's raw name is untouched for export. */
+        assertEquals("LTE_RRC_OUT_OF_SERVICE", event.data.optString("msg"))
+        assertEquals("LTE_RRC_OUT_OF_SERVICE", event.data.optString("event"))
+        /* A baseband report must not become a procedure outcome. */
+        assertTrue(model.signaling.value.none { it.type == "process_event" })
+    }
+
+    @Test
+    fun modemEventLinksToNearbyRrcAsTemporalContextOnly() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+
+        process.emit(
+            """{"type":"rrc","rat":"NR","msg":"rrcReconfiguration","ch":"DL-DCCH",""" +
+                """"pci":899,"arfcn":633984,"t":10}""",
+        )
+        advance(100)
+        process.emit(
+            """{"type":"event","rat":"NR","src":"EVENT","event_id":3243,""" +
+                """"event":"NR5G_RRC_SCG_FAILURE","msg":"NR5G_RRC_SCG_FAILURE",""" +
+                """"display_msg":"NR5G_RRC_SCG_FAILURE","t":11}""",
+        )
+        advance(600)
+
+        val rrc = model.signaling.value.single { it.type == "rrc" }
+        val event = model.signaling.value.single { it.type == "event" }
+        /* Cell context is carried over... */
+        assertEquals(899, event.data.optInt("pci", -1))
+        assertEquals(633984, event.data.optInt("arfcn", -1))
+        /* ...but only as a temporal neighbour: no cause or transaction id. */
+        assertEquals("time_window", event.data.optString("association_basis"))
+        assertEquals(rrc.data.optLong("message_id"), event.data.optLong("related_message_id"))
+        assertFalse(event.data.has("cause"))
+        assertFalse(event.data.has("rrc_transaction_id"))
+    }
 }
 
 private class FakeCollectorProcess(initialPackets: Int, private val ignoreClose: Boolean = false) : Process() {

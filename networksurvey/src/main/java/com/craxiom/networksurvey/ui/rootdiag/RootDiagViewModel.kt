@@ -1766,6 +1766,7 @@ class RootDiagViewModel internal constructor(
                 .put("subscription_epoch", contextEpoch)
             if (taskId != null && runTaskIds.add(taskId)) run.put("task_ids", JSONArray(runTaskIds.toList()))
             val messageRat = value.optString("rat")
+            applyDiagEventSemantics(value, type)
             associateRrcEvent(value, type, messageRat, now)
             if (type in processObservationTypes && !value.has("message_id")) value.put("message_id", nextId)
             val stateKey = simKey("$type:${value.optString("rat")}")
@@ -1830,21 +1831,55 @@ class RootDiagViewModel internal constructor(
             }
         }
 
+        /**
+         * Labels a modem DIAG event with a Chinese title, a family, a phase and a
+         * non-claim. Only display fields are touched: `msg`/`event` keep the
+         * collector's English name so the raw evidence stays exportable.
+         */
+        private fun applyDiagEventSemantics(value: JSONObject, type: String) {
+            if (type != "event") return
+            val eventId = value.optInt("event_id", -1)
+            if (!DiagEventSemantics.isHardwareEvent(value.optString("src"), eventId)) return
+            val meaning = DiagEventSemantics.of(eventId) ?: return
+            value.put("family", meaning.family)
+                .put("phase", meaning.phase)
+                .put("non_claim", meaning.nonClaim)
+                .put("title_key", meaning.titleKey)
+                .put("title_zh", meaning.titleZh)
+                .put("display_msg", meaning.titleZh)
+                .put("evidence", "diag_event_$eventId")
+        }
+
         private fun associateRrcEvent(value: JSONObject, type: String, rat: String, now: Long) {
             if (type == "rrc") {
                 value.put("message_id", nextId)
                 recentRrc[simKey(rat)] = value
             }
             if (type != "event") return
-            val parent = recentRrc[simKey(rat)]?.takeIf {
-                it.optString("msg") == value.optString("msg") &&
-                    it.optString("task_id") == value.optString("task_id") &&
+            val recent = recentRrc[simKey(rat)]?.takeIf {
+                it.optString("task_id") == value.optString("task_id") &&
                     now - it.optLong("received_elapsed_ms") in 0..1_000
             } ?: return
-            for (key in listOf("pci", "arfcn", "src", "rrc_transaction_id", "cause", "tentative", "guess", "decode_incomplete")) {
-                if (!value.has(key) && parent.has(key)) value.put(key, parent.get(key))
+            val parent = recent.takeIf { it.optString("msg") == value.optString("msg") }
+            if (parent != null) {
+                for (key in listOf("pci", "arfcn", "src", "rrc_transaction_id", "cause", "tentative", "guess", "decode_incomplete")) {
+                    if (!value.has(key) && parent.has(key)) value.put(key, parent.get(key))
+                }
+                value.put("related_message_id", parent.optLong("message_id"))
+                return
             }
-            value.put("related_message_id", parent.optLong("message_id"))
+            /* A modem event name never equals an RRC message name, so the match above
+               cannot fire for it. Fall back to the nearest RRC message on the same RAT
+               and SIM, carry only the cell context, and mark the link as temporal: it
+               is a neighbour in time, not a proven cause, and no cause/transaction id
+               is inherited. */
+            if (!DiagEventSemantics.isHardwareEvent(value.optString("src"), value.optInt("event_id", -1))) return
+            if (!recent.has("message_id")) return
+            for (key in listOf("pci", "arfcn")) {
+                if (!value.has(key) && recent.has(key)) value.put(key, recent.get(key))
+            }
+            value.put("related_message_id", recent.optLong("message_id"))
+            value.put("association_basis", "time_window")
         }
 
         private suspend fun appendTaskEvent(
@@ -1875,10 +1910,12 @@ class RootDiagViewModel internal constructor(
                 ebi = value.optInt("ebi", -1),
                 state = state,
                 estimated = estimated,
+                eventId = if (value.optString("src") == "EVENT") value.optInt("event_id", -1) else -1,
             )
             val safeValue = redactDiagnostic(value)
             val details = listOf("msg", "cause", "why", "from_pci", "from_arfcn", "to_pci",
-                "to_arfcn", "rrc_transaction_id", "related_message_id", "collector_run", "src", "tentative", "guess", "decode_incomplete")
+                "to_arfcn", "rrc_transaction_id", "related_message_id", "collector_run", "src", "event_id",
+                "tentative", "guess", "decode_incomplete")
                 .filter { safeValue.has(it) }.joinToString(" · ") { "$it=${safeValue.opt(it)}" }
             try {
                 withContext(Dispatchers.IO) {
@@ -3194,16 +3231,20 @@ internal fun formatDiagnosticEventTitle(
     ebi: Int,
     state: String,
     estimated: Boolean,
-): String = when (type) {
-    "cell_change" -> "服务小区变化（DIAG）"
-    "nas_release" -> {
-        val session = psi.takeIf { it > 0 }?.let { "PSI $it" }
-            ?: ebi.takeIf { it >= 0 }?.let { "EBI $it" }
-        listOfNotNull(rat?.let { "$it 会话释放" } ?: "NAS 会话释放", session).joinToString(" · ")
+    eventId: Int = -1,
+): String {
+    if (eventId > 0) DiagEventSemantics.of(eventId)?.let { return it.titleZh }
+    return when (type) {
+        "cell_change" -> "服务小区变化（DIAG）"
+        "nas_release" -> {
+            val session = psi.takeIf { it > 0 }?.let { "PSI $it" }
+                ?: ebi.takeIf { it >= 0 }?.let { "EBI $it" }
+            listOfNotNull(rat?.let { "$it 会话释放" } ?: "NAS 会话释放", session).joinToString(" · ")
+        }
+        else -> (if (messageRat == "IMS") event else msg)
+            .ifBlank { event.ifBlank { listOf(type, state.trim(':')).filter { it.isNotBlank() }.joinToString(" ") } } +
+            if (estimated) "（推测）" else ""
     }
-    else -> (if (messageRat == "IMS") event else msg)
-        .ifBlank { event.ifBlank { listOf(type, state.trim(':')).filter { it.isNotBlank() }.joinToString(" ") } } +
-        if (estimated) "（推测）" else ""
 }
 
 private fun AndroidLteSinrReader.Sample.toDiagnosticJson() = JSONObject().apply {
