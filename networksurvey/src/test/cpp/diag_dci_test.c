@@ -60,6 +60,7 @@ typedef long long ssize_t;
 #define EINTR 4
 #define CLOCK_REALTIME 0
 #define DCI_OK 1001
+#define EBUSY 16
 #ifndef ENOENT
 #define ENOENT 2
 #endif
@@ -198,7 +199,7 @@ static void dci_enable_nr_bootstrap(void) { nr_bootstrap_calls++; }
 static int g_diag_router_restart_rc, restart_calls, restart_result, restarting_status;
 static int g_event_subscribe_rc, g_events_accepted;
 static int restart_vendor_diag_router(void) { restart_calls++; return restart_result; }
-static int g_dci_reregister_rc, reregister_calls, reregister_result = DCI_OK;
+static int g_dci_reregister_rc, g_dci_reregister_pending, reregister_calls, reregister_result = DCI_OK;
 static int dci_reregister_client(void) { reregister_calls++; return reregister_result; }
 static void elog(const char *format, ...) { (void)format; }
 static void emit_status_locked(const char *state, int rc) {
@@ -360,7 +361,7 @@ DCI_EXPORT int test_diag_dci(void) {
     CHECK(reregister_calls == 1 && g_dci_reregister_rc == DCI_OK && !g_stop);
     CHECK(base_calls == previous_base_calls + 1 && restarting_status == previous_restarting);
     CHECK(contains(emitted[0], "\"action\":\"reregister\""));
-    /* Attempt 2 never restarts or re-registers; it only resubscribes. */
+    /* A completed rebuild is not repeated at attempt 2. */
     emitted_count = 0;
     dci_resubscribe_base(2);
     CHECK(reregister_calls == 1 && base_calls == previous_base_calls + 2);
@@ -372,7 +373,19 @@ DCI_EXPORT int test_diag_dci(void) {
     CHECK(reregister_calls == 2 && g_stop && restarting_status == previous_restarting + 1);
     CHECK(base_calls == previous_base_calls);
     g_stop = 0;
+    /* An in-flight health query defers rebuilding without stopping or waiting. */
+    reregister_result = -EBUSY;
+    previous_base_calls = base_calls;
+    int previous_register = reregister_calls;
+    dci_resubscribe_base(1);
+    CHECK(!g_stop && g_dci_reregister_pending && reregister_calls == previous_register + 1);
+    CHECK(base_calls == previous_base_calls + 1);
+    /* The second attempt can finish that deferred rebuild without router restart. */
     reregister_result = DCI_OK;
+    int previous_restart = restart_calls;
+    dci_resubscribe_base(2);
+    CHECK(!g_stop && !g_dci_reregister_pending && reregister_calls == previous_register + 2);
+    CHECK(restart_calls == previous_restart && base_calls == previous_base_calls + 2);
     restart_result = 0;
     atomic_store(&g_dci_callbacks, 1581);
     atomic_store(&g_diag_recovery_callbacks, 1581);

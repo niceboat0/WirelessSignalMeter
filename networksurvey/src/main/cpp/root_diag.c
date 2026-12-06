@@ -6743,6 +6743,8 @@ static int g_diag_lifecycle_rc = -999;
 static int g_diag_router_restart_rc = -999;
 static const char *g_diag_router_service; /* NULL until a restart was considered; "none" when absent */
 static int g_dci_reregister_rc = -999;
+static unsigned g_dci_client_generation;
+static int g_dci_reregister_pending;
 static int g_live_details_before_first_packet;
 static atomic_int g_diag_recovery_attempts = ATOMIC_VAR_INIT(0);
 static atomic_int g_diag_recovery_last_rc = ATOMIC_VAR_INIT(-2);
@@ -6817,6 +6819,7 @@ static void emit_status_locked(const char *state, int rc) {
     if (g_diag_router_restart_rc != -999) jb_i(&j, "diag_router_restart_rc", g_diag_router_restart_rc);
     if (g_diag_router_service) jb_add(&j, ",\"diag_router_service\":\"%s\"", g_diag_router_service);
     if (g_dci_reregister_rc != -999) jb_i(&j, "dci_reregister_rc", g_dci_reregister_rc);
+    jb_i(&j, "dci_client_generation", (int)g_dci_client_generation);
     if (g_dci_client_rc >= 0) jb_i(&j, "dci_client_rc", g_dci_client_rc);
     if (g_dci_client_id >= 0) jb_i(&j, "dci_client_id", g_dci_client_id);
     if (g_dci_support_rc >= 0) jb_i(&j, "dci_support_rc", g_dci_support_rc);
@@ -7006,6 +7009,9 @@ static pthread_cond_t g_health_cond = PTHREAD_COND_INITIALIZER;
 static pthread_t g_health_thread;
 static int g_health_started, g_health_exit;
 static unsigned g_health_pending;
+/* Only the optional health worker waits on this gate. Recovery uses trylock:
+ * a stuck vendor query must not block masks, heartbeats or recording stop. */
+static pthread_mutex_t g_dci_client_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static void dci_health_request(unsigned reason) {
     if (!g_health_started) return;
@@ -7035,6 +7041,7 @@ static void *dci_health_worker(void *unused) {
         unsigned reasons = g_health_pending;
         g_health_pending = 0;
         pthread_mutex_unlock(&g_health_mu);
+        pthread_mutex_lock(&g_dci_client_mu);
         struct diag_dci_health sample = {0};
         int64_t started = mono_ms();
         previous_query = started;
@@ -7043,7 +7050,7 @@ static void *dci_health_worker(void *unused) {
         /* Peripheral zero is MPSS on the local processor, not the SIM number.
          * This optional vendor call can block; it owns no collector locks and
          * has its own worker so subscriptions, heartbeats and stop ACKs run. */
-        int rc = p_health(g_client, &sample, 0);
+        int rc = g_client >= 0 ? p_health(g_client, &sample, 0) : -2;
         int64_t finished = mono_ms();
         atomic_store(&g_health_query_at, 0);
         pthread_mutex_lock(&g_mu);
@@ -7079,6 +7086,7 @@ static void *dci_health_worker(void *unused) {
         }
         jb_emit(&j);
         pthread_mutex_unlock(&g_mu);
+        pthread_mutex_unlock(&g_dci_client_mu);
         pthread_mutex_lock(&g_health_mu);
     }
     pthread_mutex_unlock(&g_health_mu);
@@ -7402,7 +7410,9 @@ static const char *diag_router_service_name(void) {
 static int restart_vendor_diag_router(void) {
     const char *marker = "/data/local/tmp/.wireless-root-diag.router-restart";
     const char *service = diag_router_service_name();
+    pthread_mutex_lock(&g_mu);
     g_diag_router_service = service ? service : "none";
+    pthread_mutex_unlock(&g_mu);
     if (!service) return -ENOENT;
     struct stat info;
     if (stat(marker, &info) == 0) {
@@ -7427,30 +7437,58 @@ static int restart_vendor_diag_router(void) {
  * caller re-enables the masks on the new client. */
 static int dci_reregister_client(void) {
     if (!p_reg || !p_rel || (!p_stream && !p_stream_proc)) return -2;
+    int locked = pthread_mutex_trylock(&g_dci_client_mu);
+    if (locked) return -locked;
+    int rc = -ECANCELED;
+    if (g_stop) goto done;
     if (g_client >= 0) {
         int id = g_client;
         int released = p_rel(&id);
         elog("recovery: diag_release_dci_client -> %d", released);
+        if (released != DCI_OK) { rc = released; goto done; }
         g_client = -1;
     }
+    pthread_mutex_lock(&g_mu);
+    g_dci_client_id = -1;
+    g_dci_client_generation++;
+    g_health.valid = 0;
+    g_sim_tags = 0;
+    g_dci_setver_rc = g_dci_stream_rc = -2;
+    pthread_mutex_unlock(&g_mu);
     int sigtype = SIGCONT; uint16_t list = 0xFFFF; int cid = -1;
-    int rc = p_reg(&cid, &list, g_proc, &sigtype);
+    rc = p_reg(&cid, &list, g_proc, &sigtype);
     elog("recovery: diag_register_dci_client -> %d client=%d", rc, cid);
-    if (rc != DCI_OK) return rc;
+    pthread_mutex_lock(&g_mu);
+    g_dci_client_rc = rc;
+    pthread_mutex_unlock(&g_mu);
+    if (rc != DCI_OK) goto done;
+    if (cid < 0) { rc = -EINVAL; goto done; }
     g_client = cid;
+    pthread_mutex_lock(&g_mu);
     g_dci_client_id = cid;
+    pthread_mutex_unlock(&g_mu);
+    int setver = -2;
     if (p_setver) {
-        g_dci_setver_rc = p_setver(cid, 1);
-        g_sim_tags = g_dci_setver_rc == DCI_OK;
+        setver = p_setver(cid, 1);
     }
-    rc = g_dci_stream_rc = p_stream_proc ? p_stream_proc(cid, on_log, on_event) : p_stream(on_log, on_event);
+    pthread_mutex_lock(&g_mu);
+    g_dci_setver_rc = setver;
+    g_sim_tags = setver == DCI_OK;
+    pthread_mutex_unlock(&g_mu);
+    rc = p_stream_proc ? p_stream_proc(cid, on_log, on_event) : p_stream(on_log, on_event);
+    pthread_mutex_lock(&g_mu);
+    g_dci_stream_rc = rc;
+    pthread_mutex_unlock(&g_mu);
     elog("recovery: register dci stream -> %d", rc);
+done:
+    pthread_mutex_unlock(&g_dci_client_mu);
     return rc;
 }
 
 static void dci_resubscribe_base(int attempt) {
     dci_health_request(DCI_HEALTH_BEFORE_RECOVERY);
     unsigned long callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
+    if (callbacks) g_dci_reregister_pending = 0;
     int reregistered = 0;
     if (diag_router_restart_allowed(attempt, callbacks, atomic_load(&g_dci_channel))) {
         g_diag_router_restart_rc = restart_vendor_diag_router();
@@ -7462,19 +7500,25 @@ static void dci_resubscribe_base(int attempt) {
             g_stop = 1;
             return;
         }
-        if (g_diag_router_restart_rc == -ENOENT) {
-            g_dci_reregister_rc = dci_reregister_client();
-            elog("no diag-router service; re-register DCI client -> %d", g_dci_reregister_rc);
-            if (g_dci_reregister_rc != DCI_OK) {
-                /* Without a client the masks below cannot land; let the app start a fresh collector. */
-                pthread_mutex_lock(&g_mu);
-                emit_status_locked("restarting", 7);
-                pthread_mutex_unlock(&g_mu);
-                g_stop = 1;
-                return;
-            }
-            reregistered = 1;
+        if (g_diag_router_restart_rc == -ENOENT) g_dci_reregister_pending = 1;
+    }
+    if (g_dci_reregister_pending && !callbacks && !g_stop &&
+        atomic_load(&g_dci_channel) != DIAG_CHANNEL_CLOSED) {
+        int reregister_rc = dci_reregister_client();
+        pthread_mutex_lock(&g_mu);
+        g_dci_reregister_rc = reregister_rc;
+        pthread_mutex_unlock(&g_mu);
+        elog("no diag-router service; re-register DCI client -> %d", reregister_rc);
+        if (reregister_rc != -EBUSY) g_dci_reregister_pending = 0;
+        if (reregister_rc != DCI_OK && reregister_rc != -EBUSY) {
+            /* No usable client: let the app start a fresh collector. */
+            pthread_mutex_lock(&g_mu);
+            emit_status_locked("restarting", 7);
+            pthread_mutex_unlock(&g_mu);
+            g_stop = 1;
+            return;
         }
+        reregistered = reregister_rc == DCI_OK;
     }
     struct dci_mask_result result = {0};
     int accepted = dci_enable_logs(g_codes, N_LIVE_BASE, &result);
@@ -7501,7 +7545,8 @@ static void dci_resubscribe_base(int attempt) {
            attempt, (long long)silent_ms, callbacks, dci_channel_name(atomic_load(&g_dci_channel)),
            result.count, result.batch_rc, accepted,
            accepted == result.count ? "ok" : accepted ? "partial" : "failed",
-           reregistered ? "reregister" : "resubscribe", wanted, g_details_mask.accepted, g_nr_bootstrap_mask.accepted,
+           reregistered ? "reregister" : g_dci_reregister_pending ? "reregister_deferred" : "resubscribe",
+           wanted, g_details_mask.accepted, g_nr_bootstrap_mask.accepted,
            g_event_subscribe_rc, g_events_accepted);
     jb_emit(&j);
     pthread_mutex_unlock(&g_mu);
