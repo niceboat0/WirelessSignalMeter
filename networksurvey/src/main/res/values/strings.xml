@@ -136,6 +136,9 @@
     <string name="lock_backup_available">Original band backup available. Uninstalling or clearing app data deletes this backup.</string>
     <string name="lock_backup_needed">The original bands must be read and backed up before the first band lock.</string>
     <string name="lock_network_mode">Network mode</string>
+    <string name="lock_radio_info_title">System phone information</string>
+    <string name="lock_radio_info_open">Open phone information</string>
+    <string name="lock_radio_info_missing">This phone information page is not exposed by the system. Try dialing *#*#4636#*#*.</string>
     <string name="lock_mode_auto">Automatic</string>
     <string name="lock_apply_mode">Apply network mode</string>
     <string name="lock_execution_log">Execution log</string>
