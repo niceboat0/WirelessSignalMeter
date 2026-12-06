@@ -14,6 +14,7 @@ import com.craxiom.networksurvey.ui.cellular.baidumap.RoadCoverageScreen
 import com.craxiom.networksurvey.ui.bandlock.BandLockScreen
 import com.craxiom.networksurvey.ui.bandlock.BandLockViewModel
 import com.craxiom.networksurvey.ui.cellular.model.ServingCellInfo
+import com.craxiom.networksurvey.ui.deviceinfo.DeviceInfoScreen
 import com.craxiom.networksurvey.ui.engparam.EngineeringParamsScreen
 import com.craxiom.networksurvey.ui.speedtest.SpeedTestScreen
 import com.craxiom.networksurvey.ui.tasks.TestPlansScreen
@@ -113,6 +114,10 @@ fun NavGraphBuilder.mainGraph(
             BandLockScreen(rootDiag = rootDiag, onBack = { mainNavController.navigateUp() }, model = bandLock)
         }
 
+        composable(NavOption.DeviceInfo.name) {
+            DeviceInfoScreen(onBack = { mainNavController.navigateUp() })
+        }
+
         composable(NavOption.Signaling.name) {
             SignalingScreen(rootDiag, onBack = { mainNavController.navigateUp() })
         }
@@ -134,7 +139,8 @@ enum class NavOption {
     Acknowledgments,
     WatchlistHistory,
     WatchlistHistoryDetail,
-    ColorPalette
+    ColorPalette,
+    DeviceInfo,
 }
 
 @Composable
