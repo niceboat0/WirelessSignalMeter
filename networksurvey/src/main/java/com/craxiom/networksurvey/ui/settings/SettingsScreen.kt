@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -70,6 +71,7 @@ fun SettingsScreen(
     onNavigateToAcknowledgments: () -> Unit = {},
     onNavigateToEngParams: () -> Unit = {},
     onNavigateToTheme: () -> Unit = {},
+    onNavigateToDeviceInfo: () -> Unit = {},
     bottomContentPadding: Dp = 24.dp,
     rootDiag: RootDiagViewModel? = null,
 ) {
@@ -97,6 +99,8 @@ fun SettingsScreen(
                     DiagCollectionSettings(rootDiag)
                     SettingsDivider()
                     DeviceCapabilitySummary(rootDiag)
+                    SettingsDivider()
+                    SettingsLink(Icons.Rounded.Info, "设备信息", "IMEI、IMSI、ICCID、基带版本等", onNavigateToDeviceInfo)
                     SettingsDivider()
                     DiagnosticLogExport(rootDiag)
                 }

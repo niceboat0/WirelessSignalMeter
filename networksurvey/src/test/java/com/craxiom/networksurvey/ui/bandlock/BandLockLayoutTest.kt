@@ -41,6 +41,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowToast
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
@@ -63,7 +64,18 @@ class BandLockLayoutTest {
         checkLayout(width = 640, height = 1520, suffix = "-compact")
     }
 
-    private fun checkLayout(width: Int = 720, height: Int = 1760, suffix: String = "") {
+    @Test
+    fun unavailableSystemRadioInfoShowsFallbackDialog() {
+        checkLayout(openRadioInfo = { false }, expectRadioInfoFallback = true)
+    }
+
+    private fun checkLayout(
+        width: Int = 720,
+        height: Int = 1760,
+        suffix: String = "",
+        openRadioInfo: (android.content.Context) -> Boolean = { true },
+        expectRadioInfoFallback: Boolean = false,
+    ) {
         val context = RuntimeEnvironment.getApplication()
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         prefs.edit().clear().commit()
@@ -86,13 +98,21 @@ class BandLockLayoutTest {
         whenever(model.qmi).thenReturn(qmi)
         whenever(model.device).thenReturn("Samsung SM-S9370 · SM8750")
         whenever(rootDiag.signal).thenReturn(signal)
+        var systemPageLaunches = 0
         val clock = BroadcastFrameClock()
         val recomposer = Recomposer(Dispatchers.Main.immediate)
         val recomposition = CoroutineScope(Dispatchers.Main.immediate + clock)
             .launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
         val view = ComposeView(activity).apply {
             setParentCompositionContext(recomposer)
-            setContent { NsTheme { BandLockScreen(rootDiag, {}, model) } }
+            setContent {
+                NsTheme {
+                    BandLockScreen(rootDiag, {}, model, openRadioInfo = {
+                        systemPageLaunches++
+                        openRadioInfo(it)
+                    })
+                }
+            }
         }
         activity.setContentView(view)
         fun settle() = settle(activity, clock, width, height)
@@ -105,6 +125,17 @@ class BandLockLayoutTest {
         }
         fun bandInput() = root().allNodes().firstNotNullOf {
             it.config.getOrNull(SemanticsProperties.EditableText)?.text
+        }
+        fun scrollUntil(label: String) {
+            repeat(12) {
+                if (root().findLabel(label) != null) return
+                val scroll = root().allNodes().firstNotNullOfOrNull {
+                    it.config.getOrNull(SemanticsActions.ScrollBy)?.action
+                }
+                checkNotNull(scroll) { "Missing scroll action for $label" }.invoke(0f, 350f)
+                settle()
+            }
+            assertTrue("Missing control after scrolling: $label", root().findLabel(label) != null)
         }
         try {
             settle()
@@ -151,12 +182,27 @@ class BandLockLayoutTest {
             settle()
             click("高级")
             capture("lock-advanced-amoled")
+            assertEquals(0, systemPageLaunches)
+            assertTrue(root().findLabel("打开手机信息") != null)
+            qmi.value = qmi.value.copy(busy = true)
+            settle()
+            assertTrue(checkNotNull(root().findLabel("打开手机信息")).disabled())
+            qmi.value = qmi.value.copy(busy = false)
+            settle()
+            click("打开手机信息")
+            assertEquals(1, systemPageLaunches)
+            if (expectRadioInfoFallback) {
+                assertTrue(ShadowToast.getTextOfLatestToast().contains("系统未开放此手机信息页"))
+            }
+            scrollUntil("命令控制台")
             assertTrue(
                 root().allNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.Text) }
                     .joinToString("\n"),
                 root().findLabel("命令控制台") != null,
             )
+            scrollUntil("执行记录")
             assertTrue(root().findLabel("执行记录") != null)
+            capture("lock-advanced-log-amoled")
             assertTrue(
                 "Browsing and editing must not probe or write the modem",
                 mockingDetails(model).invocations.none {

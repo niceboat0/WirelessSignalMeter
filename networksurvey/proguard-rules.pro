@@ -15,6 +15,9 @@
 # Uncomment this to preserve the line number information for
 # debugging stack traces.
 -keepattributes SourceFile,LineNumberTable
+
+# 设备信息页通过 root 的 app_process 按类名启动它（#98）
+-keep class com.craxiom.networksurvey.deviceinfo.PrivilegedPhoneInfo { public static void main(java.lang.String[]); }
 # -dontobfuscate  # 已启用混淆以减小APK体积
 
 -keep class com.google.gson.reflect.TypeToken

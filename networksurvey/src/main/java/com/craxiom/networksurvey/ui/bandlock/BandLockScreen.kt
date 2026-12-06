@@ -1,5 +1,7 @@
 package com.craxiom.networksurvey.ui.bandlock
 
+import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MyLocation
@@ -59,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
@@ -93,7 +97,13 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun BandLockScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit, model: BandLockViewModel) {
+internal fun BandLockScreen(
+    rootDiag: RootDiagViewModel,
+    onBack: () -> Unit,
+    model: BandLockViewModel,
+    openRadioInfo: (Context) -> Boolean = { SystemRadioInfo.open(it) },
+) {
+    val context = LocalContext.current
     val state by model.state.collectAsStateWithLifecycle()
     val qmi by model.qmi.collectAsStateWithLifecycle()
     val selectedSim by SimSelection.target.collectAsStateWithLifecycle()
@@ -456,6 +466,17 @@ internal fun BandLockScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit, mod
                             { pending = BandLockCommand.mode(networkMode); confirmation = "$modeLabel · $modeValue" },
                             Modifier.fillMaxWidth(), enabled = !busy,
                         ) { LockButtonContent(Icons.Rounded.SettingsInputAntenna, modeLabel) }
+                        Button(
+                                onClick = {
+                                    if (!openRadioInfo(context)) {
+                                        Toast.makeText(context, R.string.lock_radio_info_missing, Toast.LENGTH_LONG).show()
+                                    }
+                                },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                        ) {
+                            LockButtonContent(Icons.Rounded.Info, stringResource(R.string.lock_radio_info_open))
+                        }
                     }
                 }
                 item("console") {
