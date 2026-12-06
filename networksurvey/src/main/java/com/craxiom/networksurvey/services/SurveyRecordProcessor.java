@@ -3022,6 +3022,7 @@ public class SurveyRecordProcessor
      */
     private void notifyCellularListeners(List<CellularRecordWrapper> cellularRecords, int subscriptionId)
     {
+        com.craxiom.networksurvey.db.TaskAndroidArchive.record(context, cellularRecords, subscriptionId);
         // Increment session record count for each record
         if (networkSurveyService != null && cellularRecords != null)
         {

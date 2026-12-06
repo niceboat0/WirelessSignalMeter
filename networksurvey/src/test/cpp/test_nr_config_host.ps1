@@ -331,12 +331,6 @@ foreach ($padding in 7500, 8100) {
 }
 Write-Output 'PASS B8D8 status: 45-row diagnostics, bounded partial tables and a nearly-full status all remain valid JSON below 8 KiB'
 
-$qmdl = @(
-    (Block '#define QMDL_LIMIT ' 'static void qmdl_status_locked('),
-    (Block 'static void qmdl_escape(' '/* Log a representative failure'),
-    (Block 'static void qmdl_start(' 'int main(')
-) -join "`n"
-[IO.File]::WriteAllText((Join-Path $target 'qmdl_stop_under_test.inc'), $qmdl)
 $live = Block 'static void on_log(unsigned char *ptr, int len) {' 'static void on_event('
 [IO.File]::WriteAllText((Join-Path $target 'diag_live_under_test.inc'), $live)
 $queueSource = Get-Content -LiteralPath (Join-Path $repo 'networksurvey/src/main/cpp/diag_queue.c') -Raw
@@ -369,8 +363,6 @@ public static class QmdlStopTest {
     public static extern int test_diag_live_priority();
     [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
     public static extern int test_diag_live_masks();
-    [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
-    public static extern int test_qmdl_stop();
 }
 "@
 $result = [QmdlStopTest]::test_diag_live_without_recording()
@@ -382,6 +374,4 @@ Write-Output 'PASS live DIAG priority: counters use the low queue, RRC and measu
 $result = [QmdlStopTest]::test_diag_live_masks()
 if ($result) { throw "Live DIAG mask test failed at line $result" }
 Write-Output 'PASS DIAG startup: DiagProbe health mask, separate live/QMDL codes, packet-gated expansion and per-code fallback'
-$result = [QmdlStopTest]::test_qmdl_stop()
-if ($result) { throw "QMDL stop ordering test failed at line $result" }
-Write-Output 'PASS QMDL: valid escaped HDLC frame, flush/close before ACK, asynchronous mask request, repeated stop, recovery on shutdown, short writes, full disk and open errors'
+& (Join-Path $PSScriptRoot 'test_recording_host.ps1') -Sdk $Sdk

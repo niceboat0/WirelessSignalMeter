@@ -40,6 +40,8 @@ internal data class TestPlan(
     val needLog: Boolean = false,
     val recordingFormat: DiagLogFormat = DiagLogFormat.Qmdl,
     val locationMode: SurveyLocationMode = SurveyLocationMode.DT,
+    val volumeMiB: Int = 128,
+    val volumeMinutes: Int = 0,
 ) {
     val attempts: Int get() = steps.filter { it.enabled }.sumOf { it.repeats } * loops
 
@@ -52,6 +54,7 @@ internal data class TestPlan(
         require(enabled.isNotEmpty()) { "请启用至少一个测试项目" }
         enabled.forEach { it.validate() }
         require(attempts <= 400) { "计划最多执行 400 次测试" }
+        require(volumeMiB in 16..1024 && volumeMinutes in 0..120) { "请检查分卷大小和时长" }
         val seconds = enabled.sumOf { (it.seconds + it.intervalSeconds).toLong() * it.repeats } * loops
         require(seconds <= 4 * 60 * 60) { "计划测试时长不能超过 4 小时" }
     }

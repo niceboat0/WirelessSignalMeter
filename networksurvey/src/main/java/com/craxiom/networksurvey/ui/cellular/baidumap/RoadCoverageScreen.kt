@@ -40,6 +40,7 @@ import top.yukonga.miuix.kmp.basic.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -81,6 +82,9 @@ import com.craxiom.networksurvey.ui.SurveyTaskBar
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
 import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingControls
 import com.craxiom.networksurvey.ui.main.appbar.TitleBar
+import com.craxiom.networksurvey.services.TaskDatasetPackage
+import com.craxiom.networksurvey.services.TaskDatasetReplay
+import com.craxiom.networksurvey.ui.tasks.TaskDatasetReplayDialog
 import com.craxiom.networksurvey.util.CoordConverter
 import com.craxiom.networksurvey.util.SignalGrade
 import kotlinx.coroutines.CancellationException
@@ -120,6 +124,12 @@ internal fun RoadCoverageScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit,
     var taskHistory by remember { mutableStateOf<List<SurveyTask>>(emptyList()) }
     var chooseTask by remember { mutableStateOf(false) }
     var replayMenu by remember { mutableStateOf(false) }
+    var packageTask by remember { mutableStateOf<SurveyTask?>(null) }
+    var packageTaskId by remember { mutableStateOf<String?>(null) }
+    var datasetReplay by remember { mutableStateOf<TaskDatasetReplay?>(null) }
+    var showDatasetReplay by remember { mutableStateOf(false) }
+    var packageEvents by remember { mutableStateOf<List<com.craxiom.networksurvey.model.SurveyEvent>>(emptyList()) }
+    var packageEventsLimited by remember { mutableStateOf(false) }
     var timeline by remember { mutableStateOf(false) }
     var links by remember { mutableStateOf<List<RoadEventLink>>(emptyList()) }
     var eventLimited by remember { mutableStateOf(false) }
@@ -158,6 +168,45 @@ internal fun RoadCoverageScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit,
                 busy = false
             }
         }
+    }
+    val exportTaskPackage = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val id = packageTaskId
+        packageTaskId = null
+        if (uri != null && id != null) launchIo(R.string.road_export_failed) {
+            TaskDatasetPackage.export(context, id, uri)
+            Toast.makeText(context, R.string.road_exported, Toast.LENGTH_SHORT).show()
+        }
+    }
+    val importTaskPackage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) launchIo(R.string.road_import_failed) {
+            val source = TaskDatasetPackage.import(context, uri)
+            val replay = withContext(Dispatchers.IO) {
+                try {
+                    val index = TaskDatasetReplay(source)
+                    val (rows, isLimited) = index.allPositions(ROAD_SAMPLE_LIMIT)
+                    val importedTracks = roadTracks(rows.mapNotNull {
+                        it.data.toReplayRoadSample(index.source.task.optString("task_id"))
+                    }.distinctBy { point ->
+                        listOf(point.time, point.subscriptionId, point.cellId, point.pci, point.arfcn,
+                            point.latitude.toBits(), point.longitude.toBits())
+                    })
+                    val (events, limitedEvents) = index.packageEvents()
+                    Triple(index, importedTracks, events to (isLimited || limitedEvents))
+                } catch (error: Exception) { source.close(); throw error }
+            }
+            datasetReplay = replay.first
+            packageEvents = replay.third.first
+            packageEventsLimited = replay.third.second
+            replaceTracks(replay.second, fromFile = true, isLimited = replay.third.second)
+            replayTaskId = replay.first.source.task.optString("task_id")
+            links = withContext(Dispatchers.Default) { linkRoadEvents(replay.second, packageEvents) }
+            eventLimited = packageEventsLimited
+        }
+    }
+    DisposableEffect(datasetReplay) {
+        val opened = datasetReplay
+        onDispose { if (opened != null) Thread({ runCatching { opened.close() } }, "task-replay-close")
+            .apply { isDaemon = true }.start() }
     }
     fun loadSaved() = launchIo(R.string.road_read_failed) {
         val (next, isLimited, tasks) = withContext(Dispatchers.IO) {
@@ -205,12 +254,16 @@ internal fun RoadCoverageScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit,
             }
         } catch (_: android.database.SQLException) { eventError = true }
     }
-    LaunchedEffect(replayTaskId, imported, tracks, eventRefresh) {
+    LaunchedEffect(replayTaskId, imported, tracks, packageEvents, eventRefresh) {
         links = emptyList()
         eventLimited = false
         eventError = false
         val id = replayTaskId ?: return@LaunchedEffect
-        if (imported) return@LaunchedEffect
+        if (imported) {
+            links = withContext(Dispatchers.Default) { linkRoadEvents(tracks, packageEvents) }
+            eventLimited = packageEventsLimited
+            return@LaunchedEffect
+        }
         try {
             val events = withContext(Dispatchers.IO) { SurveyTaskStore.get(context).events(id) }
             eventLimited = events.size > SurveyTaskStore.EVENT_LIMIT
@@ -308,7 +361,7 @@ internal fun RoadCoverageScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit,
             SurveyTaskBar(onTestPlans)
             TaskRecordingControls(rootDiag)
             HorizontalDivider()
-            if (locationMode == SurveyLocationMode.CQT && floorPlanVisible) {
+            if (!imported && locationMode == SurveyLocationMode.CQT && floorPlanVisible) {
                 CqtFloorPlanPanel(Modifier.weight(1f).fillMaxWidth(), onShowReplay = { floorPlanVisible = false })
             } else {
             if (locationMode == SurveyLocationMode.CQT) {
@@ -347,6 +400,28 @@ internal fun RoadCoverageScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit,
                             })
                         AppMenuItem(title = stringResource(R.string.road_export), enabled = !busy && track != null,
                             onClick = { replayMenu = false; export.launch("wireless-route-${track?.startTime}.csv") })
+                        val exportableTask = replayTaskId?.let { id ->
+                            taskHistory.firstOrNull { it.id == id && it.endedAt != null }
+                        }
+                        AppMenuItem(title = "导出完整任务包", enabled = !busy && exportableTask != null,
+                            onClick = { replayMenu = false; packageTask = exportableTask })
+                        AppMenuItem(title = "回放任务数据", enabled = !busy && exportableTask != null,
+                            onClick = {
+                                replayMenu = false
+                                val id = exportableTask?.id ?: return@AppMenuItem
+                                launchIo(R.string.road_read_failed) {
+                                    datasetReplay = withContext(Dispatchers.IO) {
+                                        val source = TaskDatasetPackage.prepare(context, id, includeRaw = false)
+                                        try { TaskDatasetReplay(source) } catch (error: Exception) { source.close(); throw error }
+                                    }
+                                    showDatasetReplay = true
+                                }
+                            })
+                        AppMenuItem(title = "导入任务包", enabled = !busy, onClick = {
+                            replayMenu = false; importTaskPackage.launch(arrayOf("application/zip", "application/octet-stream"))
+                        })
+                        AppMenuItem(title = "回放完整数据", enabled = datasetReplay != null && datasetReplay?.source?.task?.optString("task_id") == replayTaskId,
+                            onClick = { replayMenu = false; showDatasetReplay = true })
                         if (!imported) AppMenuItem(
                             title = stringResource(if (tracking) R.string.road_stop_recording else R.string.road_start_recording),
                             enabled = !busy,
@@ -487,6 +562,22 @@ internal fun RoadCoverageScreen(rootDiag: RootDiagViewModel, onBack: () -> Unit,
         onDismiss = { timeline = false },
         onSelect = { selectEvent(it); timeline = false },
         onExport = { exportEvents.launch("wireless-task-$replayTaskId.jsonl") })
+    packageTask?.let { task ->
+        AppDialog(true, "导出完整任务包", { packageTask = null }, "继续", {
+            packageTask = null
+            packageTaskId = task.id
+            exportTaskPackage.launch("wireless-task-${task.id.take(8)}.zip")
+        }, dismissText = "取消") {
+            Text("包含任务事件、地图样本、定位/室内数据、DIAG 解码记录及已完成的基带录制卷。原始 QMDL/DLF 可能含完整 RRC/NAS/SIP、设备标识和用户信息；导出后请妥善保管，不要直接公开分享。")
+        }
+    }
+    datasetReplay?.takeIf { showDatasetReplay }?.let { replay ->
+        TaskDatasetReplayDialog(replay, initialTime = sample?.time, onTimeChanged = { stamp ->
+            val current = tracks.getOrNull(selectedTrack)
+            val nearest = current?.samples?.indices?.minByOrNull { kotlin.math.abs(current.samples[it].time - stamp) }
+            if (nearest != null) { selectedSample = nearest; focusSample = nearest; playing = false }
+        }) { showDatasetReplay = false }
+    }
     AppDialog(
         show = chooseTrack,
         onDismissRequest = { chooseTrack = false },

@@ -16,7 +16,7 @@ $utilities = @(
     (Block '#define NA_I ' "`n"),
     (Block '#define NA_F ' "`n"),
     (Block 'static inline uint16_t rd16' '/* MSB-first bit reader'),
-    (Block 'struct jb {' '#define QMDL_LIMIT ')
+    (Block 'struct jb {' 'static atomic_int g_qmdl_active')
 ) -join "`n"
 [IO.File]::WriteAllText((Join-Path $target 'diag_epoch_util_under_test.inc'), $utilities)
 [IO.File]::WriteAllText((Join-Path $target 'diag_epoch_pdsch_under_test.inc'),
@@ -27,11 +27,11 @@ $utilities = @(
 if ($LASTEXITCODE) { throw 'Health production extraction failed' }
 @{
     'util' = ((Block '#define NA_I ' "`n") + "`n" +
-        (Block '#define NA_F ' "`n") + "`n" + (Block 'struct jb {' '#define QMDL_LIMIT '))
+        (Block '#define NA_F ' "`n") + "`n" + (Block 'struct jb {' 'static atomic_int g_qmdl_active'))
     'state' = (Block 'static int g_dci_notice_pipe' 'static void emit_status_locked(')
     'notify' = (Block 'static void dci_channel_signal(' 'static pthread_mutex_t g_health_mu')
     'health' = (Block 'static pthread_mutex_t g_health_mu' 'static void dci_health_start(')
-    'drain' = (Block 'static int dci_drain_notifications(' 'static void qmdl_start(')
+    'drain' = (Block 'static int dci_drain_notifications(' 'static int recording_open(')
     'event' = (Block 'static void on_event(' 'static void emit_serving_locked(')
     'reopen' = (Block 'static void dci_resubscribe_open(' 'static int run_diag_router_restart_command(')
     'recover' = (Block 'static void dci_resubscribe_base(' 'static void dci_stop(')

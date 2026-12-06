@@ -17,6 +17,8 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/xattr.h>
 #include <signal.h>
 #include <time.h>
 #include <dlfcn.h>
@@ -32,6 +34,8 @@
 #include <linux/if_packet.h>
 #include <arpa/inet.h>
 #include "sip_sniff.h"
+#include "diag_recording.h"
+#include "diag_grants.h"
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
@@ -145,6 +149,7 @@ static const struct code_info k_default_codes[] = {
     { 0xB16E, "LTE ML1 PUSCH Power Control" },
     { 0xB16F, "LTE ML1 PUCCH Power Control" },
     { 0xB173, "LTE ML1 PDSCH Stat Indication" },
+    { 0xB16C, "LTE ML1 DCI Information Report" },
     /* 1.10: independent LTE rank / TX-RX antennas and per-slot carrier aggregation */
     { 0xB126, "LTE ML1 PDSCH Demapper Config" },
     { 0xB184, "LTE ML1 CA Metrics" },
@@ -172,6 +177,7 @@ static const struct code_info k_default_codes[] = {
     { 0xB884, "NR MAC UL Physical Channel Power Control" },
     /* 1.9: UL schedule (throughput / BLER / MCS / RB / layers), RACH (raw), IMS / VoLTE / VoNR */
     { 0xB883, "NR MAC UL Physical Channel Schedule Report" },
+    { 0xB885, "NR MAC DCI Info" },
     { 0xB889, "NR MAC RACH Trigger" },
     { 0xB88A, "NR MAC RACH Attempt" },
     { 0x156E, "IMS SIP Message" },
@@ -195,8 +201,7 @@ static uint16_t k_nr_bootstrap_codes[] = { 0xB823, 0xB825, 0xB97F };
 /* Extra baseband measurements, enabled only during QMDL recording. */
 static uint16_t k_qmdl_codes[] = {
     0xB116,
-    0xB16C,          /* LTE DCI */
-    0xB880, 0xB885, 0xB886,  /* NR MAC TB reports and DCI */
+    0xB880, 0xB886,  /* NR MAC TB reports; DCI grants are always live. */
     0xB950, 0xB951,          /* NR ML1 DL common/dedicated configuration */
 };
 #define N_QMDL_CODES ((int)(sizeof(k_qmdl_codes) / sizeof(k_qmdl_codes[0])))
@@ -428,100 +433,85 @@ static void jb_hex(struct jb *j, const char *key, const uint8_t *data, int len, 
 }
 static void jb_emit(struct jb *j) { jb_add(j, "}"); emit_locked(j->b); }
 
-#define QMDL_LIMIT (128LL * 1024 * 1024)
-static int g_qmdl_fd = -1, g_qmdl_error, g_qmdl_limit, g_qmdl_raw;
-static long long g_qmdl_bytes, g_qmdl_packets;
-static uint8_t g_qmdl_buffer[256 * 1024];
-static size_t g_qmdl_pending_bytes;
-static unsigned g_qmdl_pending_packets;
+static atomic_int g_qmdl_active, g_qmdl_mask_stop;
+static atomic_uint g_qmdl_mask_generation;
+static atomic_int g_qmdl_mask_accepted, g_qmdl_mask_rejected, g_qmdl_mask_done;
+static pthread_mutex_t g_record_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_record_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t g_record_thread;
+static int g_record_started, g_record_busy, g_record_start, g_record_stop, g_record_exit;
+static int g_record_rotate;
+static int g_record_queue_error;
+static unsigned g_record_generation, g_record_terminal_emitted;
+static struct diag_rec_queue g_record_queue;
+static struct diag_rec_sink g_record_sink;
+static struct {
+    char path[1024], session_id[33];
+    int raw, segmented;
+    uid_t uid;
+    gid_t gid;
+    char label[256];
+    ssize_t label_size;
+    uint64_t limit, duration_ms;
+    int index_fd;
+    uint8_t index_buffer[48 * 1024];
+    size_t index_pending;
+    int index_error;
+} g_record_files;
+static struct {
+    int state, error, file_open;
+    uint64_t bytes, packets;
+    unsigned segment;
+} g_record_status;
 
-static void qmdl_status_locked(const char *state) {
+static void qmdl_status_locked(void) {
+    pthread_mutex_lock(&g_record_mu);
+    if (!g_record_status.state || (g_record_status.state == 3 &&
+        g_record_terminal_emitted == g_record_generation)) {
+        pthread_mutex_unlock(&g_record_mu);
+        return;
+    }
+    if (g_record_status.state == 3) g_record_terminal_emitted = g_record_generation;
     struct jb j; jb_init(&j, "qmdl");
-    jb_add(&j, ",\"state\":\"%s\",\"bytes\":%lld,\"packets\":%lld,\"rc\":%d",
-           state, g_qmdl_bytes, g_qmdl_packets, g_qmdl_error);
+    const char *state = g_record_status.state == 1 ? "starting" :
+        g_record_status.state == 2 ? (g_record_stop ? "stopping" : "recording") :
+        g_record_status.error ? "error" : "stopped";
+    jb_add(&j, ",\"state\":\"%s\",\"bytes\":%llu,\"persisted_bytes\":%llu"
+               ",\"packets\":%llu,\"rc\":%d,\"file_open\":%s"
+               ",\"segment\":%u,\"generation\":%u,\"session_id\":\"%s\""
+               ",\"queued_records\":%u,\"queue_high_water\":%u,\"dropped_records\":%llu"
+               ",\"mask_done\":%s,\"mask_accepted\":%d,\"mask_rejected\":%d",
+           state, (unsigned long long)g_record_status.bytes,
+           (unsigned long long)g_record_status.bytes, (unsigned long long)g_record_status.packets,
+           g_record_status.error ? g_record_status.error : g_record_queue_error,
+           g_record_status.file_open ? "true" : "false",
+           g_record_status.segment, g_record_generation, g_record_files.session_id,
+           g_record_queue.count, g_record_queue.high_water, (unsigned long long)g_record_queue.dropped,
+           atomic_load(&g_qmdl_mask_done) ? "true" : "false",
+           atomic_load(&g_qmdl_mask_accepted), atomic_load(&g_qmdl_mask_rejected));
+    pthread_mutex_unlock(&g_record_mu);
     jb_emit(&j);
 }
 
-static void qmdl_escape(uint8_t *out, size_t *size, uint8_t byte) {
-    if (byte == 0x7d || byte == 0x7e) {
-        out[(*size)++] = 0x7d;
-        byte ^= 0x20;
-    }
-    out[(*size)++] = byte;
-}
-
-/* DIAG_LOG_F with CRC-16/X-25 and Qualcomm's HDLC escaping. */
-static size_t qmdl_frame(const uint8_t *rec, uint16_t len, uint8_t *out) {
-    const uint8_t header[] = { 0x10, 0, (uint8_t)len, (uint8_t)(len >> 8) };
-    uint16_t crc = 0xffff;
-    size_t size = 0;
-    for (size_t i = 0; i < sizeof(header) + len; i++) {
-        uint8_t byte = i < sizeof(header) ? header[i] : rec[i - sizeof(header)];
-        crc ^= byte;
-        for (int bit = 0; bit < 8; bit++) crc = (uint16_t)((crc >> 1) ^ ((crc & 1) ? 0x8408 : 0));
-        qmdl_escape(out, &size, byte);
-    }
-    crc = (uint16_t)~crc;
-    qmdl_escape(out, &size, (uint8_t)crc);
-    qmdl_escape(out, &size, (uint8_t)(crc >> 8));
-    out[size++] = 0x7e;
-    return size;
-}
-
-static void qmdl_flush(int fd) {
-    for (size_t written = 0; written < g_qmdl_pending_bytes;) {
-        ssize_t n = write(fd, g_qmdl_buffer + written, g_qmdl_pending_bytes - written);
-        if (n > 0) { written += (size_t)n; continue; }
-        if (n < 0 && errno == EINTR) continue;
-        g_qmdl_error = n < 0 ? errno : EIO;
-        g_qmdl_bytes -= (long long)g_qmdl_pending_bytes;
-        g_qmdl_packets -= g_qmdl_pending_packets;
-        if (written) (void)ftruncate(fd, (off_t)g_qmdl_bytes);
-        break;
-    }
-    g_qmdl_pending_bytes = 0;
-    g_qmdl_pending_packets = 0;
-}
-
-/* DLF keeps the DCI log item unchanged: little-endian total length, log code,
-   8-byte timestamp, payload, concatenated back to back. No HDLC, no CRC, and
-   no 0x10 0x00 command header. 0x7D and 0x7E stay literal. This is the record
-   sequence described by QCSuper --dlf-dump/--dlf-read (GPLv3) and SCAT
-   parse_dlf (GPL-2.0-or-later). The writer below is independent of those
-   programs and does not include their code. */
-static int dlf_record_ok(const uint8_t *rec, uint16_t len) {
-    if (!rec || len < 12) return 0;
-    uint16_t declared = (uint16_t)rec[0] | ((uint16_t)rec[1] << 8);
-    return declared == len;
-}
-
-static void qmdl_write_locked(const uint8_t *rec, uint16_t len) {
-    if (g_qmdl_fd < 0 || g_qmdl_limit || g_qmdl_error) return;
-    size_t size;
-    if (g_qmdl_raw) {
-        /* A mismatched length would make the next record unreadable. Drop it. */
-        if (!dlf_record_ok(rec, len)) return;
-        size = len;
-        if (size > sizeof(g_qmdl_buffer) - g_qmdl_pending_bytes) {
-            qmdl_flush(g_qmdl_fd);
-            if (g_qmdl_error) return;
+/* Only copies complete raw records. Disk I/O never runs under the decode mutex. */
+static void qmdl_submit_sim(const uint8_t *rec, uint16_t len, int sim) {
+    if (!atomic_load(&g_qmdl_active)) return;
+    pthread_mutex_lock(&g_record_mu);
+    if (g_record_busy && !g_record_stop) {
+        int pushed = diag_rec_push(&g_record_queue, rec, len, now_ms(), mono_ms());
+        if (pushed > 0) g_record_queue.items[(g_record_queue.tail + DIAG_REC_SLOTS - 1) % DIAG_REC_SLOTS].sim =
+            sim == 1 || sim == 2 ? (uint8_t)sim : 0;
+        if (pushed < 0) {
+            g_record_queue_error = ENOBUFS;
+            g_record_stop = 1;
+            atomic_store(&g_qmdl_active, 0);
         }
-        if (g_qmdl_bytes + (long long)size > QMDL_LIMIT) { g_qmdl_limit = 1; return; }
-        for (size_t i = 0; i < size; i++) g_qmdl_buffer[g_qmdl_pending_bytes + i] = rec[i];
-    } else {
-        size_t max_size = 2 * ((size_t)len + 6) + 1;
-        if (max_size > sizeof(g_qmdl_buffer) - g_qmdl_pending_bytes) {
-            qmdl_flush(g_qmdl_fd);
-            if (g_qmdl_error) return;
-        }
-        size = qmdl_frame(rec, len, g_qmdl_buffer + g_qmdl_pending_bytes);
-        if (g_qmdl_bytes + (long long)size > QMDL_LIMIT) { g_qmdl_limit = 1; return; }
     }
-    g_qmdl_pending_bytes += size;
-    g_qmdl_pending_packets++;
-    g_qmdl_bytes += (long long)size;
-    g_qmdl_packets++;
+    pthread_cond_signal(&g_record_cond);
+    pthread_mutex_unlock(&g_record_mu);
 }
+
+static void qmdl_submit(const uint8_t *rec, uint16_t len) { qmdl_submit_sim(rec, len, 0); }
 
 /* Log a representative failure per layout and retain the count of all failures. */
 static void unknown_layout(uint16_t code, uint32_t ver, const uint8_t *body, int blen, const char *why) {
@@ -5947,6 +5937,47 @@ static void logcat_stop(void) {
     }
 }
 
+static struct diag_grant_window g_grants_by_sim[DIAG_SIM_STATES][2];
+#define g_grants (g_grants_by_sim[g_cur_sim])
+
+static void parse_dci_grants(uint16_t code, const uint8_t *body, int size) {
+    int nr = code == 0xB885;
+    struct diag_grant_packet packet;
+    uint32_t version = size >= (nr ? 4 : 1) ? (nr ? rd32(body) : body[0]) : 0;
+    layout_seen(code, version, body, size);
+    int result = nr ? diag_grant_nr(body, size, &packet) : diag_grant_lte(body, size, &packet);
+    if (result != DIAG_GRANT_OK) {
+        diag_grant_reset(&g_grants[nr]);
+        unknown_layout(code, version, body, size, result == DIAG_GRANT_VERSION ?
+                       "dci_grant_version" : result == DIAG_GRANT_FIELD ?
+                       "dci_grant_field" : "dci_grant_length");
+        return;
+    }
+    const struct serving *serving = nr ? &g_nr : &g_lte;
+    if (serving->pci < 0 || serving->arfcn < (nr ? 1 : 0)) {
+        diag_grant_reset(&g_grants[nr]);
+        return;
+    }
+    struct diag_grant_window ready;
+    if (!diag_grant_accumulate(&g_grants[nr], &packet, serving->pci, serving->arfcn,
+                               pkt_now_ms(), &ready)) return;
+    struct jb j;
+    jb_init(&j, nr ? "nr_grants" : "lte_grants");
+    jb_add(&j, ",\"rat\":\"%s\",\"src\":\"0x%04X\",\"ver\":%u,\"pci\":%d,\"%s\":%ld,\"dt_ms\":%lld,\"cc\":[",
+           nr ? "NR" : "LTE", code, ready.version, ready.pci, nr ? "arfcn" : "earfcn",
+           ready.channel, (long long)(ready.last - ready.start));
+    int first = 1;
+    for (int cc = 0; cc < DIAG_GRANT_CCS; cc++) {
+        if (!(ready.carriers & (1u << cc))) continue;
+        jb_add(&j, "%s{\"cc\":%d,\"ul_grants\":%llu,\"dl_grants\":%llu}", first ? "" : ",", cc,
+               (unsigned long long)ready.count[DIAG_GRANT_UL][cc],
+               (unsigned long long)ready.count[DIAG_GRANT_DL][cc]);
+        first = 0;
+    }
+    jb_add(&j, "]");
+    jb_emit(&j);
+}
+
 static void nr_statistics_reset(void) {
     memset(g_pd_prev, 0, sizeof(g_pd_prev));
     memset(g_pd_base, 0, sizeof(g_pd_base));
@@ -5958,12 +5989,14 @@ static void nr_statistics_reset(void) {
     memset(g_ul, 0, sizeof(g_ul));
     memset(g_us, 0, sizeof(g_us));
     g_dl_bad = g_dl_other_rnti = g_us_bad = 0;
+    diag_grant_reset(&g_grants[1]);
 }
 
 static void *decode_worker(void *arg) {
     (void)arg;
     uint8_t tmp[DIAG_Q_SLOT];
     struct diag_epoch_barrier nr_epochs[DIAG_SIM_STATES] = {0};
+    struct diag_epoch_barrier lte_grant_epochs[DIAG_SIM_STATES] = {0};
     /* Let cumulative snapshots through often enough to keep a PHY rate, without
        putting them ahead of signalling or ahead of a short run of CQI/TB samples. */
     int samples_since_cumulative = 0;
@@ -5998,7 +6031,8 @@ static void *decode_worker(void *arg) {
         uint64_t timestamp = n >= 12 ? rd64(tmp + 4) : 0;
         int sim = diag_sim_state(it.sim);
         struct diag_epoch_barrier *nr_epoch = &nr_epochs[sim];
-        if (!high && !diag_epoch_allows(nr_epoch, timestamp)) {
+        if (!high && (!diag_epoch_allows(nr_epoch, timestamp) ||
+            (n >= 4 && rd16(tmp + 2) == 0xB16C && !diag_epoch_allows(&lte_grant_epochs[sim], timestamp)))) {
             if (coalesced) diag_latest_drop_epoch(&g_latest, n);
             else diag_q_drop_epoch(&g_dq_lo, n);
             pthread_mutex_unlock(&g_dq_mu);
@@ -6009,7 +6043,15 @@ static void *decode_worker(void *arg) {
         g_cur_sim = sim;
         int previous_pci = g_nr.pci;
         long previous_arfcn = g_nr.arfcn;
+        int previous_lte_pci = g_lte.pci;
+        long previous_lte_arfcn = g_lte.arfcn;
         handle_record(tmp, n, it.sim);
+        if (high && (previous_lte_pci != g_lte.pci || previous_lte_arfcn != g_lte.arfcn)) {
+            diag_epoch_mark(&lte_grant_epochs[sim], timestamp);
+            diag_grant_reset(&g_grants[0]);
+        } else if (high && lte_grant_epochs[sim].active && !lte_grant_epochs[sim].timestamp && timestamp) {
+            diag_epoch_mark(&lte_grant_epochs[sim], timestamp);
+        }
         if (high && (previous_pci != g_nr.pci || previous_arfcn != g_nr.arfcn)) {
             diag_epoch_mark(nr_epoch, timestamp);
             nr_statistics_reset();
@@ -6436,6 +6478,7 @@ static void handle_record(const uint8_t *rec, int len, int sim) {
     case 0xB16D: parse_lte_b16d(body, blen); break;
     case 0xB16E: parse_lte_b16e(body, blen); break;
     case 0xB173: parse_lte_b173(body, blen); break;
+    case 0xB16C: case 0xB885: parse_dci_grants(code, body, blen); break;
     case 0xB126: parse_lte_b126(body, blen); break;
     case 0xB184: parse_lte_b184(body, blen); break;
     case 0xB087: case 0xB097: case 0xB0A4: case 0xB0B4:
@@ -6529,9 +6572,7 @@ static void on_log(unsigned char *ptr, int len) {
         int sim = log.sim;
         int rl = log.len;
         const uint8_t *rec = log.record;
-        pthread_mutex_lock(&g_mu);
-        qmdl_write_locked(rec, (uint16_t)rl);
-        pthread_mutex_unlock(&g_mu);
+        qmdl_submit_sim(rec, (uint16_t)rl, sim);
         if (log.extended && sim == DIAG_SIM_UNKNOWN) {
             /* Keep the raw record, but do not mix unsupported subscriptions
                with untagged state or discard later frames in this callback. */
@@ -6870,7 +6911,7 @@ static void emit_status_locked(const char *state, int rc) {
     }
     jb_add(&j, "}");
     jb_add(&j, ",\"neighbor_diagnostics_rev\":2,\"qmdl_active\":%s,\"neighbor_codes\":{",
-           g_qmdl_fd >= 0 ? "true" : "false");
+           atomic_load(&g_qmdl_active) ? "true" : "false");
     for (unsigned i = 0; i < sizeof(g_neighbor_stats) / sizeof(g_neighbor_stats[0]); i++) {
         const struct neighbor_stat *s = &g_neighbor_stats[i];
         jb_add(&j, "%s\"0x%04X\":{\"mode\":\"live\",\"role\":\"%s\",\"received\":%lu,\"layout_errors\":%lu,"
@@ -7437,12 +7478,15 @@ static unsigned g_pending_live_mask;
 static void *qmdl_mask_worker(void *unused) {
     (void)unused;
     int enabled = 0;
+    unsigned applied_generation = 0;
     pthread_mutex_lock(&g_qmdl_mask_mu);
     while (!g_qmdl_mask_exit) {
-        while (!g_qmdl_mask_exit && enabled == g_qmdl_mask_wanted && g_pending_live_mask == LIVE_MASK_NONE)
+        while (!g_qmdl_mask_exit && enabled == g_qmdl_mask_wanted && g_pending_live_mask == LIVE_MASK_NONE &&
+               (!enabled || applied_generation == atomic_load(&g_qmdl_mask_generation)))
             pthread_cond_wait(&g_qmdl_mask_cond, &g_qmdl_mask_mu);
         if (g_qmdl_mask_exit) break;
-        if (enabled == g_qmdl_mask_wanted) {
+        if (enabled == g_qmdl_mask_wanted &&
+            (!enabled || applied_generation == atomic_load(&g_qmdl_mask_generation))) {
             unsigned actions = g_pending_live_mask;
             g_pending_live_mask = LIVE_MASK_NONE;
             g_live_mask_queued = 0;
@@ -7452,8 +7496,12 @@ static void *qmdl_mask_worker(void *unused) {
                 pthread_mutex_lock(&g_qmdl_mask_mu);
                 int recording = g_qmdl_mask_wanted;
                 pthread_mutex_unlock(&g_qmdl_mask_mu);
-                if (recording && !g_stop && atomic_load(&g_dci_channel) == DIAG_CHANNEL_OPEN)
-                    p_logcfg(g_client, 1, k_qmdl_codes, N_QMDL_CODES);
+                if (recording && !g_stop && atomic_load(&g_dci_channel) == DIAG_CHANNEL_OPEN) {
+                    atomic_store(&g_qmdl_mask_done, 0);
+                    atomic_store(&g_qmdl_mask_accepted, 0);
+                    atomic_store(&g_qmdl_mask_rejected, 0);
+                    atomic_fetch_add(&g_qmdl_mask_generation, 1);
+                }
             } else if (atomic_load(&g_dci_channel) != DIAG_CHANNEL_CLOSED) {
                 if ((actions & LIVE_MASK_ADD_NR_BOOTSTRAP) && !g_stop) dci_enable_nr_bootstrap();
                 if ((actions & LIVE_MASK_ADD_DETAILS) && !g_stop) dci_enable_live_details();
@@ -7469,18 +7517,29 @@ static void *qmdl_mask_worker(void *unused) {
             continue;
         }
         enabled = g_qmdl_mask_wanted;
+        unsigned mask_generation = atomic_load(&g_qmdl_mask_generation);
+        applied_generation = mask_generation;
         pthread_mutex_unlock(&g_qmdl_mask_mu);
         int result = atomic_load(&g_dci_channel) == DIAG_CHANNEL_CLOSED
-            ? DCI_OK : p_logcfg(g_client, enabled, k_qmdl_codes, N_QMDL_CODES);
-        if (enabled && result != DCI_OK) {
+            ? -1 : p_logcfg(g_client, enabled, k_qmdl_codes, N_QMDL_CODES);
+        int accepted = enabled && result == DCI_OK ? N_QMDL_CODES : 0;
+        int rejected = enabled && atomic_load(&g_dci_channel) == DIAG_CHANNEL_CLOSED ? N_QMDL_CODES : 0;
+        if (enabled && result != DCI_OK && !rejected) {
             for (int i = 0; i < N_QMDL_CODES; i++) {
                 pthread_mutex_lock(&g_qmdl_mask_mu);
-                int wanted = g_qmdl_mask_wanted && !g_qmdl_mask_exit;
+                int wanted = g_qmdl_mask_wanted && !g_qmdl_mask_exit &&
+                    mask_generation == atomic_load(&g_qmdl_mask_generation);
                 pthread_mutex_unlock(&g_qmdl_mask_mu);
                 if (!wanted) break;
                 int rc = p_logcfg(g_client, 1, &k_qmdl_codes[i], 1);
+                if (rc == DCI_OK) accepted++; else rejected++;
                 if (rc != DCI_OK) elog("QMDL code 0x%04X rejected (%d)", k_qmdl_codes[i], rc);
             }
+        }
+        if (enabled && mask_generation == atomic_load(&g_qmdl_mask_generation)) {
+            atomic_store(&g_qmdl_mask_accepted, accepted);
+            atomic_store(&g_qmdl_mask_rejected, rejected);
+            atomic_store(&g_qmdl_mask_done, 1);
         }
         pthread_mutex_lock(&g_qmdl_mask_mu);
     }
@@ -7577,41 +7636,345 @@ static int dci_drain_notifications(void) {
     return changed;
 }
 
-static void qmdl_start(const char *path) {
-    if (!path || g_qmdl_fd >= 0) return;
-    const char *end = path;
-    while (*end) end++;
-    int raw = end - path >= 4 && end[-4] == '.' && end[-3] == 'd' && end[-2] == 'l' && end[-1] == 'f';
-    pthread_mutex_lock(&g_mu);
-    g_qmdl_packets = g_qmdl_bytes = 0;
-    g_qmdl_pending_bytes = g_qmdl_pending_packets = 0;
-    g_qmdl_limit = g_qmdl_error = 0;
-    g_qmdl_raw = raw;
-    int fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+static int recording_open(void *unused, unsigned index) {
+    (void)unused;
+    char path[1152];
+    int n = g_record_files.segmented
+        ? snprintf(path, sizeof path, "%s/part-%06u.%s", g_record_files.path,
+                   index, g_record_files.raw ? "dlf" : "qmdl")
+        : snprintf(path, sizeof path, "%s", g_record_files.path);
+    if (n < 0 || n >= (int)sizeof path) return -ENAMETOOLONG;
+    if (!g_record_files.segmented && index != 1) return -EFBIG;
+    int flags = O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+    if (index > 1) flags |= O_CREAT | O_EXCL;
+    int fd = open(path, flags, 0600);
+    if (fd < 0) return -errno;
     struct stat info;
-    if (fd < 0 || fstat(fd, &info) != 0) g_qmdl_error = errno;
-    else if (!S_ISREG(info.st_mode) || info.st_size != 0) g_qmdl_error = EINVAL;
-    if (g_qmdl_error && fd >= 0) close(fd);
-    g_qmdl_fd = g_qmdl_error ? -1 : fd;
-    qmdl_status_locked(g_qmdl_error ? "error" : "recording");
-    pthread_mutex_unlock(&g_mu);
-    if (g_qmdl_fd >= 0) qmdl_request_mask(1);
+    int error = 0;
+    if (fstat(fd, &info) != 0) error = errno;
+    else if (!S_ISREG(info.st_mode) || info.st_size != 0) error = EINVAL;
+    if (!error && index == 1) {
+        g_record_files.uid = info.st_uid;
+        g_record_files.gid = info.st_gid;
+        g_record_files.label_size = fgetxattr(fd, "security.selinux",
+                                             g_record_files.label, sizeof g_record_files.label);
+        if (g_record_files.label_size < 0) {
+            if (errno != ENODATA && errno != ENOTSUP) error = errno;
+            g_record_files.label_size = 0;
+        }
+    } else if (!error) {
+        /* Root-created volumes must remain readable by the app, including MLS categories. */
+        if (fchown(fd, g_record_files.uid, g_record_files.gid) != 0) error = errno;
+        if (!error && g_record_files.label_size > 0 &&
+            fsetxattr(fd, "security.selinux", g_record_files.label, g_record_files.label_size, 0) != 0)
+            error = errno;
+    }
+    struct statvfs space;
+    if (!error && fstatvfs(fd, &space) != 0) error = errno;
+    if (!error && (uint64_t)space.f_bavail * space.f_frsize < 8ULL * 1024 * 1024) error = ENOSPC;
+    if (error) { close(fd); return -error; }
+    return fd;
+}
+
+static long long recording_write(void *unused, int fd, const uint8_t *data, size_t size) {
+    (void)unused;
+    ssize_t n = write(fd, data, size);
+    return n < 0 ? -errno : n;
+}
+
+static int recording_truncate(void *unused, int fd, uint64_t size) {
+    (void)unused;
+    return ftruncate(fd, (off_t)size) == 0 ? 0 : -errno;
+}
+
+static int recording_close(void *unused, int fd) {
+    (void)unused;
+    int error = 0;
+    while (fsync(fd) != 0) {
+        if (errno == EINTR) continue;
+        error = errno;
+        break;
+    }
+    if (close(fd) != 0 && !error) error = errno;
+    return -error;
+}
+
+static int recording_index_flush(void) {
+    if (g_record_files.index_error) return -g_record_files.index_error;
+    if (g_record_files.index_fd < 0 || !g_record_files.index_pending) return 0;
+    size_t wrote = 0;
+    while (wrote < g_record_files.index_pending) {
+        ssize_t n = write(g_record_files.index_fd, g_record_files.index_buffer + wrote,
+                           g_record_files.index_pending - wrote);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            g_record_files.index_error = n < 0 ? errno : EIO;
+            return -g_record_files.index_error;
+        }
+        wrote += (size_t)n;
+    }
+    g_record_files.index_pending = 0;
+    return 0;
+}
+
+static int recording_journal(void *unused, const struct diag_rec_segment *segment,
+                              const char *reason, int error) {
+    (void)unused;
+    if (!g_record_files.segmented) return 0;
+    int index_result = recording_index_flush();
+    if (index_result < 0) return index_result;
+    if (g_record_files.index_fd >= 0 && fsync(g_record_files.index_fd) != 0) return -errno;
+    char path[1152], row[1024];
+    int n = snprintf(path, sizeof path, "%s/segments.jsonl", g_record_files.path);
+    if (n < 0 || n >= (int)sizeof path) return -ENAMETOOLONG;
+    pthread_mutex_lock(&g_record_mu);
+    uint64_t dropped = g_record_queue.dropped;
+    if (error && g_record_queue.accepted > g_record_sink.packets)
+        dropped += g_record_queue.accepted - g_record_sink.packets;
+    unsigned high_water = g_record_queue.high_water;
+    pthread_mutex_unlock(&g_record_mu);
+    n = snprintf(row, sizeof row,
+        "{\"segment\":%u,\"file\":\"part-%06u.%s\",\"reason\":\"%s\",\"rc\":%d"
+        ",\"bytes\":%llu,\"packets\":%llu,\"first_sequence\":%llu,\"last_sequence\":%llu"
+        ",\"start_wall_ms\":%lld,\"end_wall_ms\":%lld,\"start_mono_ms\":%lld,\"end_mono_ms\":%lld"
+        ",\"dropped_records\":%llu,\"queue_high_water\":%u}\n",
+        segment->index, segment->index, g_record_files.raw ? "dlf" : "qmdl", reason, error,
+        (unsigned long long)segment->bytes, (unsigned long long)segment->packets,
+        (unsigned long long)segment->first_sequence, (unsigned long long)segment->last_sequence,
+        (long long)segment->start_wall_ms, (long long)segment->end_wall_ms,
+        (long long)segment->start_mono_ms, (long long)segment->end_mono_ms,
+        (unsigned long long)dropped, high_water);
+    if (n < 0 || n >= (int)sizeof row) return -EOVERFLOW;
+    int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd < 0) return -errno;
+    struct stat info;
+    int rc = fstat(fd, &info) != 0 ? -errno : !S_ISREG(info.st_mode) ? -EINVAL : 0;
+    if (!rc && fchown(fd, g_record_files.uid, g_record_files.gid) != 0) rc = -errno;
+    if (!rc && g_record_files.label_size > 0 &&
+        fsetxattr(fd, "security.selinux", g_record_files.label, g_record_files.label_size, 0) != 0)
+        rc = -errno;
+    for (size_t offset = 0; rc == 0 && offset < (size_t)n;) {
+        long long wrote = recording_write(NULL, fd, (const uint8_t *)row + offset, n - offset);
+        if (wrote == -EINTR) continue;
+        if (wrote <= 0) { rc = wrote < 0 ? (int)wrote : -EIO; break; }
+        offset += (size_t)wrote;
+    }
+    int closed = recording_close(NULL, fd);
+    return rc < 0 ? rc : closed;
+}
+
+static int recording_index(void *unused, const struct diag_rec_item *item,
+                           unsigned segment, uint64_t offset, size_t size) {
+    (void)unused;
+    if (!g_record_files.segmented) return 0;
+    if (g_record_files.index_fd < 0) {
+        char path[1152];
+        int n = snprintf(path, sizeof path, "%s/record-index.bin", g_record_files.path);
+        if (n < 0 || n >= (int)sizeof path) return -ENAMETOOLONG;
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+        if (fd < 0) return -errno;
+        if (fchown(fd, g_record_files.uid, g_record_files.gid) != 0 ||
+            (g_record_files.label_size > 0 && fsetxattr(fd, "security.selinux", g_record_files.label,
+                                                      g_record_files.label_size, 0) != 0)) {
+            int error = errno; close(fd); return -error;
+        }
+        g_record_files.index_fd = fd;
+    }
+    uint8_t row[48] = {0};
+    uint64_t values[] = { item->sequence, offset, (uint64_t)item->wall_ms, (uint64_t)item->mono_ms };
+    for (int i = 0; i < 4; i++) for (int byte = 0; byte < 8; byte++) row[i * 8 + byte] = (uint8_t)(values[i] >> (byte * 8));
+    uint32_t small[] = { segment, (uint32_t)size, item->sim, 0 };
+    for (int i = 0; i < 4; i++) for (int byte = 0; byte < 4; byte++) row[32 + i * 4 + byte] = (uint8_t)(small[i] >> (byte * 8));
+    if (g_record_files.index_pending + sizeof row > sizeof g_record_files.index_buffer) {
+        int rc = recording_index_flush();
+        if (rc < 0) return rc;
+    }
+    memcpy(g_record_files.index_buffer + g_record_files.index_pending, row, sizeof row);
+    g_record_files.index_pending += sizeof row;
+    return 0;
+}
+
+static const struct diag_rec_ops k_recording_ops = {
+    recording_open, recording_write, recording_truncate, recording_close, recording_journal, recording_index,
+};
+
+static void recording_publish(int state) {
+    pthread_mutex_lock(&g_record_mu);
+    g_record_status.state = state;
+    g_record_status.error = g_record_sink.error;
+    g_record_status.file_open = g_record_sink.fd >= 0;
+    g_record_status.bytes = g_record_sink.bytes;
+    g_record_status.packets = g_record_sink.packets;
+    g_record_status.segment = g_record_sink.segment.index;
+    pthread_mutex_unlock(&g_record_mu);
+}
+
+static void *recording_worker(void *unused) {
+    (void)unused;
+    struct diag_rec_item item;
+    for (;;) {
+        pthread_mutex_lock(&g_record_mu);
+        while (!g_record_start && !g_record_exit) pthread_cond_wait(&g_record_cond, &g_record_mu);
+        if (!g_record_start && g_record_exit) { pthread_mutex_unlock(&g_record_mu); break; }
+        g_record_start = 0;
+        pthread_mutex_unlock(&g_record_mu);
+        int ok = diag_rec_begin(&g_record_sink, &k_recording_ops, NULL,
+                               g_record_files.raw, g_record_files.limit, now_ms(), mono_ms());
+        g_record_sink.duration_ms = g_record_files.duration_ms;
+        recording_publish(2);
+        int64_t flushed_at = mono_ms();
+        while (ok) {
+            pthread_mutex_lock(&g_record_mu);
+            if (!g_record_queue.count && !g_record_stop) {
+                struct timespec deadline;
+                clock_gettime(CLOCK_REALTIME, &deadline);
+                deadline.tv_nsec += 250000000;
+                if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }
+                pthread_cond_timedwait(&g_record_cond, &g_record_mu, &deadline);
+            }
+            int has_record = diag_rec_pop(&g_record_queue, &item);
+            int done = !has_record && g_record_stop;
+            int rotate = has_record && g_record_rotate;
+            if (rotate) g_record_rotate = 0;
+            pthread_mutex_unlock(&g_record_mu);
+            if (done) break;
+            if (rotate && g_record_sink.segment.bytes + g_record_sink.pending > 0)
+                ok = diag_rec_rotate_reason(&g_record_sink, &item, "manual");
+            if (has_record && ok) ok = diag_rec_append(&g_record_sink, &item);
+            if (ok && mono_ms() - flushed_at >= 250) {
+                ok = diag_rec_flush(&g_record_sink);
+                flushed_at = mono_ms();
+            }
+            recording_publish(2);
+        }
+        pthread_mutex_lock(&g_record_mu);
+        atomic_store(&g_qmdl_active, 0);
+        g_record_stop = 1;
+        int queue_error = g_record_queue_error;
+        g_record_queue.count = 0;
+        pthread_mutex_unlock(&g_record_mu);
+        diag_rec_finish(&g_record_sink, queue_error);
+        if (g_record_files.index_fd >= 0) {
+            /* Index entries can lead a buffered data write. Never keep references past the
+               confirmed packet count or a partial index entry after an I/O error. */
+            struct stat info;
+            if (fstat(g_record_files.index_fd, &info) == 0) {
+                uint64_t complete = (uint64_t)info.st_size / 48;
+                if (complete > g_record_sink.packets) complete = g_record_sink.packets;
+                if (ftruncate(g_record_files.index_fd, (off_t)(complete * 48)) != 0 && !g_record_sink.error)
+                    g_record_sink.error = errno;
+            } else if (!g_record_sink.error) g_record_sink.error = errno;
+            int rc = recording_close(NULL, g_record_files.index_fd);
+            g_record_files.index_fd = -1;
+            if (rc < 0 && !g_record_sink.error) g_record_sink.error = -rc;
+        }
+        pthread_mutex_lock(&g_record_mu);
+        if (g_record_queue.accepted > g_record_sink.packets)
+            g_record_queue.dropped += g_record_queue.accepted - g_record_sink.packets;
+        pthread_mutex_unlock(&g_record_mu);
+        recording_publish(3); /* Final ACK follows file and journal sync/close. */
+        pthread_mutex_lock(&g_record_mu);
+        g_record_busy = 0;
+        atomic_store(&g_qmdl_mask_stop, 1);
+        pthread_mutex_unlock(&g_record_mu);
+    }
+    return NULL;
+}
+
+static void qmdl_start(const char *path) {
+    if (!path) return;
+    pthread_mutex_lock(&g_record_mu);
+    if (g_record_busy) { pthread_mutex_unlock(&g_record_mu); return; }
+    memset(&g_record_files, 0, sizeof g_record_files);
+    g_record_files.index_fd = -1;
+    g_record_files.limit = DIAG_REC_LIMIT;
+    g_record_rotate = 0;
+    memset(&g_record_status, 0, sizeof g_record_status);
+    g_record_queue.head = g_record_queue.tail = g_record_queue.count = g_record_queue.high_water = 0;
+    g_record_queue.accepted = g_record_queue.dropped = 0;
+    g_record_stop = g_record_queue_error = 0;
+    g_record_generation++;
+    g_record_status.state = 1;
+    size_t len = strlen(path);
+    g_record_files.raw = len >= 4 && strcmp(path + len - 4, ".dlf") == 0;
+    snprintf(g_record_files.path, sizeof g_record_files.path, "%s", path);
+    /* The app supplies only a 32-digit session ID, never an arbitrary path. */
+    const char *slash = strrchr(path, '/');
+    char marker[1152];
+    int marker_error = 0;
+    if (slash) {
+        snprintf(marker, sizeof marker, "%.*s/active.session", (int)(slash - path), path);
+        int fd = open(marker, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        if (fd >= 0) {
+            char token[34];
+            struct stat info;
+            ssize_t count = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size == 32
+                ? read(fd, token, sizeof token) : -1;
+            close(fd);
+            if (count != 32) marker_error = EINVAL;
+            for (int i = 0; !marker_error && i < 32; i++)
+                if (!((token[i] >= '0' && token[i] <= '9') || (token[i] >= 'a' && token[i] <= 'f')))
+                    marker_error = EINVAL;
+            if (!marker_error) {
+                memcpy(g_record_files.session_id, token, 32);
+                g_record_files.segmented = 1;
+                snprintf(g_record_files.path, sizeof g_record_files.path, "%.*s/sessions/%s",
+                         (int)(slash - path), path, g_record_files.session_id);
+                char policy[1152];
+                snprintf(policy, sizeof policy, "%s/recording-policy.bin", g_record_files.path);
+                int config = open(policy, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+                if (config >= 0) {
+                    uint8_t bytes[16];
+                    ssize_t size = read(config, bytes, sizeof bytes);
+                    close(config);
+                    if (size != 16) marker_error = EINVAL;
+                    else {
+                        uint64_t limit = 0, duration = 0;
+                        for (int i = 0; i < 8; i++) { limit |= (uint64_t)bytes[i] << (8 * i); duration |= (uint64_t)bytes[8 + i] << (8 * i); }
+                        if (limit < 16ULL * 1024 * 1024 || limit > 1024ULL * 1024 * 1024 || duration > 7200000) marker_error = EINVAL;
+                        else { g_record_files.limit = limit; g_record_files.duration_ms = duration; }
+                    }
+                } else if (errno != ENOENT) marker_error = errno;
+            }
+        } else if (errno != ENOENT) marker_error = errno;
+    }
+    if (!g_record_started && !marker_error) {
+        int rc = pthread_create(&g_record_thread, NULL, recording_worker, NULL);
+        if (rc) marker_error = rc; else g_record_started = 1;
+    }
+    if (marker_error) {
+        g_record_status.state = 3;
+        g_record_status.error = marker_error;
+    } else {
+        g_record_busy = g_record_start = 1;
+        atomic_store(&g_qmdl_active, 1);
+        atomic_store(&g_qmdl_mask_stop, 0);
+        atomic_store(&g_qmdl_mask_done, 0);
+        atomic_store(&g_qmdl_mask_accepted, 0);
+        atomic_store(&g_qmdl_mask_rejected, 0);
+        atomic_fetch_add(&g_qmdl_mask_generation, 1);
+        pthread_cond_signal(&g_record_cond);
+    }
+    pthread_mutex_unlock(&g_record_mu);
+    if (!marker_error) qmdl_request_mask(1);
 }
 
 static void qmdl_stop(int requested) {
-    pthread_mutex_lock(&g_mu);
-    int fd = g_qmdl_fd;
-    g_qmdl_fd = -1;
-    pthread_mutex_unlock(&g_mu);
-    if (fd < 0 && !requested) return;
-    if (fd >= 0) {
-        qmdl_flush(fd);
-        if (close(fd) != 0 && !g_qmdl_error) g_qmdl_error = errno;
-    }
-    pthread_mutex_lock(&g_mu);
-    qmdl_status_locked(g_qmdl_error ? "error" : g_qmdl_limit ? "limit" : "stopped");
-    pthread_mutex_unlock(&g_mu);
-    if (fd >= 0 && requested) qmdl_request_mask(0);
+    (void)requested;
+    pthread_mutex_lock(&g_record_mu);
+    atomic_store(&g_qmdl_active, 0);
+    g_record_stop = 1;
+    pthread_cond_signal(&g_record_cond);
+    pthread_mutex_unlock(&g_record_mu);
+}
+
+static void qmdl_shutdown(void) {
+    qmdl_stop(0);
+    pthread_mutex_lock(&g_record_mu);
+    g_record_exit = 1;
+    pthread_cond_signal(&g_record_cond);
+    pthread_mutex_unlock(&g_record_mu);
+    if (g_record_started) pthread_join(g_record_thread, NULL);
 }
 
 int main(int argc, char **argv) {
@@ -7671,10 +8034,16 @@ int main(int argc, char **argv) {
                                      cmd[i] == 'D' ? "dlf" : "qmdl");
                     if (n > 0 && n < (int)sizeof path) qmdl_start(path);
                 } else if (cmd[i] == 'S') qmdl_stop(1);
+                else if (cmd[i] == 'R') {
+                    pthread_mutex_lock(&g_record_mu);
+                    if (g_record_busy && !g_record_stop) g_record_rotate = 1;
+                    pthread_mutex_unlock(&g_record_mu);
+                }
             }
         } else if (ready > 0 && inputs[0].revents != 0) break;
         if (ready < 0 && errno != EINTR) break;
         int64_t now = mono_ms();
+        if (atomic_exchange(&g_qmdl_mask_stop, 0)) qmdl_request_mask(0);
         if (((inputs[1].revents & POLLIN) || atomic_load(&g_dci_notice_overflow)) &&
             dci_drain_notifications()) last_diag_output = now;
         if (g_dci_reopen_pending && request_mask_work(0, LIVE_MASK_REOPEN)) g_dci_reopen_pending = 0;
@@ -7712,13 +8081,9 @@ int main(int argc, char **argv) {
             emit_serving_locked(&g_nr);
         }
         g_cur_sim = previous_sim;
-        int64_t qmdl_started = mono_ms();
-        if (g_qmdl_fd >= 0 && !g_qmdl_error) qmdl_flush(g_qmdl_fd);
-        int64_t qmdl_ms = mono_ms() - qmdl_started;
-        int finish_qmdl = g_qmdl_fd >= 0 && (g_qmdl_limit || g_qmdl_error);
         unsigned actions = live_mask_actions(now - connected_at, g_total_pkts, live_requested);
         if (actions & LIVE_MASK_ADD_DETAILS) g_live_details_before_first_packet = g_total_pkts == 0;
-        if (g_qmdl_fd >= 0 && !finish_qmdl) qmdl_status_locked("recording");
+        qmdl_status_locked();
         uc_tick(ev_ms());
         if (g_lc_start && now_ms() - g_lc_start >= 20000 && !g_lc_fmt && !g_reg.lc_imsregi) {
             emit_ims_provider("samsung_logcat", "unavailable", "false", "no_samsung_ims_tags");
@@ -7730,8 +8095,7 @@ int main(int argc, char **argv) {
         pthread_mutex_unlock(&g_mu);
         /* Only report real stalls; the next status line carries them. */
         g_snap_lock_ms = lock_wait >= 500 ? lock_wait : 0;
-        g_snap_qmdl_ms = qmdl_ms >= 500 ? qmdl_ms : 0;
-        if (finish_qmdl) qmdl_stop(1);
+        g_snap_qmdl_ms = 0;
         if (actions != LIVE_MASK_NONE && request_mask_work(0, actions)) {
             live_requested |= actions;
             atomic_store(&g_live_requested, live_requested);
@@ -7742,7 +8106,7 @@ int main(int argc, char **argv) {
     // If vendor cleanup blocks, the process still exits promptly.
     g_stop = 1;
     alarm(3);
-    qmdl_stop(0);
+    qmdl_shutdown();
     pthread_mutex_lock(&g_dq_mu);
     pthread_cond_signal(&g_dq_cv);
     pthread_mutex_unlock(&g_dq_mu);

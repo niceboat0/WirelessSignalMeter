@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include "../../main/cpp/diag_queue.c"
 #include "../../main/cpp/nr_csf_window.h"
+#include "../../main/cpp/diag_grants.h"
 
 int snprintf(char *, size_t, const char *, ...);
 int _vsnprintf(char *, size_t, const char *, va_list);
@@ -29,6 +30,10 @@ static void unknown_layout(uint16_t code, uint32_t version, const uint8_t *data,
 
 static struct { int pci; long arfcn; } serving_by_sim[DIAG_SIM_STATES];
 #define g_nr (serving_by_sim[g_cur_sim])
+static struct { int pci; long arfcn; } lte_serving_by_sim[DIAG_SIM_STATES];
+#define g_lte (lte_serving_by_sim[g_cur_sim])
+static struct diag_grant_window g_grants_by_sim[DIAG_SIM_STATES][2];
+#define g_grants (g_grants_by_sim[g_cur_sim])
 #include "diag_epoch_pdsch_under_test.inc"
 
 /* The worker's reset operates on these other windows only through memset/timers. */
@@ -57,6 +62,9 @@ static void handle_record(const uint8_t *record, int size, int sim) {
     if (code == 0xB823) {
         g_nr.pci = rd16(record + 12);
         g_nr.arfcn = rd32(record + 14);
+    } else if (code == 0xB0C2) {
+        g_lte.pci = rd16(record + 12);
+        g_lte.arfcn = rd32(record + 14);
     } else if (code == 0xB888) {
         parse_nr_b888(record + 12, size - 12);
     }
@@ -113,6 +121,9 @@ static void reset(void) {
     for (g_cur_sim = 0; g_cur_sim < DIAG_SIM_STATES; g_cur_sim++) {
         g_nr.pci = 10;
         g_nr.arfcn = 627264;
+        g_lte.pci = 10;
+        g_lte.arfcn = 100;
+        diag_grant_reset(&g_grants[0]);
         nr_statistics_reset();
     }
     g_cur_sim = 0;
@@ -122,6 +133,28 @@ static void reset(void) {
 }
 
 __declspec(dllexport) int test_diag_epoch_worker(void) {
+    reset();
+    g_grants_by_sim[0][0].valid = g_grants_by_sim[1][0].valid = 1;
+    CHECK(enqueue(0xB16C, 100, 0, 0));
+    CHECK(enqueue(0xB0C2, 200, 20, 200));
+    CHECK(enqueue(0xB16C, 201, 0, 0));
+    uint8_t sim2_grant[12] = {12, 0, 0x6C, 0xB1};
+    put_le(sim2_grant + 4, 100, 8);
+    CHECK(diag_q_push(&g_dq_lo, sim2_grant, sizeof sim2_grant, 1));
+    decode_worker(NULL);
+    CHECK(parsed == 3 && parsed_codes[0] == 0xB0C2 && parsed_time[1] == 201 && parsed_time[2] == 100);
+    CHECK(g_dq_lo.stats.epoch_dropped == 1);
+    CHECK(!g_grants_by_sim[0][0].valid && g_grants_by_sim[1][0].valid);
+
+    reset();
+    g_grants_by_sim[0][1].valid = g_grants_by_sim[1][1].valid = 1;
+    CHECK(enqueue(0xB885, 100, 0, 0));
+    CHECK(enqueue(0xB823, 200, 20, 635000));
+    CHECK(enqueue(0xB885, 201, 0, 0));
+    decode_worker(NULL);
+    CHECK(parsed == 2 && parsed_codes[1] == 0xB885 && parsed_time[1] == 201);
+    CHECK(!g_grants_by_sim[0][1].valid && g_grants_by_sim[1][1].valid);
+
     reset();
     CHECK(enqueue(0xB884, 100, 0, 0));
     CHECK(enqueue(0xB823, 200, 20, 635000));
