@@ -838,6 +838,44 @@ class RootDiagBackgroundCollectionTest {
             .single { it.data.optString("phase") == "end" }
         assertEquals("sample_gap", gapEnd.data.optString("end_basis"))
     }
+
+    @Test
+    fun measurementCandidateKeepsIdentityAndStaysOutOfTheNeighbourTable() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+
+        process.emit(
+            """{"type":"nr_meas_candidate","rat":"NR","src":"0xB96D","ver":"3.5","candidate":0,""" +
+                """"arfcn":633984,"pci":899}""",
+        )
+        advance(600)
+
+        val candidate = model.signal.value.records.single { it.type == "nr_meas_candidate" }
+        assertEquals(633984, candidate.data.optInt("arfcn", -1))
+        assertEquals(899, candidate.data.optInt("pci", -1))
+        /* Identity only: nothing may pose as a measured neighbour. */
+        assertTrue(model.signal.value.records.none { it.type == "nr_meas" })
+        assertTrue(model.signal.value.records.none { it.type == "nr_neighbor_sinr" })
+    }
+
+    @Test
+    fun measurementCandidateWithoutValidIdentityIsDropped() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+
+        /* arfcn 0 and pci 0x6131 are outside the ranges, as seen in the 38-byte
+           form where the same offsets do not hold a PCI. */
+        process.emit(
+            """{"type":"nr_meas_candidate","rat":"NR","src":"0xB96D","ver":"3.5","candidate":0,""" +
+                """"arfcn":0,"pci":24881}""",
+        )
+        advance(600)
+        assertTrue(model.signal.value.records.none { it.type == "nr_meas_candidate" })
+    }
 }
 
 private class FakeCollectorProcess(initialPackets: Int, private val ignoreClose: Boolean = false) : Process() {

@@ -315,6 +315,7 @@ internal fun RootSignalScreen(
             NeighborMeasurements(rat, servingData, neighborRecords, androidCells.takeIf { sameAndroidCell },
                 isSignalTab, state.nrCarriers, secondaryKeys,
                 state.cachedMeasureIds, cellChangedAt)
+            if (rat == "NR") MeasurementCandidates(records["nr_meas_candidate"].orEmpty())
         }
         item("trend:$rat") {
             CellularChartComponent(viewModel = chartFor(rat, radioSim), active = isSignalTab)
@@ -1422,6 +1423,47 @@ internal fun NeighborMeasurementsCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 0xB96D v3.5 measurement candidates: cells the modem says it will measure.
+ * Only identity is decoded (SSB ARFCN and PCI), the list includes the serving
+ * carriers, and it carries no measurement, so it is shown apart from the
+ * measured neighbours and labelled as a candidate list.
+ */
+@Composable
+private fun MeasurementCandidates(records: List<DiagRecord>) {
+    val now = SystemClock.elapsedRealtime()
+    val rows = records
+        .filter { now - it.receivedAt in 0..NEIGHBOR_FRESH_MS }
+        .mapNotNull { record ->
+            val arfcn = record.data.optInt("arfcn", -1)
+            val pci = record.data.optInt("pci", -1)
+            if (arfcn in 1..3_279_165 && pci in 0..1007) arfcn to pci else null
+        }
+        .distinct()
+        .sortedBy { it.first }
+    if (rows.isEmpty()) return
+    val textStyle = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp)
+    SignalSectionCard {
+        Text(stringResource(R.string.diag_probe_candidate_title, rows.size),
+            style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.sp),
+            modifier = Modifier.semantics { heading() })
+        Text(stringResource(R.string.diag_probe_candidate_note),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        for ((arfcn, pci) in rows) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                Text("PCI $pci", Modifier.weight(0.3f), style = textStyle)
+                Text(
+                    "ARFCN $arfcn · SSB " +
+                        String.format(Locale.ROOT, "%.3f", CellularUtils.narfcnToFrequencyMhz(arfcn)) + " MHz",
+                    Modifier.weight(0.7f), style = textStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
