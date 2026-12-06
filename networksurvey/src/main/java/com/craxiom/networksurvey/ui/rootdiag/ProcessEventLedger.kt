@@ -62,6 +62,7 @@ internal class ProcessEventLedger {
             "cell_change" -> out += cellChange(data, messageId, timeMs)
             "sip" -> out += sip(data, messageId, timeMs)
             "nas_pdu", "nas_qos", "nas_release" -> out += session(data, messageId)
+            "nas_reject" -> out += sessionReject(data, messageId)
         }
         return out
     }
@@ -566,8 +567,25 @@ internal class ProcessEventLedger {
             }
             "nas_qos" -> if (pduSession) SessionShape("qos_flow_update", "in_progress", "qos_flow_update")
                 else SessionShape("dedicated_bearer_request", "in_progress", "activate_dedicated_bearer_request")
-            "nas_release" -> if (pduSession) SessionShape("pdu_session_release", "release", "release_command")
-                else SessionShape("bearer_release", "release", "deactivate_bearer_request")
+            "nas_release" -> {
+                /* The release command carries a cause; 36 / 0x24 is "regular
+                   deactivation", everything else is the network (or UE) ending
+                   the session for another reason. An absent cause is not
+                   classified rather than assumed normal. */
+                val cause = data.optInt("cause", -1).takeIf { it in 0..255 }
+                val command = data.optString("release", "command") != "complete"
+                val phase = if (cause != null && cause != 0x24) "release_abnormal" else "release"
+                val title = if (pduSession) "pdu_session_release" else "bearer_release"
+                val evidence = if (!pduSession) "deactivate_bearer_request"
+                else if (command) "release_command" else "release_complete"
+                return listOf(
+                    makeEvent(
+                        nextProc++, family, phase, rat, evidence, title,
+                        if (phase == "release_abnormal") "abnormal_release_is_not_a_drop" else "not_a_success_rate",
+                        listOf(messageId), cause = cause, detail = detail,
+                    ),
+                )
+            }
             else -> return emptyList()
         }
         val claim = if (shape.phase == "release") "not_a_success_rate" else "observed_bearer_change_is_not_session_kpi"
@@ -575,6 +593,36 @@ internal class ProcessEventLedger {
             makeEvent(
                 nextProc++, family, shape.phase, rat, shape.evidence, shape.title, claim,
                 listOf(messageId), detail = detail,
+            ),
+        )
+    }
+
+    /**
+     * A session or bearer request the network rejected. The cause is the
+     * message's own cause IE, so the event reports one observed result and does
+     * not invent a success rate: the app never tracked the request as a
+     * procedure that could succeed.
+     */
+    private fun sessionReject(data: JSONObject, messageId: Long): List<ProcessEvent> {
+        val rat = data.optString("rat").ifBlank { "LTE" }
+        val psi = data.optInt("psi", -1)
+        val ebi = data.optInt("ebi", -1)
+        val reject = data.optString("reject")
+        val title = when (reject) {
+            "establishment" -> "pdu_session_establishment_rejected"
+            "modification" -> "pdu_session_modification_rejected"
+            "default_bearer" -> "bearer_activation_rejected"
+            "dedicated_bearer" -> "dedicated_bearer_rejected"
+            else -> return emptyList()
+        }
+        val pduSession = rat == "NR" && psi > 0
+        val family = if (pduSession) "pdu_session" else "erab"
+        val detail = if (psi > 0) "PSI $psi" else "EBI $ebi"
+        return listOf(
+            makeEvent(
+                nextProc++, family, "failure", rat, "${reject}_reject", title,
+                "reject_is_a_single_result", listOf(messageId),
+                cause = data.optInt("cause", -1).takeIf { it in 0..255 }, detail = detail,
             ),
         )
     }
@@ -915,6 +963,10 @@ internal class ProcessEventLedger {
             "bearer_activation_request" to "默认承载激活请求",
             "dedicated_bearer_request" to "专用承载激活请求",
             "bearer_release" to "承载释放",
+            "pdu_session_establishment_rejected" to "PDU 会话建立被拒绝",
+            "pdu_session_modification_rejected" to "PDU 会话修改被拒绝",
+            "bearer_activation_rejected" to "默认承载激活被拒绝",
+            "dedicated_bearer_rejected" to "专用承载激活被拒绝",
             "call_attempt" to "呼叫尝试",
             "call_progress" to "呼叫进展",
             "call_alerting" to "呼叫振铃",
