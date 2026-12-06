@@ -11,7 +11,7 @@ $lib = Join-Path $target 'msvcrt.lib'
 if ($LASTEXITCODE) { throw 'Recording CRT import generation failed' }
 $obj = Join-Path $target 'diag_recording_test.obj'
 $dll = Join-Path $target 'diag_recording_test.dll'
-& "$bin/clang.exe" --target=x86_64-pc-windows-msvc -std=c11 -O2 -ffreestanding -fno-stack-protector -fno-builtin -mno-stack-arg-probe -c (Join-Path $PSScriptRoot 'diag_recording_test.c') -o $obj
+& "$bin/clang.exe" --target=x86_64-pc-windows-msvc -std=c11 -Wall -Wextra -Werror -O2 -ffreestanding -fno-stack-protector -fno-builtin -mno-stack-arg-probe -c (Join-Path $PSScriptRoot 'diag_recording_test.c') -o $obj
 if ($LASTEXITCODE) { throw 'Recording core compilation failed' }
 & "$bin/ld.lld.exe" -flavor link /dll /noentry /nodefaultlib "/out:$dll" $obj $lib
 if ($LASTEXITCODE) { throw 'Recording core linking failed' }

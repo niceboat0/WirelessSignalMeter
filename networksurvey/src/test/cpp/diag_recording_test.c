@@ -54,7 +54,7 @@ static int journal_file(void *context, const struct diag_rec_segment *segment, c
     if (reason[0] != 'o' && !closed[segment->index]) return -9;
     return journal_calls == fail_journal ? -5 : 0;
 }
-static const struct diag_rec_ops ops = { open_file, write_file, truncate_file, close_file, journal_file };
+static const struct diag_rec_ops ops = { open_file, write_file, truncate_file, close_file, journal_file, NULL };
 static uint64_t index_offsets[8];
 static unsigned index_segments[8], index_sims[8], index_count;
 static int index_file(void *context, const struct diag_rec_item *record, unsigned segment, uint64_t offset, size_t size) {
