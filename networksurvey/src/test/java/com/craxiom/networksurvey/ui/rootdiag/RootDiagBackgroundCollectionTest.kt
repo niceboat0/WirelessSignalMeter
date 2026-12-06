@@ -88,6 +88,18 @@ class RootDiagBackgroundCollectionTest {
         }
     }
 
+    private fun recordingDirectory(): File {
+        val root = File(app.noBackupFilesDir, "qmdl")
+        return File(File(root, "sessions"), File(root, "active.session").readText())
+    }
+
+    private fun recordingStatus(process: FakeCollectorProcess, state: String, packets: Int = 1, bytes: Int = 3) {
+        process.emit(JSONObject().put("type", "qmdl").put("state", state)
+            .put("session_id", recordingDirectory().name).put("file_open", state == "recording")
+            .put("packets", packets).put("bytes", bytes).put("persisted_bytes", bytes).put("rc", 0)
+            .put("segment", 1).toString())
+    }
+
     @Test
     fun sipPublishKeepsFullDetailsAndRetransmissionsAndHonorsClear() {
         val model = model()
@@ -314,6 +326,42 @@ class RootDiagBackgroundCollectionTest {
     }
 
     @Test
+    fun liveGrantSamplesKeepZeroCountsAndSimRatCarrierIsolationWithoutRecording() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        for (sim in 1..2) {
+            for (rat in listOf("LTE", "NR")) {
+                val type = "${rat.lowercase()}_grants"
+                val channel = if (rat == "NR") "arfcn" else "earfcn"
+                process.emit("""{"type":"$type","rat":"$rat","sim":$sim,"pci":10,"$channel":100,"dt_ms":500,"cc":[{"cc":0,"ul_grants":$sim,"dl_grants":4},{"cc":1,"ul_grants":0,"dl_grants":0}]}""")
+            }
+        }
+        advance(1_000)
+        val samples = model.signal.value.records.filter { it.type == "schedule_sample" }
+        assertEquals(8, samples.size)
+        for (sim in 1..2) {
+            for (rat in listOf("LTE", "NR")) {
+                val rows = samples.filter { it.data.diagSim() == sim && it.data.optString("rat") == rat }
+                assertEquals(2, rows.size)
+                val primary = rows.single { it.data.optInt("cc") == 0 }.data
+                val secondary = rows.single { it.data.optInt("cc") == 1 }.data
+                assertEquals("${sim * 2}.0", primary.grantsPerSecond("ul_grants").grantText())
+                assertEquals("8.0", primary.grantsPerSecond("dl_grants").grantText())
+                assertEquals("0.0", secondary.grantsPerSecond("ul_grants").grantText())
+            }
+        }
+        process.emit("""{"type":"cell_change","rat":"LTE","sim":1,"to_pci":11,"to_arfcn":200}""")
+        advance(800)
+        val after = model.signal.value.records.filter { it.type == "schedule_sample" }
+        assertTrue(after.none { it.data.diagSim() == 1 && it.data.optString("rat") == "LTE" })
+        assertEquals(6, after.size)
+        assertEquals(QmdlPhase.Idle, model.qmdl.value.phase)
+        assertTrue(process.commands.isEmpty())
+    }
+
+    @Test
     fun legacyDisabledPreferenceDoesNotStopLiveListeningWhenActivityLeaves() {
         val model = model()
         model.enterForeground()
@@ -475,9 +523,15 @@ class RootDiagBackgroundCollectionTest {
             advance()
             assertFalse(ready.isCompleted)
             assertEquals(QmdlPhase.Starting, model.qmdl.value.phase)
-            val dir = File(app.noBackupFilesDir, "qmdl")
-            File(dir, DiagRecordingSession.ACTIVE_NAME).writeBytes(byteArrayOf(1, 2, 3))
-            process.emit("""{"type":"qmdl","state":"recording","packets":1,"bytes":3}""")
+            val dir = recordingDirectory()
+            recordingStatus(process, "recording", packets = 0, bytes = 0)
+            advance()
+            assertFalse("An open empty file cannot release traffic", ready.isCompleted)
+            process.emit("""{"type":"qmdl","session_id":"old-session","state":"recording","packets":1,"persisted_bytes":3,"file_open":true}""")
+            advance()
+            assertFalse("An older session cannot release traffic", ready.isCompleted)
+            File(dir, "part-000001.qmdl").writeBytes(byteArrayOf(1, 2, 3))
+            recordingStatus(process, "recording")
             advance()
             assertTrue(ready.isCompleted)
             assertTrue(model.isTaskRecording(task.id))
@@ -486,12 +540,13 @@ class RootDiagBackgroundCollectionTest {
             advance()
             assertFalse(finished.isCompleted)
             assertEquals(QmdlPhase.Stopping, model.qmdl.value.phase)
-            process.emit("""{"type":"qmdl","state":"stopped","packets":1,"bytes":3}""")
+            recordingStatus(process, "stopped")
             advance()
             assertTrue(finished.isCompleted)
             assertEquals(null, finished.getCompleted())
-            assertTrue(File(dir, "${task.id}.qmdl").isFile)
-            assertFalse(File(dir, DiagRecordingSession.ACTIVE_NAME).exists())
+            assertTrue(File(dir, "part-000001.qmdl").isFile)
+            assertEquals(task.id, JSONObject(File(dir, "manifest.json").readText()).getString("task_id"))
+            assertFalse(File(dir.parentFile!!.parentFile, "active.session").exists())
         } finally { runner.cancel() }
     }
 
@@ -522,13 +577,13 @@ class RootDiagBackgroundCollectionTest {
         model.startQmdl()
         advance()
         assertEquals("Q", process.commands.toString())
-        val recordingDir = File(app.noBackupFilesDir, "qmdl")
-        val active = File(recordingDir, DiagRecordingSession.ACTIVE_NAME)
-        val archived = File(recordingDir, "${task.id}.qmdl")
+        val recordingDir = recordingDirectory()
+        val active = File(recordingDir, "part-000001.qmdl")
+        val archived = File(recordingDir, "manifest.json")
         val samples = byteArrayOf(1, 2, 3)
         assertTrue(active.isFile)
         active.writeBytes(samples)
-        process.emit("""{"type":"qmdl","state":"recording","packets":1,"bytes":3}""")
+        recordingStatus(process, "recording")
         advance()
         assertEquals(QmdlPhase.Recording, model.qmdl.value.phase)
 
@@ -543,15 +598,15 @@ class RootDiagBackgroundCollectionTest {
         assertTrue(active.isFile)
         assertFalse(archived.exists())
 
-        process.emit("""{"type":"qmdl","state":"stopped","packets":1,"bytes":3}""")
+        recordingStatus(process, "stopped")
         advance()
 
         assertEquals(2, collectors.size)
         assertEquals(QmdlPhase.Idle, model.qmdl.value.phase)
         assertEquals(QmdlResult.Saved, model.qmdl.value.result)
         assertTrue(model.qmdl.value.hasRecording)
-        assertFalse(active.exists())
-        assertTrue(samples.contentEquals(archived.readBytes()))
+        assertTrue(samples.contentEquals(active.readBytes()))
+        assertEquals(task.id, JSONObject(archived.readText()).getString("task_id"))
     }
 
     @Test
@@ -564,13 +619,13 @@ class RootDiagBackgroundCollectionTest {
 
         model.startQmdl()
         advance()
-        process.emit("""{"type":"qmdl","state":"recording","packets":1,"bytes":3}""")
+        recordingStatus(process, "recording")
         advance()
         assertEquals(QmdlPhase.Recording, model.qmdl.value.phase)
 
-        val recordingDir = File(app.noBackupFilesDir, "qmdl")
-        val active = File(recordingDir, DiagRecordingSession.ACTIVE_NAME)
-        val archived = File(recordingDir, "${task.id}.qmdl")
+        val recordingDir = recordingDirectory()
+        val active = File(recordingDir, "part-000001.qmdl")
+        val archived = File(recordingDir, "manifest.json")
         val samples = byteArrayOf(4, 5, 6)
         active.writeBytes(samples)
         process.failReads()
@@ -589,9 +644,119 @@ class RootDiagBackgroundCollectionTest {
         assertEquals(QmdlPhase.Idle, model.qmdl.value.phase)
         assertEquals(QmdlResult.Interrupted, model.qmdl.value.result)
         assertTrue(model.qmdl.value.hasRecording)
-        assertFalse(active.exists())
-        assertTrue(samples.contentEquals(archived.readBytes()))
+        assertTrue(samples.contentEquals(active.readBytes()))
+        assertEquals(task.id, JSONObject(archived.readText()).getString("task_id"))
         assertEquals(RootDiagStatus.Running, model.signal.value.status)
+    }
+
+    @Test
+    fun normalVolumeChangeKeepsTheTaskRecordingAndRejectsOldStopAcks() {
+        val task = SurveyTaskStore.get(app).start("segmented plan", needLog = true, recordingFormat = DiagLogFormat.Dlf.name)
+        val model = model()
+        model.enterForeground()
+        advance(1_000)
+        val process = collectors.single()
+        val directory = recordingDirectory()
+        File(directory, "part-000001.dlf").writeBytes(byteArrayOf(1, 2, 3))
+        recordingStatus(process, "recording")
+        advance()
+        assertTrue(model.isTaskRecording(task.id))
+        File(directory, "part-000002.dlf").writeBytes(byteArrayOf(4, 5, 6))
+        process.emit(JSONObject().put("type", "qmdl").put("state", "recording")
+            .put("session_id", directory.name).put("file_open", true).put("segment", 2)
+            .put("packets", 2).put("bytes", 6).put("persisted_bytes", 6).toString())
+        advance()
+        assertTrue(model.isTaskRecording(task.id))
+        assertEquals(2, model.qmdl.value.currentSegment)
+        process.emit("""{"type":"qmdl","state":"stopped","session_id":"old-session"}""")
+        advance()
+        assertTrue(model.isTaskRecording(task.id))
+        assertFalse(File(directory, "manifest.json").exists())
+        assertEquals(DiagRecordingPolicy.Mode.TaskRecording, model.collectionMode.value)
+        assertEquals(1, collectors.size)
+    }
+
+    @Test
+    fun emptyRecordingHasABoundedPreparationAndExplainsWhyTrafficWasNotStarted() {
+        val task = SurveyTaskStore.get(app).start("empty plan", needLog = true, recordingFormat = DiagLogFormat.Qmdl.name)
+        val model = model()
+        model.enterForeground()
+        advance(1_000)
+        val process = collectors.single()
+        recordingStatus(process, "recording", packets = 0, bytes = 0)
+        advance()
+        val runner = CoroutineScope(dispatcher)
+        try {
+            val ready = runner.async { runCatching { model.awaitTaskRecording(task.id) } }
+            repeat(7) {
+                process.heartbeat(packets = 0)
+                advance(3_000)
+            }
+            assertTrue(ready.isCompleted)
+            assertTrue(ready.getCompleted().isFailure)
+            val message = ready.getCompleted().exceptionOrNull()!!.message.orEmpty()
+            assertTrue(message, message.contains("未收到有效原始记录"))
+            assertFalse(model.qmdl.value.ready)
+        } finally { runner.cancel() }
+    }
+
+    @Test
+    fun modemEventIsLocalizedButKeepsEnglishEvidenceAndIsNotAProcedure() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+
+        process.emit(
+            """{"type":"event","rat":"LTE","src":"EVENT","event_id":1607,""" +
+                """"event":"LTE_RRC_OUT_OF_SERVICE","msg":"LTE_RRC_OUT_OF_SERVICE",""" +
+                """"display_msg":"LTE_RRC_OUT_OF_SERVICE","payload_len":0,"t":1}""",
+        )
+        advance(600)
+
+        val event = model.signaling.value.single { it.type == "event" }
+        assertEquals("service", event.data.optString("family"))
+        assertEquals("loss", event.data.optString("phase"))
+        assertEquals("oos_is_modem_state", event.data.optString("non_claim"))
+        /* Display is localized... */
+        assertEquals("LTE 无服务", event.data.optString("display_msg"))
+        assertEquals("LTE 无服务", event.title())
+        /* ...but the collector's raw name is untouched for export. */
+        assertEquals("LTE_RRC_OUT_OF_SERVICE", event.data.optString("msg"))
+        assertEquals("LTE_RRC_OUT_OF_SERVICE", event.data.optString("event"))
+        /* A baseband report must not become a procedure outcome. */
+        assertTrue(model.signaling.value.none { it.type == "process_event" })
+    }
+
+    @Test
+    fun modemEventLinksToNearbyRrcAsTemporalContextOnly() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+
+        process.emit(
+            """{"type":"rrc","rat":"NR","msg":"rrcReconfiguration","ch":"DL-DCCH",""" +
+                """"pci":899,"arfcn":633984,"t":10}""",
+        )
+        advance(100)
+        process.emit(
+            """{"type":"event","rat":"NR","src":"EVENT","event_id":3243,""" +
+                """"event":"NR5G_RRC_SCG_FAILURE","msg":"NR5G_RRC_SCG_FAILURE",""" +
+                """"display_msg":"NR5G_RRC_SCG_FAILURE","t":11}""",
+        )
+        advance(600)
+
+        val rrc = model.signaling.value.single { it.type == "rrc" }
+        val event = model.signaling.value.single { it.type == "event" }
+        /* Cell context is carried over... */
+        assertEquals(899, event.data.optInt("pci", -1))
+        assertEquals(633984, event.data.optInt("arfcn", -1))
+        /* ...but only as a temporal neighbour: no cause or transaction id. */
+        assertEquals("time_window", event.data.optString("association_basis"))
+        assertEquals(rrc.data.optLong("message_id"), event.data.optLong("related_message_id"))
+        assertFalse(event.data.has("cause"))
+        assertFalse(event.data.has("rrc_transaction_id"))
     }
 }
 

@@ -76,4 +76,36 @@ class SurveyTaskExecutionTest {
             assertEquals("task_end", restored.events(id).last().kind)
         }
     }
+
+    @Test fun fullExportStreamsEventsPastTheUiWindowAndIsTaskScoped() {
+        open().use { store ->
+            val first = store.start("first")
+            val db = store.writableDatabase
+            db.beginTransaction()
+            try {
+                repeat(10_100) { i -> db.execSQL("""INSERT INTO survey_event(id,task_id,time,elapsed_ms,clock_id,source,kind,title,detail,time_basis)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""", arrayOf<Any>("event-$i", first.id, i.toLong(), i.toLong(), "clock", "test", "event", "event $i", "", "received")) }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            store.finish(first.id)
+            val second = store.start("second")
+            val out = java.io.StringWriter()
+            assertEquals(10_102L, store.writeEvents(first.id, out))
+            assertTrue(out.toString().contains("event-10099")); assertFalse(out.toString().contains(second.id))
+            store.finish(second.id)
+        }
+    }
+
+    @Test fun cqtTaskWithoutRawRecordingStillOwnsAPersistentLocationJournal() {
+        open().use { store ->
+            val task = store.start("CQT without DIAG", needLog = false,
+                locationMode = com.craxiom.networksurvey.model.SurveyLocationMode.CQT)
+            val root = TaskDiagnosticArchive.directory(app, task.id)
+            assertTrue(root.walkTopDown().any { it.name == "active.cqt.jsonl" })
+            assertFalse(java.io.File(app.noBackupFilesDir, "qmdl/active.session").exists())
+            store.finish(task.id)
+            assertTrue(root.walkTopDown().any { it.name == "task-${task.id}.cqt.jsonl" })
+            assertTrue(root.walkTopDown().any { it.name == "task-${task.id}.cqt.json" })
+        }
+    }
 }

@@ -127,6 +127,31 @@ internal class TestPlanStore internal constructor(
                 SpeedResult(long("bytes"), c.getDouble(c.getColumnIndexOrThrow("seconds")), long("peak")), text("detail"), long("upload") != 0L))
     } }
 
+    /** Export execution settings and results without server credentials or raw endpoint paths. */
+    fun taskExport(taskId: String): JSONObject? = readableDatabase.rawQuery(
+        "SELECT name,snapshot,started_at,ended_at,outcome,detail FROM test_run WHERE task_id=?",
+        arrayOf(taskId),
+    ).use { c ->
+        if (!c.moveToFirst()) return null
+        val plan = testPlanFromJson(JSONObject(decrypt(c.getString(1)) ?: error("无法解密测试计划")))
+        val stepNames = plan.steps.associate { it.id to it.title }
+        JSONObject().put("task_id", taskId).put("name", c.getString(0))
+            .put("started_at_ms", c.getLong(2))
+            .put("ended_at_ms", if (c.isNull(3)) JSONObject.NULL else c.getLong(3))
+            .put("outcome", c.getString(4)).put("detail", archiveSafeText(c.getString(5)))
+            .put("plan", plan.toArchiveJson())
+            .put("attempts", JSONArray(attempts(taskId).map { attempt ->
+                JSONObject().put("step_id", attempt.stepId).put("title", stepNames[attempt.stepId] ?: attempt.title)
+                    .put("ordinal", attempt.ordinal).put("loop", attempt.loop).put("repeat", attempt.repeat)
+                    .put("started_at_ms", attempt.startedAt).put("ended_at_ms", attempt.endedAt)
+                    .put("outcome", attempt.outcome.name).put("upload", attempt.upload)
+                    .put("bytes", attempt.result?.bytes ?: JSONObject.NULL)
+                    .put("seconds", attempt.result?.seconds ?: JSONObject.NULL)
+                    .put("peak_bps", attempt.result?.peak ?: JSONObject.NULL)
+                    .put("detail", archiveSafeText(attempt.detail))
+            })).put("secrets_exported", false)
+    }
+
     private fun decode(value: String): TestPlan = testPlanFromJson(JSONObject(decrypt(value) ?: error("无法解密测试计划")))
 
     companion object {
@@ -139,9 +164,28 @@ internal class TestPlanStore internal constructor(
     }
 }
 
+private fun TestPlan.toArchiveJson(): JSONObject = JSONObject()
+    .put("id", id).put("name", name).put("loops", loops).put("stop_on_failure", stopOnFailure)
+    .put("need_log", needLog).put("recording_format", recordingFormat.name)
+    .put("location_mode", locationMode.name)
+    .put("volume_mib", volumeMiB).put("volume_minutes", volumeMinutes)
+    .put("steps", JSONArray(steps.map { step ->
+        JSONObject().put("id", step.id).put("name", step.title).put("enabled", step.enabled)
+            .put("protocol", step.server.protocol.name).put("upload", step.upload)
+            .put("seconds", step.seconds).put("streams", step.streams)
+            .put("upload_megabytes", step.uploadMegabytes).put("repeats", step.repeats)
+            .put("interval_seconds", step.intervalSeconds)
+    }))
+
+private fun archiveSafeText(value: String): String =
+    value.replace(Regex("(?i)(https?://)[^/@\\s]+:[^/@\\s]+@"), "$1[redacted]@")
+        .replace(Regex("(?i)([?&](?:token|key|password|passwd|secret|auth|user)=)[^&#\\s]*"), "$1[redacted]")
+        .take(2_000)
+
 internal fun TestPlan.toJson(): JSONObject = JSONObject().put("version", 1).put("id", id).put("name", name)
     .put("loops", loops).put("stop_on_failure", stopOnFailure).put("need_log", needLog)
     .put("recording_format", recordingFormat.name).put("location_mode", locationMode.name)
+    .put("volume_mib", volumeMiB).put("volume_minutes", volumeMinutes)
     .put("steps", JSONArray(steps.map { step -> JSONObject().put("id", step.id).put("name", step.name)
         .put("enabled", step.enabled).put("upload", step.upload).put("seconds", step.seconds)
         .put("streams", step.streams).put("upload_mb", step.uploadMegabytes).put("repeats", step.repeats)
@@ -165,5 +209,6 @@ internal fun testPlanFromJson(json: JSONObject): TestPlan {
             IpFamily.valueOf(server.getString("ip_family"))), step.getBoolean("upload"), step.getInt("seconds"),
             step.getInt("streams"), step.getInt("upload_mb"), step.getInt("repeats"), step.getInt("interval"))
     }, json.getInt("loops"), json.getBoolean("stop_on_failure"), json.getBoolean("need_log"),
-        DiagLogFormat.valueOf(json.getString("recording_format")), SurveyLocationMode.valueOf(json.getString("location_mode")))
+        DiagLogFormat.valueOf(json.getString("recording_format")), SurveyLocationMode.valueOf(json.getString("location_mode")),
+        json.optInt("volume_mib", 128), json.optInt("volume_minutes", 0))
 }

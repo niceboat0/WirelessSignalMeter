@@ -1,0 +1,310 @@
+package com.craxiom.networksurvey.services
+
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import com.craxiom.networksurvey.model.SurveyEvent
+import org.json.JSONObject
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+
+internal data class TaskReplayRow(val id: Long, val time: Long, val category: String, val data: JSONObject)
+
+/** A disposable index keeps playback RAM bounded even when a task contains millions of messages. */
+internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
+    private val db = SQLiteDatabase.openOrCreateDatabase(File(source.directory, "replay-index.db"), null)
+    var startTime: Long = 0; private set
+    var endTime: Long = 0; private set
+    var rows: Long = 0; private set
+    var invalidLines: Long = 0; private set
+    val execution: JSONObject? get() = source.files["execution.json"]?.let { JSONObject(it.readText()) }
+
+    init {
+        try {
+            db.execSQL("CREATE TABLE replay(id INTEGER PRIMARY KEY,time_ms INTEGER NOT NULL,category TEXT NOT NULL,path TEXT NOT NULL,offset INTEGER NOT NULL,bytes INTEGER NOT NULL,kind TEXT NOT NULL,source_key TEXT NOT NULL DEFAULT '',inline_data TEXT)")
+            db.execSQL("CREATE INDEX replay_time ON replay(time_ms,id)")
+            db.execSQL("CREATE INDEX replay_category_time ON replay(category,time_ms,id)")
+            db.execSQL("CREATE INDEX replay_kind_time ON replay(category,kind,source_key,time_ms,id)")
+            index()
+        } catch (error: Exception) { db.close(); throw error }
+    }
+
+    private fun index() {
+        db.beginTransaction()
+        try {
+            val taskStart = source.task.optLong("started_at", 0)
+            val begin = source.task.optLong("started_elapsed_ms", -1)
+            val initialClock = source.task.optString("clock_id")
+            for ((path, file) in source.files) {
+                if (path.endsWith(".gpx")) {
+                    indexGpx(file, path, taskStart)
+                    continue
+                }
+                if (path.endsWith(".cqt.json") && !source.files.containsKey(path.removeSuffix(".json") + ".jsonl")) {
+                    indexLegacyCqt(file, path, taskStart)
+                    continue
+                }
+                val base = when {
+                    path.startsWith("task-data/") && file.name.startsWith("diagnostics") && file.extension == "jsonl" -> "parameters"
+                    path == "events.jsonl" -> "events"
+                    path == "map_samples.jsonl" -> "positions"
+                    path.endsWith(".cqt.jsonl") -> "indoor"
+                    else -> continue
+                }
+                scanDatasetLines(file) { offset, size, text ->
+                    val envelope = try { JSONObject(text) } catch (_: org.json.JSONException) { invalidLines++; return@scanDatasetLines }
+                    val data = envelope.optJSONObject("record") ?: envelope
+                    val owner = data.optString("task_id").takeUnless { it.isBlank() || it == "null" }
+                    if (owner != null && owner != source.task.optString("task_id")) {
+                        invalidLines++; return@scanDatasetLines
+                    }
+                    val type = data.optString("type")
+                    if (type == "task_archive_end") return@scanDatasetLines
+                    val elapsed = data.optLong("received_elapsed_ms", data.optLong("elapsed_ms", data.optLong("elapsed_realtime_ms", -1)))
+                    val clock = data.optString("clock_id")
+                    val point = data.optJSONObject("point")
+                    val time = when {
+                        point?.optLong("wall_time_ms", 0)?.let { it > 0 } == true -> point.getLong("wall_time_ms")
+                        elapsed >= begin && begin >= 0 && clock.isNotBlank() && clock == initialClock -> taskStart + elapsed - begin
+                        data.optLong("received_time_ms") > 0 -> data.getLong("received_time_ms")
+                        data.optLong("time_ms") > 0 -> data.getLong("time_ms")
+                        data.optLong("wall_time_ms") > 0 -> data.getLong("wall_time_ms")
+                        data.optLong("t") > 0 -> data.getLong("t")
+                        else -> taskStart
+                    }
+                    val category = when {
+                        base == "parameters" && type == "android_map_sample" -> "positions"
+                        base == "parameters" && type in signaling -> "signaling"
+                        else -> base
+                    }
+                    db.insertOrThrow("replay", null, ContentValues().apply {
+                        put("time_ms", time); put("category", category); put("path", path); put("offset", offset); put("bytes", size)
+                        put("kind", type)
+                        put("source_key", listOf(data.optString("sim"), data.optString("subscription_id"),
+                            data.optString("rat")).joinToString(":"))
+                    })
+                    rows++
+                    startTime = if (rows == 1L) time else minOf(startTime, time)
+                    endTime = maxOf(endTime, time)
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun page(time: Long, category: String, afterId: Long = 0, limit: Int = 100): List<TaskReplayRow> {
+        val filter = if (category == "all") "" else " AND category=?"
+        val args = mutableListOf(time.toString(), time.toString(), afterId.toString())
+        if (category != "all") args += category
+        return db.rawQuery("SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE (time_ms>? OR (time_ms=? AND id>?))$filter ORDER BY time_ms,id LIMIT ${limit.coerceIn(1, 200)}", args.toTypedArray()).use { c ->
+            buildList { while (c.moveToNext()) add(readRow(c)) }
+        }
+    }
+
+    private fun readRow(c: android.database.Cursor): TaskReplayRow {
+        val text = if (!c.isNull(6)) c.getString(6) else {
+            val bytes = ByteArray(c.getInt(5))
+            RandomAccessFile(source.files.getValue(c.getString(3)), "r").use { input -> input.seek(c.getLong(4)); input.readFully(bytes) }
+            bytes.toString(Charsets.UTF_8)
+        }
+        val value = JSONObject(text)
+        return TaskReplayRow(c.getLong(0), c.getLong(1), c.getString(2), value.optJSONObject("record") ?: value)
+    }
+
+    fun parametersAt(time: Long): List<TaskReplayRow> = db.rawQuery(
+        """SELECT r.id,r.time_ms,r.category,r.path,r.offset,r.bytes,r.inline_data FROM replay r
+            WHERE r.category='parameters' AND r.time_ms<=? AND NOT EXISTS (
+                SELECT 1 FROM replay n WHERE n.category=r.category AND n.kind=r.kind AND n.source_key=r.source_key
+                AND n.time_ms<=? AND (n.time_ms>r.time_ms OR (n.time_ms=r.time_ms AND n.id>r.id)))
+            ORDER BY r.time_ms DESC,r.id DESC LIMIT 64""", arrayOf(time.toString(), time.toString()),
+    ).use { c -> buildList { while (c.moveToNext()) add(readRow(c)) } }
+
+    fun allRows(category: String, limit: Int): Pair<List<TaskReplayRow>, Boolean> =
+        db.rawQuery("SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE category=? ORDER BY time_ms,id LIMIT ?",
+            arrayOf(category, (limit.coerceIn(1, 100_000) + 1).toString())).use { c ->
+            val result = mutableListOf<TaskReplayRow>()
+            while (c.moveToNext()) result += readRow(c)
+            (result.take(limit) to (result.size > limit))
+        }
+
+    fun packageEvents(limit: Int = 10_000): Pair<List<SurveyEvent>, Boolean> {
+        val (nativeEvents, eventsLimited) = allRows("events", limit + 1)
+        val (signalingRows, signalingLimited) = allRows("signaling", limit + 1)
+        val selectedSignals = signalingRows.filter {
+            it.data.optBoolean("timeline_event") || it.data.optString("type") in setOf(
+                "rrc", "nas", "sip", "nas_mm", "nas_release", "ims_state", "ims_reg", "ims_call", "event",
+            )
+        }
+        val merged = (nativeEvents + selectedSignals).distinctBy(TaskReplayRow::id)
+            .sortedWith(compareBy<TaskReplayRow> { it.time }.thenBy { it.id })
+        val limited = eventsLimited || signalingLimited || merged.size > limit
+        return merged.takeLast(limit).map { row ->
+            val data = row.data
+            val isEvent = data.optString("type") == "task_event"
+            val message = data.optString("msg").ifBlank { data.optString("event") }
+            SurveyEvent(
+                id = if (isEvent) data.optString("id", row.id.toString()) else "diag-${row.id}",
+                taskId = data.optString("task_id", source.task.optString("task_id")),
+                time = row.time,
+                elapsedMs = data.optLong("elapsed_ms", data.optLong("received_elapsed_ms", row.time)),
+                clockId = data.optString("clock_id", source.task.optString("clock_id")),
+                source = data.optString("source", if (isEvent) "task" else "root_diag"),
+                kind = data.optString("kind", data.optString("type")),
+                title = data.optString("title").ifBlank { message.ifBlank { data.optString("type") } },
+                detail = if (isEvent) data.optString("detail") else
+                    listOfNotNull(data.optString("rat").takeIf(String::isNotBlank),
+                        message.takeIf(String::isNotBlank),
+                        data.optInt("pci", -1).takeIf { it >= 0 }?.let { "PCI $it" },
+                        data.optInt("arfcn", -1).takeIf { it >= 0 }?.let { "ARFCN $it" })
+                        .joinToString(" · "),
+                subscriptionId = data.optInt("subscription_id", -1).takeIf { it >= 0 },
+                simSlot = data.optInt("sim_slot", -1).takeIf { it >= 0 },
+                rat = data.optString("rat").takeIf(String::isNotBlank),
+                pci = data.optInt("pci", -1).takeIf { it >= 0 },
+                arfcn = data.optInt("arfcn", -1).takeIf { it >= 0 },
+            )
+        } to limited
+    }
+
+    fun positionAt(time: Long): JSONObject? = db.rawQuery(
+        "SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE category='positions' AND time_ms<=? ORDER BY time_ms DESC,id DESC LIMIT 1",
+        arrayOf(time.toString()),
+    ).use { c ->
+        if (!c.moveToFirst() || time - c.getLong(1) > 10_000) return null
+        readRow(c).data
+    }
+
+    fun indoorAt(time: Long): Pair<JSONObject, List<JSONObject>>? {
+        val origin = db.rawQuery("SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE category='indoor' AND kind IN ('session','floor_plan') AND time_ms<=? ORDER BY time_ms DESC,id DESC LIMIT 1",
+            arrayOf(time.toString())).use { c -> if (c.moveToFirst()) readRow(c) else null } ?: return null
+        val floor = origin.data.optJSONObject("floor_plan") ?: return null
+        val width = floor.optDouble("width_px")
+        val height = floor.optDouble("height_px")
+        if (width !in 1.0..2048.0 || height !in 1.0..2048.0) return null
+        floor.put("_replay_path", db.rawQuery("SELECT path FROM replay WHERE id=?", arrayOf(origin.id.toString())).use {
+            it.moveToFirst(); it.getString(0)
+        })
+        val marks = mutableListOf<JSONObject>()
+        db.rawQuery("SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE category='indoor' AND time_ms<=? AND (time_ms>? OR (time_ms=? AND id>?)) ORDER BY time_ms,id",
+            arrayOf(time.toString(), origin.time.toString(), origin.time.toString(), origin.id.toString())).use { c ->
+            while (c.moveToNext()) {
+                val event = readRow(c).data
+                when (event.optString("type")) {
+                    "mark" -> event.optJSONObject("point")?.let {
+                        if (it.optDouble("x_px") in 0.0..width && it.optDouble("y_px") in 0.0..height) marks += it
+                    }
+                    "undo" -> if (marks.isNotEmpty()) marks.removeAt(marks.lastIndex)
+                }
+            }
+        }
+        return floor to marks.toList()
+    }
+
+    fun indoorImage(floor: JSONObject): ByteArray? {
+        val name = floor.optString("file")
+        if (!name.matches(Regex("[A-Za-z0-9_.-]{1,120}"))) return null
+        val path = floor.optString("_replay_path").substringBeforeLast('/') + "/" + name
+        val file = source.files[path] ?: return null
+        return file.inputStream().use { com.craxiom.networksurvey.ui.rootdiag.readAtMost(it, 4 * 1024 * 1024) }
+    }
+
+    fun route(time: Long): List<JSONObject> = db.rawQuery(
+        "SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE category='positions' AND time_ms BETWEEN ? AND ? ORDER BY time_ms LIMIT 200",
+        arrayOf((time - 60_000).toString(), (time + 60_000).toString()),
+    ).use { c -> buildList { while (c.moveToNext()) add(readRow(c).data) } }
+
+    fun allPositions(limit: Int = 50_000) = allRows("positions", limit)
+
+    private fun indexGpx(file: File, path: String, taskStart: Long) {
+        try {
+            val parser = org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser()
+            parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+            file.inputStream().use { input ->
+                parser.setInput(input, "UTF-8")
+                var point: JSONObject? = null
+                while (parser.eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    if (parser.eventType == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                        if (parser.name == "trkpt") point = JSONObject().put("type", "location")
+                            .put("latitude", parser.getAttributeValue(null, "lat").toDouble())
+                            .put("longitude", parser.getAttributeValue(null, "lon").toDouble())
+                        else if (point != null && parser.name in setOf("time", "wall_time_ms", "elapsed_realtime_ms", "clock_id", "task_id", "provider", "accuracy_m", "age_ms")) {
+                            val key = parser.name; point.put(key, parser.nextText())
+                        }
+                    } else if (parser.eventType == org.xmlpull.v1.XmlPullParser.END_TAG && parser.name == "trkpt") {
+                        val row = point
+                        if (row != null) {
+                            val time = row.optLong("wall_time_ms", 0).takeIf { it > 0 } ?: runCatching {
+                                java.time.Instant.parse(row.optString("time")).toEpochMilli()
+                            }.getOrDefault(taskStart)
+                            row.put("time_ms", time)
+                            db.insertOrThrow("replay", null, ContentValues().apply {
+                                put("time_ms", time); put("category", "positions"); put("path", path)
+                                put("offset", 0); put("bytes", 0); put("kind", "location"); put("inline_data", row.toString())
+                            })
+                            rows++; startTime = if (rows == 1L) time else minOf(startTime, time); endTime = maxOf(endTime, time)
+                        }
+                        point = null
+                    }
+                    parser.next()
+                }
+            }
+        } catch (_: Exception) { invalidLines++ }
+    }
+
+    private fun indexLegacyCqt(file: File, path: String, taskStart: Long) {
+        val text = file.inputStream().use { com.craxiom.networksurvey.ui.rootdiag.readAtMost(it, 32 * 1024 * 1024) }
+        if (text == null) { invalidLines++; return }
+        val snapshot = runCatching { JSONObject(text.toString(Charsets.UTF_8)) }.getOrNull()
+        if (snapshot == null) { invalidLines++; return }
+        val owner = snapshot.optString("task_id")
+        if (owner.isNotBlank() && owner != source.task.optString("task_id")) { invalidLines++; return }
+        val floor = snapshot.optJSONObject("floor_plan") ?: return
+        fun store(time: Long, kind: String, data: JSONObject) {
+            db.insertOrThrow("replay", null, ContentValues().apply {
+                put("time_ms", time); put("category", "indoor"); put("kind", kind); put("path", path)
+                put("offset", 0); put("bytes", 0); put("inline_data", data.toString())
+            })
+            rows++; startTime = if (rows == 1L) time else minOf(startTime, time); endTime = maxOf(endTime, time)
+        }
+        store(taskStart, "session", JSONObject().put("type", "session").put("floor_plan", floor))
+        val points = snapshot.optJSONArray("points") ?: return
+        for (i in 0 until points.length()) {
+            val point = points.optJSONObject(i) ?: continue
+            store(point.optLong("wall_time_ms", taskStart), "mark", JSONObject().put("type", "mark").put("point", point))
+        }
+    }
+
+    override fun close() { db.close(); source.close() }
+
+    companion object {
+        val signaling = setOf("rrc", "nas", "nas_pdu", "nas_qos", "nas_mm", "nas_release", "sip", "event",
+            "nr_rach", "lte_rach", "ims_call", "ims_reg", "ims_session", "ims_reg_log", "ims_state", "cell_change")
+    }
+}
+
+/** A partial final line is never accepted as a committed record. */
+internal fun scanDatasetLines(file: File, consume: (Long, Int, String) -> Unit) {
+    file.inputStream().buffered(64 * 1024).use { input ->
+        var offset = 0L
+        var start = 0L
+        val line = java.io.ByteArrayOutputStream()
+        var overlong = false
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            if (Thread.currentThread().isInterrupted) throw IOException("Replay indexing interrupted")
+            for (index in 0 until count) {
+                val byte = buffer[index].toInt() and 255
+                if (byte == 10) {
+                    if (!overlong && line.size() > 0) consume(start, line.size(), line.toString(Charsets.UTF_8.name()))
+                    line.reset(); overlong = false; start = offset + 1
+                } else if (line.size() < 1_300_000 && !overlong) line.write(byte)
+                else { overlong = true; line.reset() }
+                offset++
+            }
+        }
+    }
+}
