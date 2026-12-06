@@ -119,6 +119,7 @@ int diag_code_priority(uint16_t code) {
     case 0xB842: case 0xB860: case 0xB84D:
     case 0xB868: case 0xB881:                          /* NR layer-2 stats */
     case 0xB887:                                       /* NR MAC PDSCH per-TB */
+    case 0xB16C: case 0xB885:                          /* DCI grants: incremental, never coalesce */
     case 0xB14D: case 0xB14E:                          /* LTE CSI feedback */
     case 0xB13C: case 0xB16F:                          /* LTE PUCCH/SRS power */
     case 0xB16D: case 0xB16E:                          /* LTE GM Tx / PUSCH power */

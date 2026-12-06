@@ -9,6 +9,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -56,6 +58,7 @@ import com.craxiom.networksurvey.ui.rootdiag.StoredCqtFloor
 import com.craxiom.networksurvey.ui.rootdiag.fitContent
 import com.craxiom.networksurvey.ui.rootdiag.floorSourceName
 import com.craxiom.networksurvey.ui.rootdiag.mapTapToCanvas
+import com.craxiom.networksurvey.ui.common.AppDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,6 +71,11 @@ internal fun CqtFloorPlanPanel(modifier: Modifier = Modifier, onShowReplay: () -
     var taskId by remember { mutableStateOf<String?>(null) }
     var libraryFloor by remember { mutableStateOf(CqtFloorPlan.blank()) }
     var bitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var editFloor by remember { mutableStateOf(false) }
+    var building by remember { mutableStateOf("") }
+    var floorName by remember { mutableStateOf("") }
+    var scale by remember { mutableStateOf("") }
+    var writeBusy by remember { mutableStateOf(false) }
     val sessionActive by CqtFloorMarks.sessionActive.collectAsState()
     val sessionFloor by CqtFloorMarks.floor.collectAsState()
     val points by CqtFloorMarks.points.collectAsState()
@@ -112,7 +120,8 @@ internal fun CqtFloorPlanPanel(modifier: Modifier = Modifier, onShowReplay: () -
     }
 
     Column(modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = { picker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) }) {
                 Text(stringResource(R.string.cqt_floor_import))
             }
@@ -142,9 +151,20 @@ internal fun CqtFloorPlanPanel(modifier: Modifier = Modifier, onShowReplay: () -
                     bitmap = null
                 }
             }) { Text(stringResource(R.string.cqt_floor_blank)) }
-            TextButton(enabled = sessionActive && points.isNotEmpty(), onClick = { CqtFloorMarks.undo() }) {
+            TextButton(enabled = sessionActive && points.isNotEmpty() && !writeBusy, onClick = {
+                writeBusy = true
+                scope.launch {
+                    try { withContext(Dispatchers.IO) { CqtFloorMarks.undo() } }
+                    catch (_: java.io.IOException) { Toast.makeText(context, R.string.cqt_floor_image_failed, Toast.LENGTH_SHORT).show() }
+                    finally { writeBusy = false }
+                }
+            }) {
                 Text(stringResource(R.string.cqt_floor_undo))
             }
+            TextButton(enabled = taskId != null && !writeBusy, onClick = {
+                building = floor.building; floorName = floor.floorName
+                scale = floor.metersPerPixel?.toString().orEmpty(); editFloor = true
+            }) { Text("楼层") }
             TextButton(onClick = onShowReplay) { Text(stringResource(R.string.cqt_show_replay)) }
         }
         Text(
@@ -164,14 +184,13 @@ internal fun CqtFloorPlanPanel(modifier: Modifier = Modifier, onShowReplay: () -
                 .fillMaxWidth()
                 .pointerInput(floor, sessionActive, taskId) {
                     detectTapGestures { offset ->
-                        if (!sessionActive) return@detectTapGestures
+                        if (!sessionActive || writeBusy) return@detectTapGestures
                         val mapped = mapTapToCanvas(
                             offset.x, offset.y, size.width.toFloat(), size.height.toFloat(),
                             floor.widthPx, floor.heightPx,
                         ) ?: return@detectTapGestures
                         val id = taskId ?: return@detectTapGestures
-                        CqtFloorMarks.mark(
-                            CqtCanvasPoint(
+                        val point = CqtCanvasPoint(
                                 xPx = mapped.first,
                                 yPx = mapped.second,
                                 canvasWidthPx = floor.widthPx,
@@ -181,8 +200,13 @@ internal fun CqtFloorPlanPanel(modifier: Modifier = Modifier, onShowReplay: () -
                                 clockId = "",
                                 taskId = id,
                                 gnss = null,
-                            ),
-                        )
+                            )
+                        writeBusy = true
+                        scope.launch {
+                            try { withContext(Dispatchers.IO) { CqtFloorMarks.mark(point) } }
+                            catch (_: java.io.IOException) { Toast.makeText(context, R.string.cqt_floor_image_failed, Toast.LENGTH_SHORT).show() }
+                            finally { writeBusy = false }
+                        }
                     }
                 },
         ) {
@@ -220,6 +244,31 @@ internal fun CqtFloorPlanPanel(modifier: Modifier = Modifier, onShowReplay: () -
             }
         }
     }
+    if (editFloor) AppDialog(true, "楼层与比例尺", { editFloor = false }, "保存", {
+        val id = taskId ?: return@AppDialog
+        val meters = scale.trim().takeIf(String::isNotBlank)?.toDoubleOrNull()
+        if (scale.isNotBlank() && (meters == null || !meters.isFinite() || meters <= 0)) return@AppDialog
+        val next = floor.copy(building = building.trim().take(80), floorName = floorName.trim().take(80),
+            metersPerPixel = meters, revision = floor.revision + 1,
+            floorId = if (floor.floorName != floorName.trim()) java.util.UUID.randomUUID().toString() else floor.floorId)
+        writeBusy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val image = library.recall(id).image
+                    if (CqtFloorMarks.sessionActive.value && !CqtFloorMarks.replaceFloor(next, image))
+                        throw java.io.IOException("Unable to change floor")
+                    library.saveMetadata(id, next)
+                }
+                libraryFloor = next; editFloor = false
+            } catch (_: java.io.IOException) { Toast.makeText(context, R.string.cqt_floor_image_failed, Toast.LENGTH_SHORT).show() }
+            finally { writeBusy = false }
+        }
+    }, dismissText = "取消", confirmEnabled = !writeBusy) {
+        androidx.compose.material3.OutlinedTextField(building, { building = it }, label = { Text("楼宇") })
+        androidx.compose.material3.OutlinedTextField(floorName, { floorName = it }, label = { Text("楼层") })
+        androidx.compose.material3.OutlinedTextField(scale, { scale = it }, label = { Text("米 / 像素") })
+    }
 }
 
 private fun cqtFloorDirectory(context: android.content.Context): File =
@@ -240,14 +289,16 @@ private fun importFloorPlan(
         image.width,
         image.height,
         floorSourceName(displayName(context, uri)),
+        floorId = java.util.UUID.randomUUID().toString(),
     )
     if (CqtFloorMarks.sessionActive.value) {
         if (!CqtFloorMarks.replaceFloor(plan, bytes)) throw IllegalStateException("locked")
     } else {
         CqtFloorMarks.noteFloorEdited()
     }
-    val stored = library.saveImage(taskId, plan.sourceName, plan.widthPx, plan.heightPx, bytes)
-    return stored to image
+    library.saveImage(taskId, plan.sourceName, plan.widthPx, plan.heightPx, bytes)
+    library.saveMetadata(taskId, plan)
+    return plan to image
 }
 
 private fun displayName(context: android.content.Context, uri: Uri): String? =

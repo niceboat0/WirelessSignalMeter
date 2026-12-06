@@ -6,17 +6,22 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import kotlin.io.path.createTempDirectory
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30], application = android.app.Application::class)
 class RecordingLocationSidecarTest {
-    @Test fun liveViewAndMissingChoiceDoNotCreateALocationFile() {
+    @Test fun taskOwnsLocationIndependentlyOfOptionalRawRecording() {
         val dir = temp()
         DiagRecordingSession(dir).ensureLiveOnly()
-        assertFalse(shouldOpenLocationSidecar(recordingSessionOpen = false, SurveyLocationMode.DT))
-        assertFalse(shouldOpenLocationSidecar(recordingSessionOpen = true, null))
-        assertTrue(shouldOpenLocationSidecar(recordingSessionOpen = true, SurveyLocationMode.DT))
-        assertTrue(shouldOpenLocationSidecar(recordingSessionOpen = true, SurveyLocationMode.CQT))
+        assertFalse(shouldOpenLocationSidecar(taskRunning = false, SurveyLocationMode.DT))
+        assertFalse(shouldOpenLocationSidecar(taskRunning = true, null))
+        assertTrue(shouldOpenLocationSidecar(taskRunning = true, SurveyLocationMode.DT))
+        assertTrue(shouldOpenLocationSidecar(taskRunning = true, SurveyLocationMode.CQT))
         assertEquals(0, dir.listFiles()?.size ?: 0)
     }
 
@@ -136,7 +141,7 @@ class RecordingLocationSidecarTest {
         assertTrue(File(dir, "task-1.dlf.cqt-plan").readBytes().contentEquals(byteArrayOf(4, 5)))
         assertEquals(listOf("task-1.qmdl.gpx"), locationSidecarsFor(dir, listOf(qmdl)).map { it.name })
         assertEquals(
-            setOf("task-1.dlf.cqt.json", "task-1.dlf.cqt-plan"),
+            setOf("task-1.dlf.cqt.json", "task-1.dlf.cqt.jsonl", "task-1.dlf.cqt-plan"),
             locationSidecarsFor(dir, listOf(dlf)).map { it.name }.toSet(),
         )
         val recorded = json.readText()
@@ -167,13 +172,21 @@ class RecordingLocationSidecarTest {
         assertFalse(side.mark(tap(task = "other")))
         assertFalse(side.mark(tap(x = -1.0)))
         assertTrue(side.undo())
-        assertFalse(side.replaceFloor(CqtFloorPlan.blank(), null))
+        assertTrue(side.replaceFloor(CqtFloorPlan.blank(), null))
+        assertTrue(side.mark(tap(x = 12.5, y = 40.0)))
         assertEquals(3L, air.length())
         assertTrue(session.isOpen())
         assertEquals(listOf("active.qmdl"), dir.listFiles()!!.filter { it.name.endsWith(".qmdl") }.map { it.name })
         val file = side.finish()!!
         assertEquals("task-1.qmdl", session.finish()?.name)
         val text = file.readText()
+        val journal = File(dir, "task-1.cqt.jsonl").readLines()
+        assertEquals(6, journal.size)
+        assertEquals("session", org.json.JSONObject(journal.first()).getString("type"))
+        assertEquals("mark", org.json.JSONObject(journal[1]).getString("type"))
+        assertEquals("mark", org.json.JSONObject(journal[2]).getString("type"))
+        assertEquals("undo", org.json.JSONObject(journal[3]).getString("type"))
+        assertEquals(5L, org.json.JSONObject(journal.last()).getLong("sequence"))
         assertTrue(text.contains("\"kind\":\"blank\""))
         assertTrue(text.contains("\"x_px\":12.5"))
         assertTrue(text.contains("\"y_px\":40"))
@@ -271,6 +284,26 @@ class RecordingLocationSidecarTest {
         side.open("task-2", SurveyLocationMode.DT, "clock-2")
         assertTrue(dir.listFiles()!!.any { it.name.startsWith("orphan") && it.name.endsWith(".gpx") })
         assertEquals("task-2.gpx", side.finish()?.name)
+    }
+
+    @Test fun committedCqtJournalSurvivesTornTailAndKeepsUndoAndFloorMetadata() {
+        val dir = temp()
+        val side = RecordingLocationSidecar(dir)
+        val floor = CqtFloorPlan.blank().copy(floorId = "floor-2", floorName = "2F", building = "A", metersPerPixel = 0.1)
+        side.open("task-1", SurveyLocationMode.CQT, "clock-a", floor)
+        assertTrue(side.mark(tap(x = 5.0)))
+        assertTrue(side.mark(tap(x = 8.0)))
+        assertTrue(side.undo())
+        side.stopAccepting()
+        File(dir, RecordingLocationSidecar.ACTIVE_CQT_JOURNAL).appendText("{\"type\":\"mark\",\"point\":")
+        recoverCqtJournal(dir)
+        val recovered = org.json.JSONObject(File(dir, RecordingLocationSidecar.ACTIVE_CQT).readText())
+        assertEquals(1, recovered.getJSONArray("points").length())
+        assertEquals(5.0, recovered.getJSONArray("points").getJSONObject(0).getDouble("x_px"), 0.0)
+        assertEquals("floor-2", recovered.getJSONObject("floor_plan").getString("floor_id"))
+        assertEquals(0.1, recovered.getJSONObject("floor_plan").getDouble("meters_per_pixel"), 0.0)
+        assertTrue(recovered.getBoolean("recovered"))
+        side.discard()
     }
 
     private fun tap(

@@ -1,11 +1,14 @@
 package com.craxiom.networksurvey.ui.rootdiag
 
 import com.craxiom.networksurvey.model.SurveyLocationMode
+import android.os.SystemClock
 import java.io.BufferedWriter
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.time.Instant
 import java.util.Locale
+import org.json.JSONObject
 
 /** Hint passed to LocationManager. Android may deliver fixes slower than this. */
 internal const val RECORDING_LOCATION_INTERVAL_MS = 1_000L
@@ -67,8 +70,8 @@ internal fun selectCachedFix(fixes: List<RecordedFix>): RecordedFix? {
 }
 
 /** A location file exists only for an open recording session whose task already has a DT/CQT choice. */
-internal fun shouldOpenLocationSidecar(recordingSessionOpen: Boolean, mode: SurveyLocationMode?): Boolean =
-    recordingSessionOpen && mode != null
+internal fun shouldOpenLocationSidecar(taskRunning: Boolean, mode: SurveyLocationMode?): Boolean =
+    taskRunning && mode != null
 
 /**
  * Remembers a task's DT/CQT choice without a survey_task column.
@@ -114,17 +117,19 @@ internal fun locationSidecarNames(airFileName: String): List<String> = when (air
     "active.qmdl", "active.dlf" -> listOf(
         RecordingLocationSidecar.ACTIVE_GPX,
         RecordingLocationSidecar.ACTIVE_CQT,
+        RecordingLocationSidecar.ACTIVE_CQT_JOURNAL,
         ACTIVE_CQT_PLAN,
     )
-    else -> listOf("$airFileName.gpx", "$airFileName.cqt.json", "$airFileName.cqt-plan")
+    else -> listOf("$airFileName.gpx", "$airFileName.cqt.json",
+        "$airFileName.cqt.jsonl", "$airFileName.cqt-plan")
 }
 
 internal fun locationSidecarsFor(root: File, airFiles: List<File>): List<File> {
     val active = airFiles.filter { it.name == "active.qmdl" || it.name == "active.dlf" }
     return airFiles.flatMap { air ->
         if (air.name.startsWith("active.") && active.size > 1 && air != active.first()) emptyList()
-        else locationSidecarNames(air.name)
-    }.map { File(root, it) }
+        else locationSidecarNames(air.name).map { File(air.parentFile ?: root, it) }
+    }
         .filter { it.isFile && it.length() > 0L }
         .distinctBy { it.absolutePath }
         .sortedBy { it.name }
@@ -136,7 +141,7 @@ internal fun locationSidecarsFor(root: File, airFiles: List<File>): List<File> {
  * Another tap does not open a new air-interface file. Map-point dedup is not applied to the GPX track.
  */
 internal class RecordingLocationSidecar(
-    private val root: File,
+    private var root: File,
     private val rename: (File, File) -> Boolean = File::renameTo,
 ) {
     private val lock = Any()
@@ -145,12 +150,21 @@ internal class RecordingLocationSidecar(
     private var clockId: String? = null
     private var segmentClock: String? = null
     private var writer: BufferedWriter? = null
+    private var cqtJournalWriter: BufferedWriter? = null
+    private var cqtJournalStream: FileOutputStream? = null
     private var active: File? = null
     private var accepting = false
     private var floor = CqtFloorPlan.blank()
+    private var cqtSequence = 0L
+    private var floorAsset: String? = null
     private val cqtMarks = mutableListOf<CqtCanvasPoint>()
 
     fun isAccepting(): Boolean = synchronized(lock) { accepting }
+
+    fun useDirectory(directory: File) = synchronized(lock) {
+        check(!accepting && active == null) { "Location sidecar is still open" }
+        root = directory
+    }
 
     fun open(
         taskId: String,
@@ -170,9 +184,10 @@ internal class RecordingLocationSidecar(
             this.mode = mode
             this.clockId = clockId
             segmentClock = null
+            cqtSequence = 0L
             cqtMarks.clear()
             this.floor = if (mode == SurveyLocationMode.CQT) floor else CqtFloorPlan.blank()
-            val file = File(root, if (mode == SurveyLocationMode.DT) ACTIVE_GPX else ACTIVE_CQT)
+            val file = File(root, if (mode == SurveyLocationMode.DT) ACTIVE_GPX else ACTIVE_CQT_JOURNAL)
             if (mode == SurveyLocationMode.DT) {
                 val out = file.bufferedWriter(Charsets.UTF_8)
                 try {
@@ -188,7 +203,21 @@ internal class RecordingLocationSidecar(
                 val image = floorImage?.takeIf { floor.kind == CqtFloorKind.IMAGE && it.isNotEmpty() }
                 if (floor.kind == CqtFloorKind.IMAGE && image == null) this.floor = CqtFloorPlan.blank()
                 writePlan(image)
-                file.writeText(cqtDocument(id, clockId, this.floor, planFileName(), cqtMarks))
+                val stream = FileOutputStream(file, false)
+                val out = stream.bufferedWriter(Charsets.UTF_8)
+                try {
+                    floorAsset = keepFloorAsset(image)
+                    out.write(cqtSession(id, clockId, this.floor, floorAsset))
+                    out.newLine()
+                    out.flush()
+                    stream.fd.sync()
+                } catch (error: IOException) {
+                    out.close()
+                    file.delete()
+                    throw error
+                }
+                cqtJournalStream = stream
+                cqtJournalWriter = out
             }
             active = file
             accepting = true
@@ -215,36 +244,39 @@ internal class RecordingLocationSidecar(
         val id = taskId ?: return false
         if (!accepting || mode != SurveyLocationMode.CQT || point.taskId != id) return false
         if (!point.fits(floor)) return false
-        val stored = point.copy(gnss = point.gnss?.takeIf { it.taskId == id && it.latitude.isFinite() && it.longitude.isFinite() })
+        val stored = point.copy(gnss = point.gnss?.takeIf { it.taskId == id && it.latitude.isFinite() && it.longitude.isFinite() },
+            floorId = floor.floorId, floorRevision = floor.revision)
+        appendCqtEvent(JSONObject().put("type", "mark").put("point", JSONObject(cqtPoint(stored))))
         cqtMarks.add(stored)
-        try {
-            rewriteCqt()
-        } catch (error: IOException) {
-            cqtMarks.removeAt(cqtMarks.lastIndex)
-            throw error
-        }
         true
     }
 
     fun undo(): Boolean = synchronized(lock) {
         if (!accepting || mode != SurveyLocationMode.CQT || cqtMarks.isEmpty()) return false
-        val removed = cqtMarks.removeAt(cqtMarks.lastIndex)
-        try {
-            rewriteCqt()
-        } catch (error: IOException) {
-            cqtMarks.add(removed)
-            throw error
-        }
+        appendCqtEvent(JSONObject().put("type", "undo").put("elapsed_realtime_ms", SystemClock.elapsedRealtime()))
+        cqtMarks.removeAt(cqtMarks.lastIndex)
         true
     }
 
     fun replaceFloor(plan: CqtFloorPlan, image: ByteArray?): Boolean = synchronized(lock) {
-        if (!accepting || mode != SurveyLocationMode.CQT || cqtMarks.isNotEmpty()) return false
+        if (!accepting || mode != SurveyLocationMode.CQT) return false
         val next = if (plan.kind == CqtFloorKind.IMAGE && (image == null || image.isEmpty())) CqtFloorPlan.blank() else plan
         val bytes = if (next.kind == CqtFloorKind.IMAGE) image else null
-        floor = next
+        val oldFloor = floor
+        val oldImage = File(root, ACTIVE_CQT_PLAN).takeIf { it.isFile }?.readBytes()
+        val asset = keepFloorAsset(bytes)
         writePlan(bytes)
-        rewriteCqt()
+        try {
+            appendCqtEvent(JSONObject().put("type", "floor_plan")
+                .put("floor_plan", JSONObject(cqtFloorJson(next, asset))))
+            floor = next
+            floorAsset = asset
+            cqtMarks.clear()
+        } catch (error: IOException) {
+            runCatching { writePlan(oldImage) }
+            floor = oldFloor
+            throw error
+        }
         true
     }
 
@@ -258,6 +290,9 @@ internal class RecordingLocationSidecar(
             accepting = false
             writer?.runCatching { close() }
             writer = null
+            cqtJournalWriter?.runCatching { close() }
+            cqtJournalWriter = null
+            cqtJournalStream = null
             discardActiveLocationSidecars(root)
             active = null
             clearIdentity()
@@ -283,11 +318,18 @@ internal class RecordingLocationSidecar(
                 }
                 writer = null
             } else if (currentMode == SurveyLocationMode.CQT && id != null && currentClock != null) {
-                file.writeText(cqtDocument(id, currentClock, floor, planFileName(), cqtMarks))
+                cqtJournalWriter?.flush()
+                cqtJournalStream?.fd?.sync()
+                cqtJournalWriter?.close()
+                cqtJournalWriter = null
+                cqtJournalStream = null
             }
         } catch (error: IOException) {
             writer?.runCatching { close() }
             writer = null
+            cqtJournalWriter?.runCatching { close() }
+            cqtJournalWriter = null
+            cqtJournalStream = null
             active = null
             clearIdentity()
             throw error
@@ -312,16 +354,27 @@ internal class RecordingLocationSidecar(
         }
         if (currentMode == SurveyLocationMode.CQT && id != null && currentClock != null) {
             val stem = committedStem(dest.name)
+            val snapshot = File(root, ACTIVE_CQT)
             val plan = File(root, ACTIVE_CQT_PLAN)
             val planName = if (plan.isFile && plan.length() > 0L) "$stem.cqt-plan" else null
-            file.writeText(cqtDocument(id, currentClock, floor, planName, cqtMarks))
+            writeAtomicText(snapshot, cqtDocument(id, currentClock, floor, planName, cqtMarks))
             if (planName != null && !rename(plan, File(root, planName))) {
                 active = null
                 clearIdentity()
                 throw IOException("Unable to archive floor plan")
             }
-        }
-        if (!rename(file, dest)) {
+            if (!rename(snapshot, dest)) {
+                active = null
+                clearIdentity()
+                throw IOException("Unable to archive CQT snapshot")
+            }
+            val journalDest = File(root, "$stem.cqt.jsonl")
+            if (journalDest.exists() || !rename(file, journalDest)) {
+                active = null
+                clearIdentity()
+                throw IOException("Unable to archive CQT journal")
+            }
+        } else if (!rename(file, dest)) {
             active = null
             clearIdentity()
             throw IOException("Unable to archive location sidecar")
@@ -336,10 +389,21 @@ internal class RecordingLocationSidecar(
         return if (plan.isFile && plan.length() > 0L) ACTIVE_CQT_PLAN else null
     }
 
-    private fun rewriteCqt() {
-        val id = taskId ?: return
-        val clock = clockId ?: return
-        File(root, ACTIVE_CQT).writeText(cqtDocument(id, clock, floor, planFileName(), cqtMarks))
+    private fun appendCqtEvent(event: JSONObject) {
+        val out = cqtJournalWriter ?: throw IOException("CQT journal is not open")
+        val stream = cqtJournalStream ?: throw IOException("CQT journal is not open")
+        val before = stream.channel.size()
+        try {
+            out.write(event.put("sequence", ++cqtSequence).put("task_id", taskId).put("clock_id", clockId)
+                .put("wall_time_ms", System.currentTimeMillis()).toString())
+            out.newLine(); out.flush(); stream.fd.sync()
+        } catch (error: IOException) {
+            accepting = false
+            runCatching { stream.channel.truncate(before); stream.fd.sync() }
+            runCatching { out.close() }
+            cqtJournalWriter = null; cqtJournalStream = null
+            throw error
+        }
     }
 
     private fun writePlan(image: ByteArray?) {
@@ -347,8 +411,23 @@ internal class RecordingLocationSidecar(
         if (image == null) {
             if (plan.exists() && !plan.delete()) throw IOException("Unable to remove floor plan")
         } else {
-            plan.writeBytes(image)
+            val temporary = File(root, "${ACTIVE_CQT_PLAN}.tmp")
+            FileOutputStream(temporary).use { stream ->
+                stream.write(image)
+                stream.fd.sync()
+            }
+            moveAtomic(temporary, plan)
         }
+    }
+
+    private fun keepFloorAsset(image: ByteArray?): String? {
+        if (image == null) return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(image)
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        val name = "floor-$digest.cqt-plan"
+        val file = File(root, name)
+        if (!file.exists()) FileOutputStream(file).use { it.write(image); it.fd.sync() }
+        return name
     }
 
     private fun clearIdentity() {
@@ -358,12 +437,18 @@ internal class RecordingLocationSidecar(
         segmentClock = null
         floor = CqtFloorPlan.blank()
         cqtMarks.clear()
+        cqtSequence = 0
+        floorAsset = null
         writer = null
+        cqtJournalWriter = null
+        cqtJournalStream = null
     }
 
     private fun archiveOrphans() {
+        recoverCqtJournal(root)
         archiveOrphan(ACTIVE_GPX, GPX_EXTENSION, seal = true)
         archiveOrphan(ACTIVE_CQT, CQT_EXTENSION, seal = false)
+        archiveOrphan(ACTIVE_CQT_JOURNAL, CQT_JOURNAL_EXTENSION, seal = false)
         archiveOrphan(ACTIVE_CQT_PLAN, "cqt-plan", seal = false)
     }
 
@@ -397,13 +482,26 @@ internal class RecordingLocationSidecar(
     companion object {
         const val ACTIVE_GPX = "active.gpx"
         const val ACTIVE_CQT = "active.cqt.json"
+        const val ACTIVE_CQT_JOURNAL = "active.cqt.jsonl"
         private const val GPX_EXTENSION = "gpx"
         private const val CQT_EXTENSION = "cqt.json"
+        private const val CQT_JOURNAL_EXTENSION = "cqt.jsonl"
+    }
+}
+
+private fun moveAtomic(source: File, target: File) {
+    try {
+        java.nio.file.Files.move(source.toPath(), target.toPath(),
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+        java.nio.file.Files.move(source.toPath(), target.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 }
 
 internal fun discardActiveLocationSidecars(root: File) {
-    for (name in listOf(RecordingLocationSidecar.ACTIVE_GPX, RecordingLocationSidecar.ACTIVE_CQT, ACTIVE_CQT_PLAN)) {
+    for (name in listOf(RecordingLocationSidecar.ACTIVE_GPX, RecordingLocationSidecar.ACTIVE_CQT,
+        RecordingLocationSidecar.ACTIVE_CQT_JOURNAL, ACTIVE_CQT_PLAN)) {
         val file = File(root, name)
         if (file.exists() && !file.delete()) throw IOException("Unable to remove location sidecar")
     }
@@ -437,8 +535,10 @@ internal fun retargetFloorPlanFile(document: String, archivedPlanName: String?):
 internal fun archiveActiveLocationSidecars(root: File, airFileName: String, rename: (File, File) -> Boolean) {
     moveActiveSidecar(root, RecordingLocationSidecar.ACTIVE_GPX, "$airFileName.gpx", seal = true, rename)
     val jsonName = "$airFileName.cqt.json"
+    val journalName = "$airFileName.cqt.jsonl"
     val planName = "$airFileName.cqt-plan"
     moveActiveSidecar(root, RecordingLocationSidecar.ACTIVE_CQT, jsonName, seal = false, rename)
+    moveActiveSidecar(root, RecordingLocationSidecar.ACTIVE_CQT_JOURNAL, journalName, seal = false, rename)
     moveActiveSidecar(root, ACTIVE_CQT_PLAN, planName, seal = false, rename)
     val json = File(root, jsonName)
     if (!json.isFile || json.length() == 0L) return
@@ -562,6 +662,14 @@ private fun trackPoint(fix: RecordedFix): String {
     }
 }
 
+private fun cqtFloorJson(floor: CqtFloorPlan, planFileName: String?): String = floor.toJson()
+    .put("file", planFileName ?: JSONObject.NULL).toString()
+
+private fun cqtSession(taskId: String, clockId: String, floor: CqtFloorPlan, image: String?): String =
+    JSONObject().put("type", "session").put("mode", "CQT").put("task_id", taskId)
+        .put("clock_id", clockId).put("wall_time_ms", System.currentTimeMillis())
+        .put("floor_plan", JSONObject(cqtFloorJson(floor, image))).toString()
+
 private fun cqtDocument(
     taskId: String,
     clockId: String,
@@ -569,16 +677,24 @@ private fun cqtDocument(
     planFileName: String?,
     points: List<CqtCanvasPoint>,
 ): String {
-    val floorJson = buildString {
-        append("{\"kind\":").append(jsonString(if (floor.kind == CqtFloorKind.IMAGE) "image" else "blank"))
-        append(",\"width_px\":").append(floor.widthPx)
-        append(",\"height_px\":").append(floor.heightPx)
-        append(",\"source_name\":").append(if (floor.sourceName == null) "null" else jsonString(floor.sourceName))
-        append(",\"file\":").append(if (planFileName == null) "null" else jsonString(planFileName))
-        append("}")
-    }
+    val floorJson = cqtFloorJson(floor, planFileName)
     return "{\"mode\":\"CQT\",\"task_id\":${jsonString(taskId)},\"clock_id\":${jsonString(clockId)}," +
         "\"floor_plan\":$floorJson,\"points\":[${points.joinToString(",") { cqtPoint(it) }}]}\n"
+}
+
+private fun writeAtomicText(file: File, text: String) {
+    val temporary = File(file.parentFile, "${file.name}.tmp")
+    FileOutputStream(temporary).use { stream ->
+        stream.write(text.toByteArray(Charsets.UTF_8))
+        stream.fd.sync()
+    }
+    try {
+        java.nio.file.Files.move(temporary.toPath(), file.toPath(),
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+        java.nio.file.Files.move(temporary.toPath(), file.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
 }
 
 private fun cqtPoint(point: CqtCanvasPoint): String = buildString {
@@ -590,8 +706,33 @@ private fun cqtPoint(point: CqtCanvasPoint): String = buildString {
     append(",\"wall_time_ms\":").append(point.wallTimeMs)
     append(",\"clock_id\":").append(jsonString(point.clockId))
     append(",\"task_id\":").append(jsonString(point.taskId))
+    append(",\"floor_id\":").append(jsonString(point.floorId))
+    append(",\"floor_revision\":").append(point.floorRevision)
     append(",\"gnss\":").append(gnssJson(point.gnss))
     append("}")
+}
+
+/** Rebuild a compatibility snapshot from committed journal lines, ignoring only a torn final line. */
+internal fun recoverCqtJournal(root: File) {
+    val journal = File(root, RecordingLocationSidecar.ACTIVE_CQT_JOURNAL)
+    if (!journal.isFile) return
+    var session: JSONObject? = null
+    var floor: JSONObject? = null
+    val points = mutableListOf<JSONObject>()
+    com.craxiom.networksurvey.services.scanDatasetLines(journal) { _, _, line ->
+        val value = runCatching { JSONObject(line) }.getOrNull() ?: return@scanDatasetLines
+        when (value.optString("type")) {
+            "session" -> { session = value; floor = value.optJSONObject("floor_plan"); points.clear() }
+            "floor_plan" -> { floor = value.optJSONObject("floor_plan"); points.clear() }
+            "mark" -> value.optJSONObject("point")?.let { points += it }
+            "undo" -> if (points.isNotEmpty()) points.removeAt(points.lastIndex)
+        }
+    }
+    val owner = session ?: return
+    writeAtomicText(File(root, RecordingLocationSidecar.ACTIVE_CQT), JSONObject()
+        .put("mode", "CQT").put("task_id", owner.optString("task_id"))
+        .put("clock_id", owner.optString("clock_id")).put("floor_plan", floor ?: JSONObject.NULL)
+        .put("points", org.json.JSONArray(points)).put("recovered", true).toString())
 }
 
 private fun gnssJson(fix: RecordedFix?): String {

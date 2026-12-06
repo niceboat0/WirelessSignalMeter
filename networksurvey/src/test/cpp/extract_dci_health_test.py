@@ -16,7 +16,7 @@ def block(start, end):
 blocks = {
     "json": "\n".join([
         block("#define NA_I ", "\n"), block("#define NA_F ", "\n"),
-        block("struct jb {", "#define QMDL_LIMIT "),
+        block("struct jb {", "static atomic_int g_qmdl_active"),
     ]),
     "state": block("enum dci_health_reason {", "static void emit_status_locked("),
     "worker": block("static pthread_mutex_t g_health_mu", "static void record_subscriptions("),

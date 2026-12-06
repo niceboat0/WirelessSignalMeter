@@ -178,9 +178,30 @@ internal fun TestPlansScreen(onBack: () -> Unit) {
         starting = null
     }, dismissText = "取消", confirmEnabled = !execution.busy) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("${plan.attempts} 次 · ${plan.locationMode.name}")
-            Text("默认网络路由")
-            Text(if (plan.needLog) "${plan.recordingFormat.name.uppercase()} 录制" else "不录制基带数据")
+            OutlinedTextField(plan.name, { starting = plan.copy(name = it.take(80)) }, label = { Text("本次名称") }, singleLine = true)
+            OutlinedTextField(plan.loops.toString(), { text ->
+                text.toIntOrNull()?.takeIf { it in 1..20 }?.let { starting = plan.copy(loops = it) }
+            }, label = { Text("本次循环") }, singleLine = true)
+            ChoiceRow(SurveyLocationMode.entries.map { it.name }, plan.locationMode.ordinal) {
+                starting = plan.copy(locationMode = SurveyLocationMode.entries[it])
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("录制基带数据", Modifier.weight(1f))
+                Switch(plan.needLog, { starting = plan.copy(needLog = it) })
+            }
+            if (plan.needLog) {
+                ChoiceRow(listOf("QMDL", "DLF"), plan.recordingFormat.ordinal) {
+                    starting = plan.copy(recordingFormat = DiagLogFormat.entries[it])
+                }
+                ChoiceRow(listOf("64 MiB", "128 MiB", "256 MiB", "512 MiB"),
+                    listOf(64, 128, 256, 512).indexOf(plan.volumeMiB).coerceAtLeast(0)) {
+                    starting = plan.copy(volumeMiB = listOf(64, 128, 256, 512)[it])
+                }
+                ChoiceRow(listOf("不限时", "5 分钟", "15 分钟", "30 分钟"),
+                    listOf(0, 5, 15, 30).indexOf(plan.volumeMinutes).coerceAtLeast(0)) {
+                    starting = plan.copy(volumeMinutes = listOf(0, 5, 15, 30)[it])
+                }
+            }
         }
     } }
     deleting?.let { plan -> AppDialog(true, "删除 ${plan.name}？", { deleting = null }, "删除", {
@@ -249,6 +270,16 @@ private fun PlanEditor(initial: TestPlan, profiles: List<SpeedServer>, onDismiss
             ToggleRow("录制基带数据", plan.needLog, !busy) { plan = plan.copy(needLog = it) }
             if (plan.needLog) ChoiceRow(listOf("QMDL", "DLF"), plan.recordingFormat.ordinal, !busy) {
                 plan = plan.copy(recordingFormat = DiagLogFormat.entries[it])
+            }
+            if (plan.needLog) {
+                ChoiceRow(listOf("64 MiB", "128 MiB", "256 MiB", "512 MiB"),
+                    listOf(64, 128, 256, 512).indexOf(plan.volumeMiB).coerceAtLeast(0), !busy) {
+                    plan = plan.copy(volumeMiB = listOf(64, 128, 256, 512)[it])
+                }
+                ChoiceRow(listOf("不限时", "5 分钟", "15 分钟", "30 分钟"),
+                    listOf(0, 5, 15, 30).indexOf(plan.volumeMinutes).coerceAtLeast(0), !busy) {
+                    plan = plan.copy(volumeMinutes = listOf(0, 5, 15, 30)[it])
+                }
             }
             plan.steps.forEachIndexed { index, item ->
                 Column {
