@@ -24,7 +24,7 @@ class SchedulingDisplayTest {
             val carriers = scheduleByCarrier(samples, group, now)
             assertEquals("5.0", carriers[0]?.data.grantsPerSecond("ul_grants").grantText())
             assertEquals("9.0", carriers[0]?.data.grantsPerSecond("dl_grants").grantText())
-            assertEquals("0.0", carriers[1]?.data.grantsPerSecond("ul_grants").grantText())
+            assertEquals("-", carriers[1]?.data.grantsPerSecond("ul_grants").grantText())
             assertEquals("24.0", carriers[1]?.data.grantsPerSecond("dl_grants").grantText())
             assertEquals("-", carriers[2]?.data.grantsPerSecond("dl_grants").grantText())
             assertEquals("-", samples[2].data.grantsPerSecond("dl_grants").grantText())

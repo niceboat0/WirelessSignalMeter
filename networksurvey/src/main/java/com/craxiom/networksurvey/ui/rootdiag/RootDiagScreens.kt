@@ -221,8 +221,14 @@ internal fun DiagRecord.title(): String = when {
        the event it arms. */
     type == "event" && data.optString("event") == "meas_config" ->
         MeasEventName.name(data.optString("meas_event")) ?: "MeasConfig"
-    type == "event" && data.optString("event") == "mr_trigger" ->
-        MeasEventName.name(data.optString("report")) ?: data.optString("display_msg")
+    type == "event" && data.optString("event") == "mr_trigger" -> {
+        val eventName = MeasEventName.name(data.optString("report"))
+        val measId = data.optInt("meas_id", -1)
+        eventName ?: when {
+            measId > 0 -> "MR $measId · 事件未知"
+            else -> "MR · 事件未知"
+        }
+    }
     else -> data.optString("display_msg").ifBlank {
         data.optString("msg").let { nasNames[it] ?: it }
     }.ifBlank {

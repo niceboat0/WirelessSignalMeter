@@ -1,13 +1,20 @@
 package com.craxiom.networksurvey.ui.rootdiag
 
+import android.app.Application
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * L3 测量事件命名（对标 walktour 的 NR EVENT A1..A6）：事件码变为 `<CODE> Event`，
  * 空输入返回 null 让调用方保留回退（MeasConfig / MR 编号）。
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
 class MeasEventNameTest {
 
     @Test
@@ -38,5 +45,17 @@ class MeasEventNameTest {
     @Test
     fun codeIsTrimmed() {
         assertEquals("A3 Event", MeasEventName.name("  A3  "))
+    }
+
+    @Test
+    fun measurementReportTitleExplainsAMissingTriggerConfig() {
+        val unknown = DiagRecord(
+            1, 0, JSONObject().put("type", "event").put("event", "mr_trigger")
+                .put("meas_id", 7).put("display_msg", "MR 7"),
+        )
+        assertEquals("MR 7 · 事件未知", unknown.title())
+
+        val known = unknown.copy(data = JSONObject(unknown.data.toString()).put("report", "A3"))
+        assertEquals("A3 Event", known.title())
     }
 }
