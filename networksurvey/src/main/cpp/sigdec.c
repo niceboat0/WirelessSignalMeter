@@ -501,6 +501,22 @@ static void sd_val(struct sd *d, struct sd_br *r, uint32_t ni, int depth, const 
     sd_val_impl(d, r, ni, depth, label, hide);
 }
 
+/* Name a report config's event from the branch it chose. Extension branches are
+   reached through the s-nsnn index, so they need this call as well: LTE
+   EventIdInterRAT carries eventB1-NR-r15 / eventB2-NR-r15 only in its "..."
+   tail, which is the shape an LTE->NR measurement uses. A trailing release
+   marker is dropped so the code reads like the drive-test vocabulary (B1-NR). */
+static void sd_report_event(struct sd_meas_report *rp, const char *branch) {
+    size_t len = strlen(branch);
+    if (len >= 4 && branch[len - 4] == '-' && branch[len - 3] == 'r' &&
+        branch[len - 2] >= '0' && branch[len - 2] <= '9' &&
+        branch[len - 1] >= '0' && branch[len - 1] <= '9')
+        len -= 4;
+    if (len >= sizeof(rp->event)) len = sizeof(rp->event) - 1;
+    memcpy(rp->event, branch, len);
+    rp->event[len] = 0;
+}
+
 static void sd_val_impl(struct sd *d, struct sd_br *r, uint32_t ni, int depth, const char *label, int hide) {
     if (r->err || d->o->trunc) return;
     if (++d->nodes > 400000 || depth > 48) { r->err = 1; return; }
@@ -570,8 +586,18 @@ static void sd_val_impl(struct sd *d, struct sd_br *r, uint32_t ni, int depth, c
             sd_val(d, r, m->type, depth + 1, sd_s(m->name), hide);
         } else {
             long idx = sd_nsnn(r);
-            if (idx < n->next) { const struct rs_mem *m = &k_rs_mem[n->m0 + n->nroot + idx]; sd_open(d, r, m->type, depth + 1, sd_s(m->name), hide); }
-            else sd_open(d, r, 0, depth + 1, label, hide);
+            if (idx < n->next) {
+                const struct rs_mem *m = &k_rs_mem[n->m0 + n->nroot + idx];
+                /* Extension branches name the event too: an LTE->NR measurement
+                   triggers on eventB1-NR-r15 / eventB2-NR-r15, which never reach
+                   the root path above, so the config would keep an empty event
+                   while its sibling timeToTrigger is still read. */
+                if (!r->err && d->meas_list == SD_ADD_REPORT && !strcmp(label, "eventId"))
+                    sd_report_event(&d->meas_report, sd_s(m->name));
+                sd_open(d, r, m->type, depth + 1, sd_s(m->name), hide);
+            } else {
+                sd_open(d, r, 0, depth + 1, label, hide);
+            }
         }
         break;
     }
