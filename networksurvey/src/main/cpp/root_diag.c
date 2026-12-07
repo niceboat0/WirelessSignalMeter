@@ -2606,6 +2606,33 @@ static int b96a_flat_windows(const uint8_t *b, int n, struct nr_meas_window *win
     return count;
 }
 
+/* 0xB96D: NR measurement candidates, v3.5.
+   Only the 60-byte single-candidate form is decoded, because that is the only
+   form with two mutually consistent samples in the reference capture: they
+   carry at offset 20 the SSB ARFCN of each of the two known carriers (633984
+   and 627264) and at offset 36 PCI 899, the PCI those two carriers shared.
+   Every other length stays a raw probe sample plus layout_seen: the candidate
+   block length varies (38 / 60 / 102 bytes) and the 102-byte record's second
+   block has no ARFCN/PCI at the same offsets, so a fixed record size would be
+   a guess.
+   The list includes the serving carriers themselves: these are cells the modem
+   is about to measure, not measured neighbours, and no measurement value is
+   present. */
+static void parse_nr_b96d(const uint8_t *b, int n) {
+    if (n < 4) return;
+    int rel_min = rd16(b), rel_maj = rd16(b + 2);
+    uint32_t ver = ((uint32_t)rel_maj << 16) | (uint32_t)rel_min;
+    layout_seen(0xB96D, ver, b, n);
+    if (rel_min != 5 || rel_maj != 3 || n != 60) return;
+    long arfcn = (long)rd32(b + 20);
+    int pci = (int)rd16(b + 36);
+    if (arfcn < 1 || arfcn > 3279165 || pci > 1007) return;
+    struct jb j; jb_init(&j, "nr_meas_candidate");
+    jb_add(&j, ",\"src\":\"0xB96D\",\"rat\":\"NR\",\"ver\":\"3.5\",\"candidate\":0,\"arfcn\":%ld,\"pci\":%d",
+           arfcn, pci);
+    jb_emit(&j);
+}
+
 static void parse_nr_b96a(const uint8_t *b, int n) {
     if (n < 4) { unknown_layout(0xB96A, 0, b, n, "short header"); return; }
     uint32_t version = rd32(b);
@@ -6549,10 +6576,11 @@ static void handle_record(const uint8_t *rec, int len, int sim) {
         break;
     }
     case 0xB96A: parse_nr_b96a(body, blen); break;
+    case 0xB96D: parse_nr_b96d(body, blen); break;
     case 0xB119: case 0xB123:
         if (blen >= 1) layout_seen(code, body[0], body, blen);
         break;
-    case 0xB96D: case 0xB96E: case 0xB96F: case 0xB970: case 0xB992:
+    case 0xB96E: case 0xB96F: case 0xB970: case 0xB992:
         if (blen >= 4) layout_seen(code, rd32(body), body, blen);
         break;
     default: break; /* saved raw only; counted in status */
