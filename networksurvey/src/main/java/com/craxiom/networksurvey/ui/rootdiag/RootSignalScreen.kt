@@ -1452,9 +1452,6 @@ private fun MeasurementCandidates(records: List<DiagRecord>) {
         Text(stringResource(R.string.diag_probe_candidate_title, rows.size),
             style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.sp),
             modifier = Modifier.semantics { heading() })
-        Text(stringResource(R.string.diag_probe_candidate_note),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
         for ((arfcn, pci) in rows) {
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                 Text("PCI $pci", Modifier.weight(0.3f), style = textStyle)
