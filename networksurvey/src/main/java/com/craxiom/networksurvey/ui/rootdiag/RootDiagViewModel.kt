@@ -2253,7 +2253,7 @@ class RootDiagViewModel internal constructor(
             nrCarriers.accept(value, now)
             val record = DiagRecord(nextId++, now, value, rawPdu = rawPdu, rawText = rawText)
             when (record.type) {
-                "nas_release", "nas_pdu", "nas_qos", "nas_mm" -> receiveNas(record, rat)
+                "nas_release", "nas_reject", "nas_pdu", "nas_qos", "nas_mm" -> receiveNas(record, rat)
                 in configurationTypes -> lastConfiguration[simKey(record.type)] = record
                 "cell_change" -> {
                     removeMeasurements("schedule_sample:$rat:")
