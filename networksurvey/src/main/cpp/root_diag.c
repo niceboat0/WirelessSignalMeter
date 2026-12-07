@@ -1095,6 +1095,14 @@ static void emit_mr_trigger(int nr, const struct mr_out *mr) {
            nr ? "NR" : "LTE", mr->meas_id);
     jb_i(&j, "meas_id", mr->meas_id);
     if (rp && rp->event[0]) jb_add(&j, ",\"report\":\"%s\"", short_event);
+    else {
+        /* The trigger could not be named. Say why instead of staying silent:
+           the link for this measId was never observed in this collector
+           session (the config predates capture start or a restart), or the
+           linked report's own type has no name captured. Neither is a failure
+           of the report itself. */
+        jb_add(&j, ",\"link_basis\":\"%s\"", rp ? "report_type_unnamed" : "config_not_seen");
+    }
     if (rp && rp->has_offset) jb_i(&j, "offset_db", rp->offset_db);
     if (rp && rp->has_threshold) {
         jb_i(&j, "threshold_raw", rp->threshold);
@@ -1330,7 +1338,18 @@ static void rrc_events(const char *rat, const char *msg) {
     const char *ev = NULL;
     if (!strcmp(msg, "rrcReconfiguration") || !strcmp(msg, "rrcConnectionReconfiguration")) ev = "rrc_reconfig";
     else if (!strcmp(msg, "RRCReconfiguration")) ev = "scg_config";  /* NR container inside LTE (EN-DC) */
-    else if (!strcmp(msg, "rrcSetup") || !strcmp(msg, "rrcConnectionSetup")) ev = "rrc_setup";
+    else if (!strcmp(msg, "rrcSetup") || !strcmp(msg, "rrcConnectionSetup")) {
+        ev = "rrc_setup";
+        /* A setup message starts a fresh connection whose MeasConfig is empty
+           (38.331/36.331): drop whatever the previous connection left, so a
+           later report can never be named with a stale trigger. rrcResume and
+           reestablishment restore the previous configuration, so only the
+           setup branch resets the state. The short MR dedup ring refers to the
+           old connection as well and goes with it. */
+        memset(&g_meas_cfg_by_sim[g_cur_sim][!strcmp(rat, "NR")], 0, sizeof(struct sd_meas_config));
+        memset(g_mr_recent, 0, sizeof(g_mr_recent));
+        g_mr_head = 0;
+    }
     else if (!strcmp(msg, "rrcRelease") || !strcmp(msg, "rrcConnectionRelease")) ev = "rrc_release";
     else if (!strcmp(msg, "rrcReestablishmentRequest") || !strcmp(msg, "rrcConnectionReestablishmentRequest")) ev = "rrc_reestablish";
     else if (!strcmp(msg, "mobilityFromEUTRACommand") || !strcmp(msg, "mobilityFromNRCommand")) ev = "inter_rat_mobility";
