@@ -1,14 +1,20 @@
 package com.craxiom.networksurvey.ui.rootdiag
 
+import android.app.Application
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * L3 测量事件命名（对标 walktour 的 NR EVENT A1..A6）：事件码变为 `<CODE> Event`，
  * 空输入返回 null 让调用方保留回退（MeasConfig / MR 编号）。
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
 class MeasEventNameTest {
 
     @Test

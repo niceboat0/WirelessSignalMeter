@@ -101,6 +101,8 @@ class RootDiagBackgroundCollectionTest {
     }
 
     private fun beginRecording(model: RootDiagViewModel, process: FakeCollectorProcess) {
+        SurveyTaskStore.get(app).start("threshold recording", needLog = false)
+        advance()
         model.startQmdl()
         advance()
         val active = File(recordingDirectory(), "part-000001.qmdl")
