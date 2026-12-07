@@ -6191,7 +6191,7 @@ static void nr_5gsm(const uint8_t *sm, int n, int dl) {
         memset(s, 0, sizeof(*s));
         if (stale_ims) update_ims_bearer("ims_pdu");
         return;
-    } else if (mt == 0xc7) {                 /* MODIFICATION REJECT */
+    } else if (mt == 0xca) {                 /* MODIFICATION REJECT */
         emit_nas_reject(1, psi, "modification", n >= 5 ? sm[4] : -1);
         return;                              /* the existing session stays */
     } else if (mt == 0xd3 || mt == 0xd4) {   /* RELEASE COMMAND / COMPLETE */
@@ -6344,13 +6344,37 @@ static void parse_lte_esm_plain(const uint8_t *b, int n, int dl) {
         jb_emit(&j);
         if (qci == 1) voice_update("LTE", 1, 1, "dedicated_bearer");
         else if (qci == 2) { if (!g_voice_on) voice_update("LTE", 1, 2, "dedicated_bearer"); uc_video(1); }
-    } else if (mt == 0xc3 && dl) {              /* ACTIVATE DEFAULT EPS BEARER CONTEXT REJECT */
+    } else if (mt == 0xc3 && !dl) {             /* ACTIVATE DEFAULT EPS BEARER CONTEXT REJECT (UE -> network) */
+        int q = e->used ? e->qci : 0;
         emit_nas_reject(0, ebi, "default_bearer", ml >= 4 ? m[3] : -1);
         /* The bearer this EBI would have carried was not established. */
         memset(e, 0, sizeof(*e));
-    } else if (mt == 0xc7 && dl) {              /* ACTIVATE DEDICATED EPS BEARER CONTEXT REJECT */
+        update_ims_bearer("nas_reject");
+        if (q == 1 || q == 2) {
+            int still1 = 0, still2 = 0;
+            for (int i = 0; i < 16; i++) if (g_ebi[g_cur_sim][i].used) {
+                if (g_ebi[g_cur_sim][i].qci == 1) still1 = 1;
+                if (g_ebi[g_cur_sim][i].qci == 2) still2 = 1;
+            }
+            if ((q == 1 && !still1) || (q == 2 && !still1 && !still2))
+                voice_update("LTE", 0, 0, "bearer_rejected");
+            if (q == 2) uc_video(still2);
+        }
+    } else if (mt == 0xc7 && !dl) {             /* ACTIVATE DEDICATED EPS BEARER CONTEXT REJECT (UE -> network) */
+        int q = e->used ? e->qci : 0;
         emit_nas_reject(0, ebi, "dedicated_bearer", ml >= 4 ? m[3] : -1);
         memset(e, 0, sizeof(*e));
+        update_ims_bearer("nas_reject");
+        if (q == 1 || q == 2) {
+            int still1 = 0, still2 = 0;
+            for (int i = 0; i < 16; i++) if (g_ebi[g_cur_sim][i].used) {
+                if (g_ebi[g_cur_sim][i].qci == 1) still1 = 1;
+                if (g_ebi[g_cur_sim][i].qci == 2) still2 = 1;
+            }
+            if ((q == 1 && !still1) || (q == 2 && !still1 && !still2))
+                voice_update("LTE", 0, 0, "bearer_rejected");
+            if (q == 2) uc_video(still2);
+        }
     } else if (mt == 0xcd && dl) {
         int q = e->used ? e->qci : 0;
         emit_nas_release(0, ebi, ml >= 4 ? m[3] : -1, "command");

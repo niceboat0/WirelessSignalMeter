@@ -216,6 +216,22 @@ class RootDiagBackgroundCollectionTest {
     }
 
     @Test
+    fun lteBearerRejectClearsItsStoredSessionAndLinkedQos() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        process.emit("""{"type":"nas_pdu","rat":"LTE","sim":1,"ebi":5,"apn":"data","qci":9}""")
+        process.emit("""{"type":"nas_qos","rat":"LTE","sim":1,"ebi":6,"linked_ebi":5,"qci":1}""")
+        advance(600)
+        assertEquals(2, model.signal.value.records.count { it.type == "nas_pdu" || it.type == "nas_qos" })
+
+        process.emit("""{"type":"nas_reject","rat":"LTE","sim":1,"ebi":5,"reject":"default_bearer","cause":29}""")
+        advance(600)
+        assertTrue(model.signal.value.records.none { it.type == "nas_pdu" || it.type == "nas_qos" })
+    }
+
+    @Test
     fun sessionModificationAndDeregistrationStayOnTheirOwnSim() {
         val model = model()
         model.enterForeground()

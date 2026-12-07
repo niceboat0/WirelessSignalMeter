@@ -2346,10 +2346,22 @@ class RootDiagViewModel internal constructor(
                 /* A rejected establishment leaves no session, so the stored
                    session picture must not outlive it. A rejected modification
                    keeps the session that is already up. */
-                "nas_reject" -> if (value.optString("reject") == "establishment") {
+                "nas_reject" -> {
+                    val reject = value.optString("reject")
                     val session = value.optString("psi", value.optString("ebi"))
-                    lastConfiguration.remove("nas_pdu:$scope:$session")
-                    lastConfiguration.remove("nas_qos:$scope:$session")
+                    if (reject == "establishment" || reject == "default_bearer") {
+                        lastConfiguration.remove("nas_pdu:$scope:$session")
+                        lastConfiguration.remove("nas_qos:$scope:$session")
+                    } else if (reject == "dedicated_bearer") {
+                        lastConfiguration.remove("nas_qos:$scope:$session")
+                    }
+                    if (rat == "LTE" && (reject == "default_bearer" || reject == "establishment")) {
+                        lastConfiguration.values.removeAll { previous ->
+                            previous.type == "nas_qos" && previous.data.optString("rat") == "LTE" &&
+                                previous.data.diagSim() == value.diagSim() &&
+                                previous.data.optString("linked_ebi") == session
+                        }
+                    }
                 }
                 "nas_pdu", "nas_qos" -> {
                     val session = value.optString("psi", value.optString("ebi"))
