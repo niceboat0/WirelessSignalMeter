@@ -554,9 +554,15 @@ static void sd_val_impl(struct sd *d, struct sd_br *r, uint32_t ni, int depth, c
                     rp->quantity = !strcmp(branch + 10, "RSRP") ? SD_Q_RSRP :
                         !strcmp(branch + 10, "RSRQ") ? SD_Q_RSRQ :
                         !strcmp(branch + 10, "SINR") ? SD_Q_SINR : SD_Q_NONE;
-                else if ((!strcmp(label, "triggerType") || !strcmp(label, "reportType")) &&
-                         !strncmp(branch, "periodical", 10))
-                    snprintf(rp->event, sizeof(rp->event), "%s", "periodical");
+                else if (!strcmp(label, "triggerType") || !strcmp(label, "reportType")) {
+                    /* The container branches (event/eventTriggered) are named
+                       by the eventId inside; every other choice names the
+                       report itself. Beyond periodical this covers reportCGI,
+                       reportSFTD and reportStrongestCells, which used to leave
+                       the event empty and rendered as "MeasConfig ?". */
+                    if (strcmp(branch, "event") && strcmp(branch, "eventTriggered"))
+                        snprintf(rp->event, sizeof(rp->event), "%s", branch);
+                }
             }
             if (d->summary && !d->summary->message && depth <= 3 &&
                 (!strcmp(label, "c1") || !strcmp(label, "c2") || !strcmp(label, "c3")))

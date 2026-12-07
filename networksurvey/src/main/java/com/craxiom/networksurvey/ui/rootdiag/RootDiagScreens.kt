@@ -175,6 +175,7 @@ private val fieldLabels = mapOf(
     "meas_id" to "Measurement ID", "report_id" to "Report config ID", "object_id" to "Measurement object ID",
     "object_earfcn" to "Object EARFCN", "object_arfcn" to "Object ARFCN",
     "report" to "Trigger", "best_pci" to "Best neighbor PCI", "best_delta_db" to "Best neighbor lead (dB)",
+    "link_basis" to "Link basis",
     "triggered_by" to "Triggered by", "target_pci" to "Target PCI",
     "sib_mask" to "SIBs", "q_hyst_db" to "q-Hyst", "priority" to "Reselection priority",
     "t_reselect_s" to "t-Reselection (s)", "s_intra_search_db" to "s-IntraSearch",
@@ -183,6 +184,10 @@ private val fieldLabels = mapOf(
 )
 
 private fun valueOf(key: String, value: Any): String = when {
+    key == "link_basis" && value == "config_not_seen" ->
+        "config not seen in this collector session (sent before the start or a restart)"
+    key == "link_basis" && value == "report_type_unnamed" ->
+        "the linked report config has no captured event name"
     key.endsWith("_dbm") || key in setOf("rsrp", "rsrp_rx0", "rsrp_rx1", "rssi", "rsrp_filt") -> "$value dBm"
     key.endsWith("_db") || key in setOf("rsrq", "sinr", "rsrq_filt", "rsrq_rx0", "rsrq_rx1", "sinr_rx0", "sinr_rx1", "sinr_rx2", "sinr_rx3") -> "$value dB"
     key.endsWith("_mhz") -> "$value MHz"
