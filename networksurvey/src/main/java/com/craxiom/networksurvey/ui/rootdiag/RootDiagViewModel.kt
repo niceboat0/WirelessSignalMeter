@@ -2253,7 +2253,7 @@ class RootDiagViewModel internal constructor(
             nrCarriers.accept(value, now)
             val record = DiagRecord(nextId++, now, value, rawPdu = rawPdu, rawText = rawText)
             when (record.type) {
-                "nas_release", "nas_pdu", "nas_qos", "nas_mm" -> receiveNas(record, rat)
+                "nas_release", "nas_reject", "nas_pdu", "nas_qos", "nas_mm" -> receiveNas(record, rat)
                 in configurationTypes -> lastConfiguration[simKey(record.type)] = record
                 "cell_change" -> {
                     removeMeasurements("schedule_sample:$rat:")
@@ -2336,6 +2336,26 @@ class RootDiagViewModel internal constructor(
                     lastConfiguration.remove("nas_pdu:$scope:$session")
                     lastConfiguration.remove("nas_qos:$scope:$session")
                     if (rat == "LTE") {
+                        lastConfiguration.values.removeAll { previous ->
+                            previous.type == "nas_qos" && previous.data.optString("rat") == "LTE" &&
+                                previous.data.diagSim() == value.diagSim() &&
+                                previous.data.optString("linked_ebi") == session
+                        }
+                    }
+                }
+                /* A rejected establishment leaves no session, so the stored
+                   session picture must not outlive it. A rejected modification
+                   keeps the session that is already up. */
+                "nas_reject" -> {
+                    val reject = value.optString("reject")
+                    val session = value.optString("psi", value.optString("ebi"))
+                    if (reject == "establishment" || reject == "default_bearer") {
+                        lastConfiguration.remove("nas_pdu:$scope:$session")
+                        lastConfiguration.remove("nas_qos:$scope:$session")
+                    } else if (reject == "dedicated_bearer") {
+                        lastConfiguration.remove("nas_qos:$scope:$session")
+                    }
+                    if (rat == "LTE" && (reject == "default_bearer" || reject == "establishment")) {
                         lastConfiguration.values.removeAll { previous ->
                             previous.type == "nas_qos" && previous.data.optString("rat") == "LTE" &&
                                 previous.data.diagSim() == value.diagSim() &&
@@ -3405,7 +3425,8 @@ class RootDiagViewModel internal constructor(
             "lte_rank", "lte_ca", "ims_media", "lte_grants", "nr_grants",
         )
         val processObservationTypes =
-            setOf("rrc", "nas", "sip", "nr_rach", "lte_rach", "cell_change", "nas_pdu", "nas_qos", "nas_release")
+            setOf("rrc", "nas", "sip", "nr_rach", "lte_rach", "cell_change", "nas_pdu", "nas_qos", "nas_release",
+                "nas_reject")
         val signalingTypes = setOf(
             "rrc", "nas", "nas_pdu", "nas_qos", "nas_mm", "nas_release", "sip", "event", "nr_rach", "lte_rach",
             "ims_call", "ims_reg", "ims_session", "ims_reg_log", "ims_state", "cell_change",
