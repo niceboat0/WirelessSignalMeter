@@ -100,6 +100,16 @@ class RootDiagBackgroundCollectionTest {
             .put("segment", 1).toString())
     }
 
+    private fun beginRecording(model: RootDiagViewModel, process: FakeCollectorProcess) {
+        model.startQmdl()
+        advance()
+        val active = File(recordingDirectory(), "part-000001.qmdl")
+        active.writeBytes(byteArrayOf(1))
+        recordingStatus(process, "recording")
+        advance()
+        assertEquals(QmdlPhase.Recording, model.qmdl.value.phase)
+    }
+
     @Test
     fun sipPublishKeepsFullDetailsAndRetransmissionsAndHonorsClear() {
         val model = model()
@@ -365,7 +375,7 @@ class RootDiagBackgroundCollectionTest {
                 val secondary = rows.single { it.data.optInt("cc") == 1 }.data
                 assertEquals("${sim * 2}.0", primary.grantsPerSecond("ul_grants").grantText())
                 assertEquals("8.0", primary.grantsPerSecond("dl_grants").grantText())
-                assertEquals("0.0", secondary.grantsPerSecond("ul_grants").grantText())
+                assertEquals("-", secondary.grantsPerSecond("ul_grants").grantText())
             }
         }
         process.emit("""{"type":"cell_change","rat":"LTE","sim":1,"to_pci":11,"to_arfcn":200}""")
@@ -781,6 +791,7 @@ class RootDiagBackgroundCollectionTest {
         model.enterForeground()
         advance()
         val process = collectors.single()
+        beginRecording(model, process)
 
         fun lowRate() = process.emit(
             """{"type":"layer_throughput","rat":"NR","layer":"PDCP","dir":"DL","source":"0xB842",""" +
@@ -817,6 +828,7 @@ class RootDiagBackgroundCollectionTest {
         model.enterForeground()
         advance()
         val process = collectors.single()
+        beginRecording(model, process)
         for (i in 0 until 11) {
             lowRate(process, 0.20)
             advance(1_000)
@@ -838,6 +850,7 @@ class RootDiagBackgroundCollectionTest {
         quiet.enterForeground()
         advance()
         val quietProcess = collectors.last()
+        beginRecording(quiet, quietProcess)
         for (i in 0 until 11) {
             lowRate(quietProcess, 0.20)
             advance(1_000)
@@ -853,6 +866,32 @@ class RootDiagBackgroundCollectionTest {
         val gapEnd = quiet.signaling.value.filter { it.type == "threshold_period" }
             .single { it.data.optString("phase") == "end" }
         assertEquals("sample_gap", gapEnd.data.optString("end_basis"))
+    }
+
+    @Test
+    fun thresholdPeriodsOnlyRunWhileLogRecordingIsActive() {
+        val model = model()
+        model.enterForeground()
+        advance()
+        val process = collectors.single()
+        fun lowRate() = process.emit(
+            """{"type":"layer_throughput","rat":"NR","layer":"PDCP","dir":"DL","src":"0xB842",""" +
+                """"dt_ms":1000,"mbps":0.20}""",
+        )
+
+        for (i in 0 until 11) {
+            lowRate()
+            advance(1_000)
+        }
+        assertTrue(model.signaling.value.none { it.type == "threshold_period" })
+
+        beginRecording(model, process)
+        for (i in 0 until 11) {
+            lowRate()
+            advance(1_000)
+        }
+        advance(600)
+        assertEquals(1, model.signaling.value.count { it.type == "threshold_period" })
     }
 
     @Test

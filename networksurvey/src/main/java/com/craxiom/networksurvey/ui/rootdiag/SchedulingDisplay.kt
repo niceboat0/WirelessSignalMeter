@@ -25,7 +25,7 @@ internal fun Double?.grantText(): String =
 
 /** Only explicit DCI counts qualify; transport blocks and decodes are different counters. */
 internal fun JSONObject?.grantsPerSecond(direction: String): Double? =
-    countPerSecond(this?.optDouble(direction), this?.optDouble("dt_ms"))
+    countPerSecond(this?.optDouble(direction), this?.optDouble("dt_ms"))?.takeIf { it > 0.0 }
 
 /**
  * Downlink PHY prefers the cumulative PDSCH counters. They still produce a

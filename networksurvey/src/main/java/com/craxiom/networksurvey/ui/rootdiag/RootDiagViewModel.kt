@@ -1396,6 +1396,7 @@ class RootDiagViewModel internal constructor(
         private val processLedgers = mutableMapOf<Int, ProcessEventLedger>()
         private val processLedger get() = processLedgers.getOrPut(currentRecordSim) { ProcessEventLedger() }
         private val thresholdMonitors = mutableMapOf<Int, ThresholdMonitor>()
+        private var thresholdMonitorRecording = false
         private val providerNotices = mutableMapOf<String, Pair<ImsProviderStatus, Long>>()
 
         private fun simKey(key: String) = if (currentRecordSim == 0) key else "$key:sim$currentRecordSim"
@@ -1412,6 +1413,7 @@ class RootDiagViewModel internal constructor(
             lastNeighborMeasurementAt.clear()
             processLedgers.clear()
             thresholdMonitors.clear()
+            thresholdMonitorRecording = false
             recentRrc.clear()
             lastEventStates.clear()
             lastChartRecords.clear()
@@ -1906,6 +1908,7 @@ class RootDiagViewModel internal constructor(
          * all) stays pure and unit-tested; this only picks the fields.
          */
         private fun feedThresholdMonitor(value: JSONObject, type: String, now: Long): List<Pair<Int, ThresholdTransition>> {
+            if (!thresholdMonitorActive()) return emptyList()
             if (type != "layer_throughput" && type != "serving" && type != "nr_pdsch") return emptyList()
             val monitor = thresholdMonitors.getOrPut(currentRecordSim) { ThresholdMonitor(currentRecordSim) }
             val transitions: List<ThresholdTransition> = when (type) {
@@ -1946,7 +1949,15 @@ class RootDiagViewModel internal constructor(
         }
 
         private fun tickThresholdMonitors(now: Long): List<Pair<Int, ThresholdTransition>> =
-            thresholdMonitors.flatMap { (sim, monitor) -> monitor.tick(now).map { sim to it } }
+            if (!thresholdMonitorActive()) emptyList()
+            else thresholdMonitors.flatMap { (sim, monitor) -> monitor.tick(now).map { sim to it } }
+
+        private fun thresholdMonitorActive(): Boolean {
+            val active = qmdlState.value.phase == QmdlPhase.Recording
+            if (!active && thresholdMonitorRecording) thresholdMonitors.clear()
+            thresholdMonitorRecording = active
+            return active
+        }
 
         /**
          * Publishes threshold transitions through the same channels as process

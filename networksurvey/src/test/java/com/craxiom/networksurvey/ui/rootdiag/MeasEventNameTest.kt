@@ -1,5 +1,6 @@
 package com.craxiom.networksurvey.ui.rootdiag
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -38,5 +39,17 @@ class MeasEventNameTest {
     @Test
     fun codeIsTrimmed() {
         assertEquals("A3 Event", MeasEventName.name("  A3  "))
+    }
+
+    @Test
+    fun measurementReportTitleExplainsAMissingTriggerConfig() {
+        val unknown = DiagRecord(
+            1, 0, JSONObject().put("type", "event").put("event", "mr_trigger")
+                .put("meas_id", 7).put("display_msg", "MR 7"),
+        )
+        assertEquals("MR 7 · 事件未知", unknown.title())
+
+        val known = unknown.copy(data = JSONObject(unknown.data.toString()).put("report", "A3"))
+        assertEquals("A3 Event", known.title())
     }
 }
