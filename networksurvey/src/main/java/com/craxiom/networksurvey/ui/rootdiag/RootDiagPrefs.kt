@@ -9,6 +9,8 @@ internal object RootDiagPrefs {
     const val OVERLAY_SHOW_IMS = "overlay_show_ims"
     const val OVERLAY_SHOW_QUEUE = "overlay_show_queue"
     const val SHOW_PRIVATE_FIELDS = "show_private_fields"
+    const val SIGNAL_CSV_FIELDS = "signal_csv_fields"
+    const val SIGNAL_CSV_INTERVAL_MS = "signal_csv_interval_ms"
 
     fun store(context: Context) = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -24,5 +26,17 @@ internal object RootDiagPrefs {
     fun showPrivateFields(context: Context) = store(context).getBoolean(SHOW_PRIVATE_FIELDS, false)
     fun setShowPrivateFields(context: Context, value: Boolean) {
         store(context).edit().putBoolean(SHOW_PRIVATE_FIELDS, value).apply()
+    }
+
+    fun signalCsvFields(context: Context): List<SignalCsvField> =
+        SignalCsvFormat.parseFields(store(context).getString(SIGNAL_CSV_FIELDS, null))
+    fun setSignalCsvFields(context: Context, fields: Collection<SignalCsvField>) {
+        store(context).edit().putString(SIGNAL_CSV_FIELDS, SignalCsvFormat.serializeFields(fields)).apply()
+    }
+
+    fun signalCsvIntervalMs(context: Context): Long = SignalCsvFormat.clampInterval(
+        store(context).getLong(SIGNAL_CSV_INTERVAL_MS, SignalCsvFormat.DEFAULT_INTERVAL_MS))
+    fun setSignalCsvIntervalMs(context: Context, millis: Long) {
+        store(context).edit().putLong(SIGNAL_CSV_INTERVAL_MS, SignalCsvFormat.clampInterval(millis)).apply()
     }
 }

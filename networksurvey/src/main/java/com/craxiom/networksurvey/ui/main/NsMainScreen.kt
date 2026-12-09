@@ -1,6 +1,7 @@
 package com.craxiom.networksurvey.ui.main
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
@@ -13,6 +14,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import android.app.Application
 import android.view.Window
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModelStore
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvCapture
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.rememberNavController
@@ -49,6 +51,12 @@ fun MainCompose(
         LifecycleStartEffect(rootDiag) {
             rootDiag.enterForeground()
             onStopOrDispose { rootDiag.leaveForeground() }
+        }
+        // A signal CSV capture survives in-app navigation (e.g. the speed test) but not the activity itself.
+        DisposableEffect(activity) {
+            onDispose {
+                if (activity?.isChangingConfigurations != true) SignalCsvCapture.stop()
+            }
         }
     }
 

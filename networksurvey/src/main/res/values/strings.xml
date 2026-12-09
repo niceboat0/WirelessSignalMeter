@@ -1004,4 +1004,26 @@
     <string name="liquid_glass">Liquid glass</string>
     <string name="liquid_glass_needs_floating">Available with floating navigation</string>
     <string name="liquid_glass_unsupported">Liquid glass is unavailable on this device</string>
+
+    <!-- Signal page CSV capture (#108) -->
+    <string name="signal_csv_title">CSV capture</string>
+    <string name="signal_csv_start">Start capture</string>
+    <string name="signal_csv_stop">Stop capture</string>
+    <string name="signal_csv_settings">Capture settings</string>
+    <string name="signal_csv_idle">%1$d fields · one row every %2$s</string>
+    <string name="signal_csv_running">Capturing %1$s · %2$d rows · every %3$s</string>
+    <string name="signal_csv_saved">Saved %1$d rows to %2$s</string>
+    <string name="signal_csv_saved_unnamed">Saved %1$d rows</string>
+    <string name="signal_csv_failed">Writing stopped after %1$d rows. Check the save location.</string>
+    <string name="signal_csv_start_failed">Could not start the capture</string>
+    <string name="signal_csv_interval">Capture interval</string>
+    <string name="signal_csv_default_mark">(default)</string>
+    <string name="signal_csv_interval_custom">Custom (seconds)</string>
+    <string name="signal_csv_interval_invalid">Enter 0.1 to 3600 seconds</string>
+    <string name="signal_csv_fields">Fields (%1$d/%2$d)</string>
+    <string name="signal_csv_select_all">All</string>
+    <string name="signal_csv_select_defaults">Defaults</string>
+    <string name="signal_csv_select_none">None</string>
+    <string name="signal_csv_save">Save</string>
+    <string name="signal_csv_note">Each row starts with the local ISO 8601 time with milliseconds; missing values stay empty. Scheduling columns are the primary carrier (CC 0). The capture keeps running while you open the speed test and stops when you tap Stop or close the app.</string>
 </resources>

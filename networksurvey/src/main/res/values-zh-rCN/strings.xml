@@ -794,4 +794,26 @@
     <string name="liquid_glass">液态玻璃</string>
     <string name="liquid_glass_needs_floating">开启悬浮底栏后可用</string>
     <string name="liquid_glass_unsupported">当前设备不支持液态玻璃</string>
+
+    <!-- 信号界面 CSV 采集 (#108) -->
+    <string name="signal_csv_title">CSV 采集</string>
+    <string name="signal_csv_start">开始采集</string>
+    <string name="signal_csv_stop">停止采集</string>
+    <string name="signal_csv_settings">采集设置</string>
+    <string name="signal_csv_idle">%1$d 个字段 · 每 %2$s 一行</string>
+    <string name="signal_csv_running">采集中 %1$s · 已写 %2$d 行 · 每 %3$s</string>
+    <string name="signal_csv_saved">已保存 %1$d 行到 %2$s</string>
+    <string name="signal_csv_saved_unnamed">已保存 %1$d 行</string>
+    <string name="signal_csv_failed">写入中断，已保存 %1$d 行，请检查保存位置</string>
+    <string name="signal_csv_start_failed">无法开始采集</string>
+    <string name="signal_csv_interval">采集频率</string>
+    <string name="signal_csv_default_mark">（默认）</string>
+    <string name="signal_csv_interval_custom">自定义（秒）</string>
+    <string name="signal_csv_interval_invalid">请输入 0.1–3600 秒</string>
+    <string name="signal_csv_fields">采集字段（%1$d/%2$d）</string>
+    <string name="signal_csv_select_all">全选</string>
+    <string name="signal_csv_select_defaults">默认</string>
+    <string name="signal_csv_select_none">清空</string>
+    <string name="signal_csv_save">保存</string>
+    <string name="signal_csv_note">每行以本地 ISO 8601 时间（含毫秒）开头，缺值留空；调度字段取主载波 (CC 0)。打开测速时采集继续进行，点停止或退出应用时结束。</string>
 </resources>
