@@ -69,11 +69,13 @@ internal enum class SignalCsvField(val key: String, val header: String, val grou
         private val byKey = entries.associateBy { it.key }
         fun fromKey(key: String): SignalCsvField? = byKey[key]
 
-        val DEFAULTS: List<SignalCsvField> = listOf(
+        // Kept in declaration order, the order parseFields returns and columns are written in,
+        // so a default selection survives a save and reload unchanged.
+        val DEFAULTS: List<SignalCsvField> = setOf(
             Rat, Pci, Arfcn, Band, Rsrp, Rsrq, Sinr,
             DlCqi, DlRank, DlMcs, UlMcs, DlRb, UlRb, DlBler,
             DlAppMbps, UlAppMbps, DlPhyMbps, UlPhyMbps,
-        )
+        ).let { chosen -> entries.filter { it in chosen } }
     }
 }
 

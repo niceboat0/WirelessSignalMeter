@@ -171,4 +171,12 @@ class SignalCsvFormatTest {
         assertEquals(CsvLocation(1.0, 2.0, null, 3.0, null),
             SignalCsvFormat.usableLocation(1.0, 2.0, Double.NaN, 3.0, -1.0, ageMs = 0))
     }
+
+    @Test
+    fun defaultFieldsSurviveASaveAndReload() {
+        assertEquals(
+            SignalCsvField.DEFAULTS,
+            SignalCsvFormat.parseFields(SignalCsvFormat.serializeFields(SignalCsvField.DEFAULTS)),
+        )
+    }
 }
