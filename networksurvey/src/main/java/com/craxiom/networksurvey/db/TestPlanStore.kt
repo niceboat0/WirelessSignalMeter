@@ -6,6 +6,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.craxiom.networksurvey.model.*
 import com.craxiom.networksurvey.ui.rootdiag.DiagLogFormat
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvFormat
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
 import com.craxiom.networksurvey.ui.speedtest.*
 import com.craxiom.networksurvey.util.CryptoManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -166,7 +168,10 @@ internal class TestPlanStore internal constructor(
 
 private fun TestPlan.toArchiveJson(): JSONObject = JSONObject()
     .put("id", id).put("name", name).put("loops", loops).put("stop_on_failure", stopOnFailure)
-    .put("need_log", needLog).put("recording_format", recordingFormat.name)
+    .put("need_log", needLog).put("recording", recording.name)
+    .put("recording_format", recording.diagFormat?.name ?: JSONObject.NULL)
+    .put("csv_fields", if (recording == TaskRecordingFormat.Csv) SignalCsvFormat.serializeFields(csvFields) else JSONObject.NULL)
+    .put("csv_interval_ms", if (recording == TaskRecordingFormat.Csv) csvIntervalMs else JSONObject.NULL)
     .put("location_mode", locationMode.name)
     .put("volume_mib", volumeMiB).put("volume_minutes", volumeMinutes)
     .put("steps", JSONArray(steps.map { step ->
@@ -182,9 +187,16 @@ private fun archiveSafeText(value: String): String =
         .replace(Regex("(?i)([?&](?:token|key|password|passwd|secret|auth|user)=)[^&#\\s]*"), "$1[redacted]")
         .take(2_000)
 
+/**
+ * `recording` is the task recording (None, Csv, Qmdl, Dlf). `need_log` and `recording_format` are still
+ * written in their old meaning (a QMDL/DLF recording) so an older app reads a CSV plan as not recording.
+ */
 internal fun TestPlan.toJson(): JSONObject = JSONObject().put("version", 1).put("id", id).put("name", name)
-    .put("loops", loops).put("stop_on_failure", stopOnFailure).put("need_log", needLog)
-    .put("recording_format", recordingFormat.name).put("location_mode", locationMode.name)
+    .put("loops", loops).put("stop_on_failure", stopOnFailure)
+    .put("recording", recording.name).put("need_log", recording.diagFormat != null)
+    .put("recording_format", (recording.diagFormat ?: DiagLogFormat.Qmdl).name)
+    .put("csv_fields", SignalCsvFormat.serializeFields(csvFields)).put("csv_interval_ms", csvIntervalMs)
+    .put("location_mode", locationMode.name)
     .put("volume_mib", volumeMiB).put("volume_minutes", volumeMinutes)
     .put("steps", JSONArray(steps.map { step -> JSONObject().put("id", step.id).put("name", step.name)
         .put("enabled", step.enabled).put("upload", step.upload).put("seconds", step.seconds)
@@ -208,7 +220,15 @@ internal fun testPlanFromJson(json: JSONObject): TestPlan {
             server.getString("name"), server.getBoolean("upload_mode"), server.getInt("timeout"),
             IpFamily.valueOf(server.getString("ip_family"))), step.getBoolean("upload"), step.getInt("seconds"),
             step.getInt("streams"), step.getInt("upload_mb"), step.getInt("repeats"), step.getInt("interval"))
-    }, json.getInt("loops"), json.getBoolean("stop_on_failure"), json.getBoolean("need_log"),
-        DiagLogFormat.valueOf(json.getString("recording_format")), SurveyLocationMode.valueOf(json.getString("location_mode")),
+    }, json.getInt("loops"), json.getBoolean("stop_on_failure"),
+        TaskRecordingFormat.fromPlanJson(
+            json.optString("recording").takeIf { json.has("recording") && !json.isNull("recording") },
+            json.optBoolean("need_log", false),
+            json.optString("recording_format").takeIf { json.has("recording_format") && !json.isNull("recording_format") },
+        ),
+        if (json.has("csv_fields") && !json.isNull("csv_fields")) SignalCsvFormat.parseFields(json.getString("csv_fields"))
+        else com.craxiom.networksurvey.ui.rootdiag.SignalCsvField.DEFAULTS,
+        SignalCsvFormat.clampInterval(json.optLong("csv_interval_ms", SignalCsvFormat.DEFAULT_INTERVAL_MS)),
+        SurveyLocationMode.valueOf(json.getString("location_mode")),
         json.optInt("volume_mib", 128), json.optInt("volume_minutes", 0))
 }

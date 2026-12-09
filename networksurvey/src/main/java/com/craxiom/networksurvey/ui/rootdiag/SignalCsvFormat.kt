@@ -77,8 +77,22 @@ internal enum class SignalCsvField(val key: String, val header: String, val grou
     }
 }
 
+/** Device position written on every row; a row without a usable fix leaves these cells empty. */
+internal data class CsvLocation(
+    val latitude: Double,
+    val longitude: Double,
+    val altitudeM: Double? = null,
+    val accuracyM: Double? = null,
+    val speedMps: Double? = null,
+)
+
 internal object SignalCsvFormat {
     const val TIMESTAMP_HEADER = "Timestamp"
+    /** Fixed columns right after the timestamp, independent of the chosen fields. */
+    val LOCATION_HEADERS = listOf("Latitude", "Longitude", "Altitude_m", "Accuracy_m", "Speed_mps")
+    /** Same limits as the task map samples: a fix older than 10 s or worse than 100 m is not written. */
+    const val LOCATION_MAX_AGE_MS = 10_000L
+    const val LOCATION_MAX_ACCURACY_M = 100.0
     const val DEFAULT_INTERVAL_MS = 1_000L
     const val MIN_INTERVAL_MS = 100L
     const val MAX_INTERVAL_MS = 3_600_000L
@@ -98,11 +112,48 @@ internal object SignalCsvFormat {
     }
 
     fun headerLine(fields: List<SignalCsvField>): String =
-        (listOf(TIMESTAMP_HEADER) + fields.map { it.header }).joinToString(",") { escape(it) }
+        (listOf(TIMESTAMP_HEADER) + LOCATION_HEADERS + fields.map { it.header }).joinToString(",") { escape(it) }
 
     /** A missing value is an empty cell, never a placeholder such as "-". */
-    fun rowLine(timestamp: String, fields: List<SignalCsvField>, values: Map<SignalCsvField, String?>): String =
-        (listOf(timestamp) + fields.map { field -> cleanValue(values[field]) }).joinToString(",") { escape(it) }
+    fun rowLine(
+        timestamp: String,
+        location: CsvLocation?,
+        fields: List<SignalCsvField>,
+        values: Map<SignalCsvField, String?>,
+    ): String = (listOf(timestamp) + locationCells(location) + fields.map { field -> cleanValue(values[field]) })
+        .joinToString(",") { escape(it) }
+
+    /** WGS84 degrees with 7 decimals (about 1 cm); altitude, accuracy and speed only when the fix has them. */
+    fun locationCells(location: CsvLocation?): List<String> {
+        if (location == null) return List(LOCATION_HEADERS.size) { "" }
+        return listOf(
+            number(location.latitude, 7).orEmpty(),
+            number(location.longitude, 7).orEmpty(),
+            number(location.altitudeM, 1).orEmpty(),
+            number(location.accuracyM, 1).orEmpty(),
+            number(location.speedMps, 2).orEmpty(),
+        )
+    }
+
+    /**
+     * A fix usable for one row: valid coordinates, at most [LOCATION_MAX_AGE_MS] old at the row time,
+     * and a reported accuracy within [LOCATION_MAX_ACCURACY_M]. Anything else leaves the row unlocated.
+     */
+    fun usableLocation(
+        latitude: Double,
+        longitude: Double,
+        altitudeM: Double?,
+        accuracyM: Double?,
+        speedMps: Double?,
+        ageMs: Long,
+    ): CsvLocation? {
+        if (!latitude.isFinite() || !longitude.isFinite()) return null
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return null
+        if (ageMs !in 0..LOCATION_MAX_AGE_MS) return null
+        if (accuracyM == null || !accuracyM.isFinite() || accuracyM < 0.0 || accuracyM > LOCATION_MAX_ACCURACY_M) return null
+        return CsvLocation(latitude, longitude, altitudeM?.takeIf { it.isFinite() }, accuracyM,
+            speedMps?.takeIf { it.isFinite() && it >= 0.0 })
+    }
 
     fun cleanValue(value: String?): String {
         val trimmed = value?.trim().orEmpty()
@@ -140,10 +191,6 @@ internal object SignalCsvFormat {
         if (millis in MIN_INTERVAL_MS..MAX_INTERVAL_MS) millis else DEFAULT_INTERVAL_MS
 
     fun intervalLabel(millis: Long): String = number(millis / 1_000.0, 3) + " s"
-
-    fun suggestedFileName(epochMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String =
-        "signal-" + DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
-            .format(Instant.ofEpochMilli(epochMillis).atZone(zone)) + ".csv"
 
     /**
      * Delay until the next tick on a fixed grid from [startedAt]. A late tick skips the slots it

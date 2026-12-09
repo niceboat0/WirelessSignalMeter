@@ -30,7 +30,7 @@ class SignalCsvFormatTest {
     @Test
     fun headerStartsWithTimestampAndUsesFieldHeaders() {
         val header = SignalCsvFormat.headerLine(listOf(SignalCsvField.Rat, SignalCsvField.Rsrp, SignalCsvField.DlMcs))
-        assertEquals("Timestamp,RAT,RSRP_dBm,DL_MCS", header)
+        assertEquals("Timestamp,Latitude,Longitude,Altitude_m,Accuracy_m,Speed_mps,RAT,RSRP_dBm,DL_MCS", header)
     }
 
     @Test
@@ -38,6 +38,7 @@ class SignalCsvFormatTest {
         val fields = listOf(SignalCsvField.Rat, SignalCsvField.Pci, SignalCsvField.Rsrp, SignalCsvField.Rrc, SignalCsvField.DlBler)
         val row = SignalCsvFormat.rowLine(
             "2026-12-09T12:33:01.007+08:00",
+            null,
             fields,
             mapOf(
                 SignalCsvField.Rat to "NR",
@@ -48,15 +49,15 @@ class SignalCsvFormatTest {
                 SignalCsvField.Sinr to "12",
             ),
         )
-        assertEquals("2026-12-09T12:33:01.007+08:00,NR,,-85.5,,", row)
-        assertEquals(fields.size + 1, row.split(',').size)
+        assertEquals("2026-12-09T12:33:01.007+08:00,,,,,,NR,,-85.5,,", row)
+        assertEquals(fields.size + 1 + SignalCsvFormat.LOCATION_HEADERS.size, row.split(',').size)
     }
 
     @Test
     fun rowEscapesValuesHoldingSeparators() {
-        val row = SignalCsvFormat.rowLine("t", listOf(SignalCsvField.Rrc, SignalCsvField.Pci),
+        val row = SignalCsvFormat.rowLine("t", null, listOf(SignalCsvField.Rrc, SignalCsvField.Pci),
             mapOf(SignalCsvField.Rrc to "Connected, \"DRX\"", SignalCsvField.Pci to "17"))
-        assertEquals("t,\"Connected, \"\"DRX\"\"\",17", row)
+        assertEquals("t,,,,,,\"Connected, \"\"DRX\"\"\",17", row)
     }
 
     @Test
@@ -146,7 +147,28 @@ class SignalCsvFormatTest {
     }
 
     @Test
-    fun suggestedFileNameUsesLocalTime() {
-        assertEquals("signal-20261209-123301.csv", SignalCsvFormat.suggestedFileName(1_796_790_781_007L, shanghai))
+    fun rowWritesLocationRightAfterTheTimestamp() {
+        val located = CsvLocation(31.2304123456, 121.4737, altitudeM = 12.34, accuracyM = 4.0, speedMps = 13.888)
+        val row = SignalCsvFormat.rowLine("t", located, listOf(SignalCsvField.Rat), mapOf(SignalCsvField.Rat to "LTE"))
+        assertEquals("t,31.2304123,121.4737,12.3,4,13.89,LTE", row)
+        val partial = CsvLocation(-33.5, -70.25, accuracyM = 8.5)
+        assertEquals(listOf("-33.5", "-70.25", "", "8.5", ""), SignalCsvFormat.locationCells(partial))
+        assertEquals(List(5) { "" }, SignalCsvFormat.locationCells(null))
+    }
+
+    @Test
+    fun onlyRecentAccurateFixesAreWritten() {
+        assertEquals(CsvLocation(31.0, 121.0, 5.0, 10.0, 1.5),
+            SignalCsvFormat.usableLocation(31.0, 121.0, 5.0, 10.0, 1.5, ageMs = 900))
+        // Too old, too coarse, no accuracy, or impossible coordinates: the row stays unlocated.
+        assertNull(SignalCsvFormat.usableLocation(31.0, 121.0, null, 10.0, null, ageMs = 10_001))
+        assertNull(SignalCsvFormat.usableLocation(31.0, 121.0, null, 10.0, null, ageMs = -1))
+        assertNull(SignalCsvFormat.usableLocation(31.0, 121.0, null, 150.0, null, ageMs = 0))
+        assertNull(SignalCsvFormat.usableLocation(31.0, 121.0, null, null, null, ageMs = 0))
+        assertNull(SignalCsvFormat.usableLocation(91.0, 121.0, null, 5.0, null, ageMs = 0))
+        assertNull(SignalCsvFormat.usableLocation(Double.NaN, 121.0, null, 5.0, null, ageMs = 0))
+        // Non-finite extras are dropped, not written.
+        assertEquals(CsvLocation(1.0, 2.0, null, 3.0, null),
+            SignalCsvFormat.usableLocation(1.0, 2.0, Double.NaN, 3.0, -1.0, ageMs = 0))
     }
 }

@@ -30,13 +30,17 @@ internal object RootDiagPrefs {
 
     fun signalCsvFields(context: Context): List<SignalCsvField> =
         SignalCsvFormat.parseFields(store(context).getString(SIGNAL_CSV_FIELDS, null))
-    fun setSignalCsvFields(context: Context, fields: Collection<SignalCsvField>) {
-        store(context).edit().putString(SIGNAL_CSV_FIELDS, SignalCsvFormat.serializeFields(fields)).apply()
-    }
 
     fun signalCsvIntervalMs(context: Context): Long = SignalCsvFormat.clampInterval(
         store(context).getLong(SIGNAL_CSV_INTERVAL_MS, SignalCsvFormat.DEFAULT_INTERVAL_MS))
-    fun setSignalCsvIntervalMs(context: Context, millis: Long) {
-        store(context).edit().putLong(SIGNAL_CSV_INTERVAL_MS, SignalCsvFormat.clampInterval(millis)).apply()
+
+    /** Last CSV setup chosen in a task dialog; the next new task starts from it. */
+    fun signalCsvConfig(context: Context): SignalCsvConfig =
+        SignalCsvConfig(signalCsvFields(context), signalCsvIntervalMs(context))
+    fun setSignalCsvConfig(context: Context, config: SignalCsvConfig) {
+        store(context).edit()
+            .putString(SIGNAL_CSV_FIELDS, SignalCsvFormat.serializeFields(config.fields))
+            .putLong(SIGNAL_CSV_INTERVAL_MS, SignalCsvFormat.clampInterval(config.intervalMs))
+            .apply()
     }
 }

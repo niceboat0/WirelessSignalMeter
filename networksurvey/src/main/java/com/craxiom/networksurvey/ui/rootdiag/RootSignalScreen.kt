@@ -85,7 +85,6 @@ import com.craxiom.networksurvey.util.CalculationUtils
 import com.craxiom.networksurvey.util.CellularUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -126,7 +125,6 @@ internal fun RootSignalScreen(
     bottomPadding: Dp,
     androidCells: CellularViewModel,
     isSignalTab: Boolean,
-    signalFlow: StateFlow<RootSignalState>? = null,
 ) {
     val allRecords = remember(state.records) { state.records.groupBy { it.type } }
     val systemProtocol by androidCells.servingCellProtocol.observeAsState(CellularProtocol.NONE)
@@ -255,7 +253,7 @@ internal fun RootSignalScreen(
         }
     }
     val headlineSinrValue = remember(servingData, lteRrcSinr) { readHeadlineSinr(servingData, lteRrcSinr) }
-    // The CSV capture follows the cell and SIM this page resolved, including Android-only values.
+    // A task CSV recording follows the cell and SIM this page resolved, including Android-only values.
     SideEffect {
         SignalCsvCapture.publishView(SignalCaptureView(rat, radioSim, servingData, headlineSinrValue, registeredPlmn))
     }
@@ -264,7 +262,6 @@ internal fun RootSignalScreen(
         contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding),
     ) {
         item("network") { ServingNetworkCard(androidCells) }
-        if (signalFlow != null) item("csv-capture") { SignalCsvCaptureCard(signalFlow) }
         if (rat != null &&
             (rat != "NR" || state.nrCarriers.count { !it.lastObservation() } < 2)) {
             item("metrics:$rat") {

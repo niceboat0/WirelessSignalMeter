@@ -15,7 +15,9 @@ import com.craxiom.networksurvey.model.*
 import com.craxiom.networksurvey.ui.rootdiag.QmdlPhase
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModelStore
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvConfig
 import com.craxiom.networksurvey.ui.rootdiag.SimSelection
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
 import com.craxiom.networksurvey.ui.speedtest.*
 import com.craxiom.networksurvey.util.DiagJournal
 import kotlinx.coroutines.*
@@ -160,6 +162,8 @@ class TestPlanService : Service() {
         private var root: RootDiagViewModel? = null
         private var recordingReady = false
         private var needsRecording = false
+        private var needsCsv = false
+        private var csvReady = false
         private var collectionHeld = false
         private var snapshot: TestPlan? = null
         private val context get() = this@TestPlanService
@@ -167,9 +171,10 @@ class TestPlanService : Service() {
         override suspend fun prepare(plan: TestPlan): String {
             plan.validate()
             snapshot = plan
-            needsRecording = plan.needLog
+            needsRecording = plan.recording.diagFormat != null
+            needsCsv = plan.recording == TaskRecordingFormat.Csv
+            if (needsRecording || needsCsv) root = RootDiagViewModelStore.get(application as Application)
             if (needsRecording) {
-                root = RootDiagViewModelStore.get(application as Application)
                 check(root!!.qmdl.value.phase == QmdlPhase.Idle && !root!!.qmdl.value.recovering) { "请先等待原始录制结束" }
             }
             root?.let {
@@ -180,8 +185,9 @@ class TestPlanService : Service() {
                 val tasks = SurveyTaskStore.get(context)
                 check(tasks.observationTask() == null) { "请先结束当前测试任务" }
                 val task = tasks.start(plan.name, plan.needLog, plan.locationMode,
-                    if (plan.needLog) plan.recordingFormat.name else null, requireIdle = true, executionPlanId = plan.id,
-                    volumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy(plan.volumeMiB, plan.volumeMinutes))
+                    plan.recording.storageName, requireIdle = true, executionPlanId = plan.id,
+                    volumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy(plan.volumeMiB, plan.volumeMinutes),
+                    csvConfig = if (needsCsv) SignalCsvConfig(plan.csvFields, plan.csvIntervalMs) else null)
                 taskId = task.id
                 TestPlanStore.get(context).begin(task.id, plan)
                 event("test_plan_start", "测试计划开始", "${plan.attempts} 次 · 默认网络路由")
@@ -192,6 +198,12 @@ class TestPlanService : Service() {
         override suspend fun ready() {
             val id = taskId ?: error("测试任务不存在")
             check(SurveyTaskStore.peekActiveTaskId() == id) { "测试任务已变更" }
+            if (needsCsv) {
+                if (!csvReady) {
+                    root!!.awaitTaskCsv(id)
+                    csvReady = true
+                } else check(root!!.isTaskCsvRecording(id)) { "CSV 采集已中断，停止当前测试" }
+            }
             if (!needsRecording) return
             if (!recordingReady) {
                 root!!.awaitTaskRecording(id)
@@ -202,10 +214,12 @@ class TestPlanService : Service() {
         override suspend fun transfer(step: TestStep, report: (SpeedSample) -> Unit): SpeedResult {
             event("test_step_start", step.title, route())
             return coroutineScope {
-                val guard = if (needsRecording) launch {
+                val guard = if (needsRecording || needsCsv) launch {
                     while (true) {
                         delay(250)
-                        check(root!!.isTaskRecording(requireNotNull(taskId))) { "原始录制已中断，停止当前测试" }
+                        val id = requireNotNull(taskId)
+                        if (needsRecording) check(root!!.isTaskRecording(id)) { "原始录制已中断，停止当前测试" }
+                        if (needsCsv) check(root!!.isTaskCsvRecording(id)) { "CSV 采集已中断，停止当前测试" }
                     }
                 } else null
                 try {
@@ -237,7 +251,11 @@ class TestPlanService : Service() {
                     (reading?.let { "${it.average} bit/s · ${it.bytes} bytes" } ?: attempt.detail))
         }
 
-        override suspend fun finalizeRecording(): String? = taskId?.let { root?.finishTaskRecording(it) }
+        override suspend fun finalizeRecording(): String? = taskId?.let { id ->
+            val diag = if (needsRecording) root?.finishTaskRecording(id) else null
+            val csv = if (needsCsv) root?.finishTaskCsv(id) else null
+            listOfNotNull(diag, csv).joinToString("；").ifEmpty { null }
+        }
 
         override suspend fun complete(outcome: TestRunOutcome, detail: String) {
             try {

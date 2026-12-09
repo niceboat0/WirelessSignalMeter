@@ -189,13 +189,11 @@
     <string name="road_task_create_confirm">Create task</string>
     <string name="road_task_create_and_record">Create and start recording</string>
     <string name="road_task_name">Task name</string>
-    <string name="road_task_log_title">Record the air interface for this task</string>
-    <string name="road_task_log_on_hint">After you create the task, the air-interface file uses the format selected below. It starts only while modem listening is already running, and it does not write a file while listening is stopped. This is not map marking. Ending the task stops that recording. Recording controls are on this page.</string>
-    <string name="road_task_log_off_hint">This does not start an air-interface file. After creating a task, you can still choose QMDL or DLF and start recording on this page.</string>
-    <string name="road_task_format">Air-interface format</string>
-    <string name="road_task_status_log_on">Air interface will record</string>
-    <string name="road_task_status_log_off">Air interface stays off</string>
-    <string name="road_task_status_log_format">Air interface %1$s</string>
+    <string name="road_task_record_title">Recording</string>
+    <string name="road_task_record_none">Off</string>
+    <string name="road_task_status_log_on">Recording on</string>
+    <string name="road_task_status_log_off">Not recording</string>
+    <string name="road_task_status_log_format">Recording %1$s</string>
     <string name="road_options">Replay options</string>
     <string name="road_statistics">Statistics</string>
     <string name="road_task_idle">No active task</string>
@@ -1005,17 +1003,9 @@
     <string name="liquid_glass_needs_floating">Available with floating navigation</string>
     <string name="liquid_glass_unsupported">Liquid glass is unavailable on this device</string>
 
-    <!-- Signal page CSV capture (#108) -->
-    <string name="signal_csv_title">CSV capture</string>
-    <string name="signal_csv_start">Start capture</string>
-    <string name="signal_csv_stop">Stop capture</string>
+    <!-- Test task CSV recording (#108) -->
     <string name="signal_csv_settings">Capture settings</string>
     <string name="signal_csv_idle">%1$d fields · one row every %2$s</string>
-    <string name="signal_csv_running">Capturing %1$s · %2$d rows · every %3$s</string>
-    <string name="signal_csv_saved">Saved %1$d rows to %2$s</string>
-    <string name="signal_csv_saved_unnamed">Saved %1$d rows</string>
-    <string name="signal_csv_failed">Writing stopped after %1$d rows. Check the save location.</string>
-    <string name="signal_csv_start_failed">Could not start the capture</string>
     <string name="signal_csv_interval">Capture interval</string>
     <string name="signal_csv_default_mark">(default)</string>
     <string name="signal_csv_interval_custom">Custom (seconds)</string>
@@ -1025,5 +1015,5 @@
     <string name="signal_csv_select_defaults">Defaults</string>
     <string name="signal_csv_select_none">None</string>
     <string name="signal_csv_save">Save</string>
-    <string name="signal_csv_note">Each row starts with the local ISO 8601 time with milliseconds; missing values stay empty. Scheduling columns are the primary carrier (CC 0). The capture keeps running while you open the speed test and stops when you tap Stop or close the app.</string>
+    <string name="signal_csv_note">Each row holds the local ISO 8601 time with milliseconds, latitude and longitude (WGS84), altitude, accuracy, speed, then the chosen fields; no fix or a missing value stays empty. Scheduling columns are the primary carrier (CC 0).</string>
 </resources>

@@ -2,7 +2,8 @@ package com.craxiom.networksurvey.db
 
 import android.app.Application
 import com.craxiom.networksurvey.model.*
-import com.craxiom.networksurvey.ui.rootdiag.DiagLogFormat
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvField
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
 import com.craxiom.networksurvey.ui.speedtest.*
 import org.junit.After
 import org.junit.Assert.*
@@ -30,7 +31,7 @@ class TestPlanStoreTest {
     private fun plan() = TestPlan(name = "mixed plan", steps = listOf(TestStep(name = "upload", upload = true,
         server = SpeedServer(SpeedProtocol.WebDAV, "https://example.invalid", "/download.bin", "/uploads/",
             "user", "secret-password", false, "server", true, 90, IpFamily.IPV6)),
-        TestStep(name = "disabled", enabled = false)), needLog = true, recordingFormat = DiagLogFormat.Dlf,
+        TestStep(name = "disabled", enabled = false)), recording = TaskRecordingFormat.Dlf,
         locationMode = SurveyLocationMode.CQT, loops = 2, stopOnFailure = true)
 
     @Test fun allPlanParametersAndCredentialFieldsRoundTrip() {
@@ -41,6 +42,42 @@ class TestPlanStoreTest {
         store.readableDatabase.rawQuery("SELECT payload FROM test_plan", null).use {
             assertTrue(it.moveToFirst())
             assertFalse(it.getString(0).contains("secret-password"))
+        }
+    }
+
+    @Test fun csvRecordingAndItsFieldsRoundTrip() {
+        val plan = plan().copy(recording = TaskRecordingFormat.Csv,
+            csvFields = listOf(SignalCsvField.Rat, SignalCsvField.Rsrp, SignalCsvField.DlMcs), csvIntervalMs = 500)
+        store.save(plan)
+        assertEquals(plan, store.plan(plan.id))
+        assertTrue(plan.needLog)
+        val json = plan.toJson()
+        assertEquals("Csv", json.getString("recording"))
+        // An older app reads need_log/recording_format and must see a plan that opens no DIAG file.
+        assertFalse(json.getBoolean("need_log"))
+        assertEquals("rat,rsrp,dl_mcs", json.getString("csv_fields"))
+        assertEquals(500L, json.getLong("csv_interval_ms"))
+    }
+
+    @Test fun legacyPlanJsonWithoutRecordingKeyIsMigrated() {
+        fun legacy(needLog: Boolean, format: String) = plan().toJson().apply {
+            remove("recording"); remove("csv_fields"); remove("csv_interval_ms")
+            put("need_log", needLog); put("recording_format", format)
+        }
+        assertEquals(TaskRecordingFormat.Dlf, testPlanFromJson(legacy(true, "Dlf")).recording)
+        assertEquals(TaskRecordingFormat.Qmdl, testPlanFromJson(legacy(true, "Qmdl")).recording)
+        assertEquals(TaskRecordingFormat.None, testPlanFromJson(legacy(false, "Dlf")).recording)
+        val migrated = testPlanFromJson(legacy(true, "Qmdl"))
+        assertEquals(SignalCsvField.DEFAULTS, migrated.csvFields)
+        assertEquals(1_000L, migrated.csvIntervalMs)
+        // QMDL/DLF plans still write the legacy keys in their old meaning.
+        val written = plan().toJson()
+        assertTrue(written.getBoolean("need_log")); assertEquals("Dlf", written.getString("recording_format"))
+    }
+
+    @Test fun csvPlanWithoutFieldsIsRejected() {
+        assertThrows(IllegalArgumentException::class.java) {
+            store.save(plan().copy(recording = TaskRecordingFormat.Csv, csvFields = emptyList()))
         }
     }
 

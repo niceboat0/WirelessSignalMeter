@@ -390,7 +390,7 @@ private fun RootSignalContent(
     if (visible) {
         retainedState.SaveableStateProvider("diag-signal") {
             val signal by rootDiag.signal.collectAsStateWhenVisible(visible = true)
-            RootSignalScreen(signal, rootDiag::chartFor, bottomPadding, androidCells, active, rootDiag.signal)
+            RootSignalScreen(signal, rootDiag::chartFor, bottomPadding, androidCells, active)
         }
     }
 }

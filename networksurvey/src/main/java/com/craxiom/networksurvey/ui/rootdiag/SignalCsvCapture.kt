@@ -1,9 +1,6 @@
 package com.craxiom.networksurvey.ui.rootdiag
 
-import android.content.ContentResolver
-import android.content.Context
 import android.net.TrafficStats
-import android.net.Uri
 import android.os.Process
 import android.os.SystemClock
 import com.craxiom.networksurvey.util.CellularUtils
@@ -20,9 +17,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import timber.log.Timber
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.Writer
 
@@ -44,23 +45,28 @@ internal sealed interface SignalCsvCaptureStatus {
     data object Idle : SignalCsvCaptureStatus
 
     data class Running(
-        val fileName: String?,
+        val taskId: String,
+        val fileName: String,
         val startedAt: Long,
         val rows: Long,
         val intervalMs: Long,
         val fieldCount: Int,
+        /** True once the file is open and its header is on disk. */
+        val open: Boolean = false,
     ) : SignalCsvCaptureStatus
 
-    data class Finished(val fileName: String?, val rows: Long, val failed: Boolean) : SignalCsvCaptureStatus
+    data class Finished(val taskId: String, val fileName: String, val rows: Long, val failed: Boolean) :
+        SignalCsvCaptureStatus
 }
 
 /**
- * Writes one CSV row per interval from the signal page values. It runs in a process scope so a
- * capture keeps going while the user opens the speed test; it stops on the stop button or when
- * the main activity is finally destroyed, and the file is always closed in both cases.
+ * Task-owned CSV recording: one row per interval from the signal values, written to a file in
+ * the task recording directory. It runs in a process scope so it keeps going while the user
+ * leaves the signal page; the task's end stops it, and the file is closed in every case.
  */
 internal object SignalCsvCapture {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Mutex()
     private val state = MutableStateFlow<SignalCsvCaptureStatus>(SignalCsvCaptureStatus.Idle)
     val status: StateFlow<SignalCsvCaptureStatus> = state.asStateFlow()
 
@@ -68,65 +74,96 @@ internal object SignalCsvCapture {
     private var view: SignalCaptureView? = null
     private var job: Job? = null
 
-    val isRunning: Boolean get() = state.value is SignalCsvCaptureStatus.Running
-
     fun publishView(latest: SignalCaptureView) {
         view = latest
     }
 
-    @Synchronized
-    fun start(
-        context: Context,
-        uri: Uri,
-        fileName: String?,
-        fields: List<SignalCsvField>,
-        intervalMs: Long,
+    /** The task whose CSV is being written, or null. */
+    fun runningTaskId(): String? = (state.value as? SignalCsvCaptureStatus.Running)?.taskId
+
+    /** True while [taskId]'s file is open and still accepting rows. */
+    fun isWriting(taskId: String): Boolean =
+        (state.value as? SignalCsvCaptureStatus.Running)?.let { it.taskId == taskId && it.open } == true
+
+    fun failedFor(taskId: String): Boolean =
+        (state.value as? SignalCsvCaptureStatus.Finished)?.let { it.taskId == taskId && it.failed } == true
+
+    /**
+     * Starts writing [file] for [taskId]. A capture already running for another task is stopped
+     * and closed first; one already running for this task is left alone.
+     */
+    suspend fun start(
+        taskId: String,
+        file: File,
+        config: SignalCsvConfig,
         signal: StateFlow<RootSignalState>,
-    ): Boolean {
-        if (job?.isActive == true || fields.isEmpty()) return false
-        val resolver = context.applicationContext.contentResolver
-        val interval = SignalCsvFormat.clampInterval(intervalMs)
+        location: () -> CsvLocation?,
+    ): Boolean = lock.withLock {
+        val current = state.value
+        if (job?.isActive == true && current is SignalCsvCaptureStatus.Running && current.taskId == taskId) return@withLock true
+        job?.let { previous ->
+            previous.cancel()
+            previous.join()
+        }
+        val fields = config.fields.ifEmpty { SignalCsvField.DEFAULTS }
+        val interval = SignalCsvFormat.clampInterval(config.intervalMs)
         val startedAt = SystemClock.elapsedRealtime()
-        state.value = SignalCsvCaptureStatus.Running(fileName, startedAt, 0, interval, fields.size)
-        val launched = scope.launch { capture(resolver, uri, fileName, fields.toList(), interval, signal, startedAt) }
+        val running = SignalCsvCaptureStatus.Running(taskId, file.name, startedAt, 0, interval, fields.size)
+        state.value = running
+        val launched = scope.launch { capture(running, file, fields, signal, location) }
         // A job cancelled before its body ran never reaches the finally block; settle its status here.
-        launched.invokeOnCompletion {
-            val current = state.value
-            if (current is SignalCsvCaptureStatus.Running && current.startedAt == startedAt) {
-                state.compareAndSet(current, SignalCsvCaptureStatus.Finished(fileName, current.rows, it != null &&
-                    it !is CancellationException))
+        launched.invokeOnCompletion { cause ->
+            val now = state.value
+            if (now is SignalCsvCaptureStatus.Running && now.taskId == taskId && now.startedAt == startedAt) {
+                state.compareAndSet(now, SignalCsvCaptureStatus.Finished(taskId, file.name, now.rows,
+                    cause != null && cause !is CancellationException))
             }
         }
         job = launched
-        return true
+        true
     }
 
-    @Synchronized
-    fun stop() {
-        job?.cancel()
+    /**
+     * Stops the capture of [taskId] (any task when null), waits until its file is closed, and
+     * returns how it ended. Null when nothing was recorded for that task.
+     */
+    suspend fun stopAndJoin(taskId: String? = null): SignalCsvCaptureStatus.Finished? = lock.withLock {
+        val current = state.value
+        val owner = when (current) {
+            is SignalCsvCaptureStatus.Running -> current.taskId
+            is SignalCsvCaptureStatus.Finished -> current.taskId
+            SignalCsvCaptureStatus.Idle -> null
+        }
+        if (owner == null || (taskId != null && owner != taskId)) return@withLock null
+        job?.let { running ->
+            running.cancel()
+            running.join()
+        }
+        job = null
+        state.value as? SignalCsvCaptureStatus.Finished
     }
 
     private suspend fun capture(
-        resolver: ContentResolver,
-        uri: Uri,
-        fileName: String?,
+        running: SignalCsvCaptureStatus.Running,
+        file: File,
         fields: List<SignalCsvField>,
-        intervalMs: Long,
         signal: StateFlow<RootSignalState>,
-        startedAt: Long,
+        location: () -> CsvLocation?,
     ) {
         var rows = 0L
         var failed = false
         var writer: Writer? = null
         try {
-            val stream = resolver.openOutputStream(uri, "wt") ?: throw IOException("Cannot open $uri")
-            val out = stream.bufferedWriter(Charsets.UTF_8)
+            val parent = file.parentFile
+            if (parent != null && !parent.isDirectory && !parent.mkdirs()) throw IOException("Cannot create $parent")
+            val out = FileOutputStream(file, false).bufferedWriter(Charsets.UTF_8)
             writer = out
             out.write(SignalCsvFormat.headerLine(fields))
             out.write("\r\n")
             out.flush()
+            val opened = running.copy(open = true)
+            state.value = opened
             var traffic = AppTrafficSample.read()
-            val running = SignalCsvCaptureStatus.Running(fileName, startedAt, 0, intervalMs, fields.size)
             while (currentCoroutineContext().isActive) {
                 val wallTime = System.currentTimeMillis()
                 val now = SystemClock.elapsedRealtime()
@@ -134,32 +171,37 @@ internal object SignalCsvCapture {
                 val app = nextTraffic.rateSince(traffic)
                 traffic = nextTraffic
                 val values = SignalCsvExtractor.extract(signal.value, view, now, app)
-                out.write(SignalCsvFormat.rowLine(SignalCsvFormat.timestamp(wallTime), fields, values))
+                val position = runCatching(location).getOrNull()
+                out.write(SignalCsvFormat.rowLine(SignalCsvFormat.timestamp(wallTime), position, fields, values))
                 out.write("\r\n")
                 // One flush per row keeps what was written if the process is killed mid-capture.
                 out.flush()
                 rows++
-                state.value = running.copy(rows = rows)
-                delay(SignalCsvFormat.nextTickDelay(startedAt, SystemClock.elapsedRealtime(), intervalMs))
+                state.value = opened.copy(rows = rows)
+                delay(SignalCsvFormat.nextTickDelay(running.startedAt, SystemClock.elapsedRealtime(), running.intervalMs))
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             failed = true
-            Timber.w(error, "Signal CSV capture stopped after %d rows", rows)
+            Timber.w(error, "Task CSV capture stopped after %d rows", rows)
         } finally {
             withContext(NonCancellable) {
                 try {
                     writer?.close()
                 } catch (error: IOException) {
                     failed = true
-                    Timber.w(error, "Signal CSV capture could not close its file")
+                    Timber.w(error, "Task CSV capture could not close its file")
                 }
-                state.value = SignalCsvCaptureStatus.Finished(fileName, rows, failed)
+                state.value = SignalCsvCaptureStatus.Finished(running.taskId, file.name, rows, failed)
             }
         }
     }
 }
+
+/** A fix from the task location feed, if it is recent and accurate enough for this row. */
+internal fun RecordedFix.toCsvLocation(nowElapsedMs: Long = SystemClock.elapsedRealtime()): CsvLocation? =
+    SignalCsvFormat.usableLocation(latitude, longitude, altitudeM, accuracyM, speedMps, nowElapsedMs - elapsedRealtimeMs)
 
 /** This app's own traffic, the same source as the APP row of the throughput card. */
 private data class AppTrafficSample(val time: Long, val tx: Long, val rx: Long) {

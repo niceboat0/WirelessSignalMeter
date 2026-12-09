@@ -190,6 +190,9 @@ internal class RecordingLocationCoordinator(
         finally { activeTaskId = null }
     }
 
+    fun latestFix(taskId: String): RecordedFix? =
+        if (activeTaskId == taskId) feed.latestFix()?.takeIf { it.taskId == taskId } else null
+
     fun recordCellularBatch(taskId: String, records: List<CellularRecordWrapper>, subscriptionId: Int) {
         if (activeTaskId != taskId) return
         val wrapper = records.mapServingCell() ?: return

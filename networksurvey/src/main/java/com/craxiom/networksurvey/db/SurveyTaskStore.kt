@@ -8,6 +8,8 @@ import android.os.SystemClock
 import com.craxiom.networksurvey.model.SurveyEvent
 import com.craxiom.networksurvey.model.SurveyLocationMode
 import com.craxiom.networksurvey.model.SurveyTask
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvConfig
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
@@ -64,7 +66,8 @@ internal class SurveyTaskStore private constructor(context: Context) :
     @Synchronized fun observationTask(): SurveyTask? = activeState.value
 
     /**
-     * [locationMode] and [recordingFormat] are stored by task id, not as survey_task columns.
+     * [locationMode], [recordingFormat] and the CSV setup are stored by task id, not as survey_task columns.
+     * [needLog] means the task records something; [recordingFormat] says what (QMDL, DLF or Csv).
      * Blank names may show DT or CQT. The format is written before the active task is published.
      */
     @Synchronized fun start(
@@ -75,6 +78,7 @@ internal class SurveyTaskStore private constructor(context: Context) :
         requireIdle: Boolean = false,
         executionPlanId: String? = null,
         volumePolicy: RecordingVolumePolicy = RecordingVolumePolicy(),
+        csvConfig: SignalCsvConfig? = null,
     ): SurveyTask {
         check(!requireIdle || activeState.value == null) { "请先结束当前测试任务" }
         val previousTask = activeState.value
@@ -123,6 +127,12 @@ internal class SurveyTaskStore private constructor(context: Context) :
                     rememberSurveyRecordingFormat(appContext, task.id, formatName)
                 }.getOrDefault(false)
                 if (!remembered) timber.log.Timber.w("Could not remember air-interface format for this task")
+            }
+            if (formatName == TaskRecordingFormat.CSV_STORAGE_NAME) {
+                val remembered = runCatching {
+                    rememberTaskCsvConfig(appContext, task.id, csvConfig ?: SignalCsvConfig())
+                }.getOrDefault(false)
+                if (!remembered) timber.log.Timber.w("Could not remember CSV fields for this task")
             }
         }
         activeState.value = task

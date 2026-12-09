@@ -23,7 +23,13 @@ import com.craxiom.networksurvey.model.*
 import com.craxiom.networksurvey.services.*
 import com.craxiom.networksurvey.ui.common.AppDialog
 import com.craxiom.networksurvey.ui.main.appbar.TitleBar
-import com.craxiom.networksurvey.ui.rootdiag.DiagLogFormat
+import androidx.compose.ui.res.stringResource
+import com.craxiom.networksurvey.R
+import com.craxiom.networksurvey.ui.rootdiag.RootDiagPrefs
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvConfig
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvSettingsDialog
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
+import com.craxiom.networksurvey.ui.rootdiag.signalCsvSummary
 import com.craxiom.networksurvey.ui.speedtest.*
 import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
 import kotlinx.coroutines.CancellationException
@@ -139,8 +145,7 @@ internal fun TestPlansScreen(onBack: () -> Unit) {
                         IconButton(onClick = { deleting = plan }) { Icon(Icons.Rounded.DeleteOutline, "删除计划") }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(listOf(plan.locationMode.name,
-                            if (plan.needLog) plan.recordingFormat.name.uppercase() else "不录制").joinToString(" · "),
+                        Text(listOf(plan.locationMode.name, plan.recording.label).joinToString(" · "),
                             Modifier.weight(1f), color = colors.onSurfaceVariant)
                         Button(enabled = !execution.busy, onClick = { starting = plan }) {
                             Icon(Icons.Rounded.PlayArrow, null); Text("开始测试")
@@ -185,14 +190,8 @@ internal fun TestPlansScreen(onBack: () -> Unit) {
             ChoiceRow(SurveyLocationMode.entries.map { it.name }, plan.locationMode.ordinal) {
                 starting = plan.copy(locationMode = SurveyLocationMode.entries[it])
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("录制基带数据", Modifier.weight(1f))
-                Switch(plan.needLog, { starting = plan.copy(needLog = it) })
-            }
-            if (plan.needLog) {
-                ChoiceRow(listOf("QMDL", "DLF"), plan.recordingFormat.ordinal) {
-                    starting = plan.copy(recordingFormat = DiagLogFormat.entries[it])
-                }
+            RecordingChoice(plan, true) { starting = it }
+            if (plan.recording.diagFormat != null) {
                 ChoiceRow(listOf("64 MiB", "128 MiB", "256 MiB", "512 MiB"),
                     listOf(64, 128, 256, 512).indexOf(plan.volumeMiB).coerceAtLeast(0)) {
                     starting = plan.copy(volumeMiB = listOf(64, 128, 256, 512)[it])
@@ -267,11 +266,8 @@ private fun PlanEditor(initial: TestPlan, profiles: List<SpeedServer>, onDismiss
                 plan = plan.copy(locationMode = SurveyLocationMode.entries[it])
             }
             ToggleRow("失败后停止", plan.stopOnFailure, !busy) { plan = plan.copy(stopOnFailure = it) }
-            ToggleRow("录制基带数据", plan.needLog, !busy) { plan = plan.copy(needLog = it) }
-            if (plan.needLog) ChoiceRow(listOf("QMDL", "DLF"), plan.recordingFormat.ordinal, !busy) {
-                plan = plan.copy(recordingFormat = DiagLogFormat.entries[it])
-            }
-            if (plan.needLog) {
+            RecordingChoice(plan, !busy) { plan = it }
+            if (plan.recording.diagFormat != null) {
                 ChoiceRow(listOf("64 MiB", "128 MiB", "256 MiB", "512 MiB"),
                     listOf(64, 128, 256, 512).indexOf(plan.volumeMiB).coerceAtLeast(0), !busy) {
                     plan = plan.copy(volumeMiB = listOf(64, 128, 256, 512)[it])
@@ -409,11 +405,37 @@ private fun ToggleRow(label: String, checked: Boolean, enabled: Boolean = true, 
     }
 }
 
+/** 不录制 / CSV / QMDL / DLF; CSV shows its fields and interval with a settings button. */
 @Composable
-private fun ChoiceRow(labels: List<String>, selected: Int, enabled: Boolean = true, change: (Int) -> Unit) {
+private fun RecordingChoice(plan: TestPlan, enabled: Boolean, change: (TestPlan) -> Unit) {
+    val context = LocalContext.current.applicationContext
+    var csvSettings by remember { mutableStateOf(false) }
+    val config = SignalCsvConfig(plan.csvFields, plan.csvIntervalMs)
+    Text("录制格式")
+    // No check mark, so the four labels keep their width.
+    ChoiceRow(TaskRecordingFormat.entries.map { it.label }, plan.recording.ordinal, enabled, showIcon = false) {
+        change(plan.copy(recording = TaskRecordingFormat.entries[it]))
+    }
+    if (plan.recording == TaskRecordingFormat.Csv) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(signalCsvSummary(config), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(enabled = enabled, onClick = { csvSettings = true }) { Text(stringResource(R.string.signal_csv_settings)) }
+        }
+    }
+    SignalCsvSettingsDialog(csvSettings, config, { csvSettings = false }) { chosen ->
+        csvSettings = false
+        RootDiagPrefs.setSignalCsvConfig(context, chosen)
+        change(plan.copy(csvFields = chosen.fields, csvIntervalMs = chosen.intervalMs))
+    }
+}
+
+@Composable
+private fun ChoiceRow(labels: List<String>, selected: Int, enabled: Boolean = true, showIcon: Boolean = true,
+                      change: (Int) -> Unit) {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         labels.forEachIndexed { index, label -> SegmentedButton(index == selected, { change(index) },
-            shape = SegmentedButtonDefaults.itemShape(index, labels.size), enabled = enabled) { Text(label) } }
+            shape = SegmentedButtonDefaults.itemShape(index, labels.size), enabled = enabled,
+            icon = { if (showIcon) SegmentedButtonDefaults.Icon(index == selected) }) { Text(label, maxLines = 1) } }
     }
 }
 

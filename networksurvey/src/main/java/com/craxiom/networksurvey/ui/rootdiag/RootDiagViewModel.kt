@@ -10,9 +10,11 @@ import androidx.lifecycle.viewModelScope
 import com.craxiom.networksurvey.BuildConfig
 import com.craxiom.networksurvey.db.SurveyTaskStore
 import com.craxiom.networksurvey.db.TaskDiagnosticArchive
+import com.craxiom.networksurvey.db.TaskLocationCapture
 import com.craxiom.networksurvey.db.TestTaskRecovery
 import com.craxiom.networksurvey.db.recallSurveyLocationMode
 import com.craxiom.networksurvey.db.recallSurveyRecordingFormat
+import com.craxiom.networksurvey.db.recallTaskCsvConfig
 import com.craxiom.networksurvey.db.rememberSurveyRecordingFormat
 import com.craxiom.networksurvey.db.toJson
 import com.craxiom.networksurvey.model.SurveyEvent
@@ -440,6 +442,9 @@ class RootDiagViewModel internal constructor(
     internal val collectionMode = collectionModeState.asStateFlow()
     private var taskExecutionHold = 0
     private var completedTaskRecording: Pair<String, QmdlResult>? = null
+    private val taskCsvMutex = Mutex()
+    /** A task whose CSV was closed by its test plan; it is not reopened while the task winds down. */
+    @Volatile private var taskCsvStopped: String? = null
 
     internal fun recordSignalMode(root: Boolean, androidProtocol: String?, simCount: Int, reason: String = "") {
         val mode = if (root) "root_diag" else "android"
@@ -532,6 +537,7 @@ class RootDiagViewModel internal constructor(
                 activeTask = task
                 if (qmdlAutoStartBlockedTask != task?.id) qmdlAutoStartBlockedTask = null
                 applyCollectionPolicy()
+                syncTaskCsv()
             }
         }
     }
@@ -623,6 +629,60 @@ class RootDiagViewModel internal constructor(
             QmdlResult.Interrupted -> "录制意外中断，已有数据已保留"
             QmdlResult.Error -> "录制文件保存失败"
             null -> null
+        }
+    }
+
+    /**
+     * Starts or stops the task CSV recording to match the running task. Each call reconciles with
+     * the task that is active when it runs, so calls arriving out of order still end consistent.
+     */
+    private fun syncTaskCsv() {
+        viewModelScope.launch(captureIo) {
+            taskCsvMutex.withLock {
+                val task = taskStore?.active?.value
+                val running = SignalCsvCapture.runningTaskId()
+                if (running != null && running != task?.id) SignalCsvCapture.stopAndJoin(running)
+                if (task == null || !task.needLog || task.endedAt != null || task.id == taskCsvStopped) return@withLock
+                val format = TaskRecordingFormat.fromStorage(recallSurveyRecordingFormat(app, task.id))
+                if (format != TaskRecordingFormat.Csv) return@withLock
+                val config = recallTaskCsvConfig(app, task.id) ?: RootDiagPrefs.signalCsvConfig(app)
+                val taskId = task.id
+                runCatching {
+                    SignalCsvCapture.start(taskId, TaskCsvFiles.next(recordingDirectory, taskId), config, signal) {
+                        TaskLocationCapture.latestFix(taskId)?.toCsvLocation()
+                    }
+                }.onFailure { timber.log.Timber.w(it, "Could not start task CSV recording") }
+            }
+        }
+    }
+
+    /** The CSV file is open with its header written; rows follow at the chosen interval. */
+    internal suspend fun awaitTaskCsv(taskId: String) {
+        syncTaskCsv()
+        val ready = withTimeoutOrNull(10_000) {
+            while (true) {
+                check(taskStore?.active?.value?.id == taskId || taskStore == null) { "测试任务已变更" }
+                if (SignalCsvCapture.isWriting(taskId)) break
+                if (SignalCsvCapture.failedFor(taskId)) error("CSV 文件创建失败")
+                delay(100)
+            }
+            true
+        }
+        check(ready == true) { "等待 CSV 采集启动超时，未开始流量测试" }
+    }
+
+    internal fun isTaskCsvRecording(taskId: String): Boolean = SignalCsvCapture.isWriting(taskId)
+
+    /** Stops the task CSV recording and waits until the file is closed. Null when it ended cleanly. */
+    internal suspend fun finishTaskCsv(taskId: String): String? = taskCsvMutex.withLock {
+        taskCsvStopped = taskId
+        val result = withTimeoutOrNull(15_000) { SignalCsvCapture.stopAndJoin(taskId) }
+        when {
+            result == null && SignalCsvCapture.runningTaskId() == taskId -> "CSV 收尾超时，已写入的行已保留"
+            result == null -> null
+            result.failed -> "CSV 写入中断，已写入 ${result.rows} 行"
+            result.rows == 0L -> "CSV 没有写入数据"
+            else -> null
         }
     }
 

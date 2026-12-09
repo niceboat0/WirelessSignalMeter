@@ -1,6 +1,7 @@
 package com.craxiom.networksurvey.services
 
 import com.craxiom.networksurvey.model.*
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
 import com.craxiom.networksurvey.ui.speedtest.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -109,7 +110,7 @@ class TestPlanExecutorTest {
     @Test fun recordingPreparationFailureNeverSendsTrafficAndStillCleansUp() = runTest {
         val hooks = Hooks()
         hooks.readyAction = { error("recording unavailable") }
-        TestPlanExecutor(hooks, {}).execute(TestPlan(steps = listOf(step("never")), needLog = true))
+        TestPlanExecutor(hooks, {}).execute(TestPlan(steps = listOf(step("never")), recording = TaskRecordingFormat.Qmdl))
         assertTrue(hooks.transfers.isEmpty())
         assertEquals(TestRunOutcome.Failed, hooks.outcome)
         assertEquals(listOf("finalize", "complete"), hooks.order)

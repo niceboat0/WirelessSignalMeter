@@ -18,8 +18,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.craxiom.networksurvey.db.recallSurveyRecordingFormat
-import com.craxiom.networksurvey.ui.rootdiag.DiagLogFormat
 import com.craxiom.networksurvey.ui.rootdiag.DiagRecordingPolicy
+import com.craxiom.networksurvey.ui.rootdiag.RootDiagPrefs
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvConfig
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvSettingsDialog
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
+import com.craxiom.networksurvey.ui.rootdiag.signalCsvSummary
 import com.craxiom.networksurvey.services.TestPlanService
 import com.craxiom.networksurvey.db.TestTaskRecovery
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,8 +36,9 @@ internal fun SurveyTaskBar(onTestPlans: () -> Unit = {}) {
     var task by remember { mutableStateOf<SurveyTask?>(null) }
     var edit by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
-    var needLog by remember { mutableStateOf(false) }
-    var logFormat by remember { mutableStateOf(DiagLogFormat.Qmdl) }
+    var recording by remember { mutableStateOf(TaskRecordingFormat.None) }
+    var csvConfig by remember { mutableStateOf(SignalCsvConfig()) }
+    var csvSettings by remember { mutableStateOf(false) }
     var rememberedFormat by remember { mutableStateOf<String?>(null) }
     var locationMode by remember { mutableStateOf(SurveyLocationMode.DT) }
     var rememberedMode by remember { mutableStateOf<SurveyLocationMode?>(null) }
@@ -87,8 +92,8 @@ internal fun SurveyTaskBar(onTestPlans: () -> Unit = {}) {
                 onClick = { TestPlanService.stop(context) }) { Text("停止测试") }
             else if (task == null) Button(enabled = !busy && store != null, onClick = {
                 name = ""
-                needLog = false
-                logFormat = DiagLogFormat.Qmdl
+                recording = TaskRecordingFormat.None
+                csvConfig = RootDiagPrefs.signalCsvConfig(context)
                 locationMode = SurveyLocationMode.DT
                 edit = true
             }) { Text(stringResource(R.string.road_task_new)) }
@@ -129,34 +134,28 @@ internal fun SurveyTaskBar(onTestPlans: () -> Unit = {}) {
                         ) { Text(option.label) }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.road_task_log_title))
-                        Text(
-                            stringResource(if (needLog) R.string.road_task_log_on_hint else R.string.road_task_log_off_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                Text(stringResource(R.string.road_task_record_title))
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    TaskRecordingFormat.entries.forEachIndexed { index, option ->
+                        SegmentedButton(
+                            selected = recording == option,
+                            onClick = { recording = option },
+                            shape = SegmentedButtonDefaults.itemShape(index, TaskRecordingFormat.entries.size),
+                            enabled = !busy,
+                            icon = {},
+                        ) {
+                            Text(if (option == TaskRecordingFormat.None) stringResource(R.string.road_task_record_none)
+                                else option.label, maxLines = 1)
+                        }
                     }
-                    Switch(checked = needLog, onCheckedChange = { needLog = it }, enabled = !busy)
                 }
-                if (needLog) {
-                    Text(stringResource(R.string.road_task_format))
+                if (recording == TaskRecordingFormat.Csv) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(
-                            selected = logFormat == DiagLogFormat.Qmdl,
-                            onClick = { logFormat = DiagLogFormat.Qmdl },
-                            enabled = !busy,
-                        )
-                        Text(stringResource(R.string.diag_qmdl_format_qmdl))
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(
-                            selected = logFormat == DiagLogFormat.Dlf,
-                            onClick = { logFormat = DiagLogFormat.Dlf },
-                            enabled = !busy,
-                        )
-                        Text(stringResource(R.string.diag_qmdl_format_dlf))
+                        Text(signalCsvSummary(csvConfig), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(enabled = !busy, onClick = { csvSettings = true }) {
+                            Text(stringResource(R.string.signal_csv_settings))
+                        }
                     }
                 }
             }
@@ -166,14 +165,25 @@ internal fun SurveyTaskBar(onTestPlans: () -> Unit = {}) {
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        store?.start(name, needLog, locationMode, if (needLog) logFormat.name else null)
+                        store?.start(name, recording.records, locationMode, recording.storageName,
+                            csvConfig = if (recording == TaskRecordingFormat.Csv) csvConfig else null)
                     }
                     edit = false
                 }
                 catch (_: android.database.SQLException) { error = true }
                 finally { busy = false }
             }
-        }) { Text(stringResource(if (needLog) R.string.road_task_create_and_record else R.string.road_task_create_confirm)) } },
+        }) { Text(stringResource(if (recording.records) R.string.road_task_create_and_record else R.string.road_task_create_confirm)) } },
         dismissButton = { TextButton(enabled = !busy, onClick = { edit = false }) { Text("取消") } },
+    )
+    if (edit) SignalCsvSettingsDialog(
+        show = csvSettings,
+        config = csvConfig,
+        onDismiss = { csvSettings = false },
+        onSave = { chosen ->
+            csvSettings = false
+            csvConfig = chosen
+            RootDiagPrefs.setSignalCsvConfig(context, chosen)
+        },
     )
 }

@@ -158,13 +158,11 @@
     <string name="road_task_create_confirm">创建任务</string>
     <string name="road_task_create_and_record">创建并开始录制</string>
     <string name="road_task_name">任务名称</string>
-    <string name="road_task_log_title">此任务录制空口</string>
-    <string name="road_task_log_on_hint">创建后按下面所选的 QMDL 或 DLF 写空口文件。基带监听已在运行时才会开始；监听停着时不会写文件。这不是地图打点。结束任务会停掉这段录制。录制控制在本页。</string>
-    <string name="road_task_log_off_hint">不会自动写空口文件。创建任务后仍可在本页选择 QMDL 或 DLF，再开始录制。</string>
-    <string name="road_task_format">空口格式</string>
-    <string name="road_task_status_log_on">将录制空口</string>
-    <string name="road_task_status_log_off">不自动录制空口</string>
-    <string name="road_task_status_log_format">空口 %1$s</string>
+    <string name="road_task_record_title">录制格式</string>
+    <string name="road_task_record_none">不录制</string>
+    <string name="road_task_status_log_on">将录制</string>
+    <string name="road_task_status_log_off">不录制</string>
+    <string name="road_task_status_log_format">录制 %1$s</string>
     <string name="road_options">回放选项</string>
     <string name="road_statistics">统计</string>
     <string name="road_task_idle">无进行中的任务</string>
@@ -795,17 +793,9 @@
     <string name="liquid_glass_needs_floating">开启悬浮底栏后可用</string>
     <string name="liquid_glass_unsupported">当前设备不支持液态玻璃</string>
 
-    <!-- 信号界面 CSV 采集 (#108) -->
-    <string name="signal_csv_title">CSV 采集</string>
-    <string name="signal_csv_start">开始采集</string>
-    <string name="signal_csv_stop">停止采集</string>
+    <!-- 测试任务 CSV 录制 (#108) -->
     <string name="signal_csv_settings">采集设置</string>
     <string name="signal_csv_idle">%1$d 个字段 · 每 %2$s 一行</string>
-    <string name="signal_csv_running">采集中 %1$s · 已写 %2$d 行 · 每 %3$s</string>
-    <string name="signal_csv_saved">已保存 %1$d 行到 %2$s</string>
-    <string name="signal_csv_saved_unnamed">已保存 %1$d 行</string>
-    <string name="signal_csv_failed">写入中断，已保存 %1$d 行，请检查保存位置</string>
-    <string name="signal_csv_start_failed">无法开始采集</string>
     <string name="signal_csv_interval">采集频率</string>
     <string name="signal_csv_default_mark">（默认）</string>
     <string name="signal_csv_interval_custom">自定义（秒）</string>
@@ -815,5 +805,5 @@
     <string name="signal_csv_select_defaults">默认</string>
     <string name="signal_csv_select_none">清空</string>
     <string name="signal_csv_save">保存</string>
-    <string name="signal_csv_note">每行以本地 ISO 8601 时间（含毫秒）开头，缺值留空；调度字段取主载波 (CC 0)。打开测速时采集继续进行，点停止或退出应用时结束。</string>
+    <string name="signal_csv_note">每行依次为本地 ISO 8601 时间（含毫秒）、经纬度（WGS84）、海拔、精度、速度和所选字段；无定位或缺值留空。调度字段取主载波 (CC 0)。</string>
 </resources>

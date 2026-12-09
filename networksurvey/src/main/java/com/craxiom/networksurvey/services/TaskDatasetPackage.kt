@@ -33,7 +33,8 @@ internal object TaskDatasetPackage {
         val task = tasks.taskMetadata(taskId)
         if (!task.has("name")) throw IOException("测试任务不存在")
         if (task.isNull("ended_at")) throw IOException("请先结束测试任务")
-        if (tasks.active.value?.id == taskId || TaskDiagnosticArchive.isWriting(taskId)) throw IOException("任务数据仍在收尾")
+        if (tasks.active.value?.id == taskId || TaskDiagnosticArchive.isWriting(taskId) ||
+            com.craxiom.networksurvey.ui.rootdiag.SignalCsvCapture.runningTaskId() == taskId) throw IOException("任务数据仍在收尾")
         requireRawStopped(app, taskId)
         val stage = kotlin.io.path.createTempDirectory(app.cacheDir.toPath(), "task-export-").toFile()
         try {
@@ -82,7 +83,8 @@ internal object TaskDatasetPackage {
                     if (JSONObject(owner.readText()).optString("task_id") != taskId) continue
                     addFiles(session, "raw/qmdl/sessions/${session.name}/", files)
                 }
-                val name = Regex("${Regex.escape(taskId)}(?:-[0-9]+)?\\.(qmdl|dlf)(?:\\.(gpx|cqt\\.json|cqt\\.jsonl|cqt-plan))?")
+                // Legacy raw files and task CSV recordings share the `<task id>[-n].<ext>` naming.
+                val name = Regex("${Regex.escape(taskId)}(?:-[0-9]+)?\\.(?:(qmdl|dlf)(?:\\.(gpx|cqt\\.json|cqt\\.jsonl|cqt-plan))?|csv)")
                 rawRoot.listFiles().orEmpty().filter { it.isFile && name.matches(it.name) }.forEach {
                     files["raw/qmdl/${it.name}"] = it
                 }

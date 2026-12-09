@@ -50,8 +50,8 @@ internal object DiagRecordingPolicy {
     }
 
     /**
-     * A needLog task opens a file only after QMDL or DLF was chosen for that task.
-     * An unknown name does not fall back to QMDL.
+     * A needLog task opens a DIAG file only after QMDL or DLF was chosen for that task.
+     * A CSV task and an unknown name never open one; an unknown name does not fall back to QMDL.
      */
     fun automaticRecordingFormat(needLog: Boolean, savedName: String?): DiagLogFormat? {
         if (!needLog) return null
@@ -62,11 +62,8 @@ internal object DiagRecordingPolicy {
         }
     }
 
-    fun recordingFormatLabel(savedName: String?): String? = when (savedName) {
-        DiagLogFormat.Dlf.name -> "DLF"
-        DiagLogFormat.Qmdl.name -> "QMDL"
-        else -> null
-    }
+    fun recordingFormatLabel(savedName: String?): String? =
+        TaskRecordingFormat.fromStorage(savedName)?.label
 }
 
 /** QMDL is the default; DLF is the same log items without HDLC. */

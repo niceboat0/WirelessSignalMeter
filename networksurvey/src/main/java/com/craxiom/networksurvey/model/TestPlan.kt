@@ -1,6 +1,8 @@
 package com.craxiom.networksurvey.model
 
-import com.craxiom.networksurvey.ui.rootdiag.DiagLogFormat
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvField
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvFormat
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
 import com.craxiom.networksurvey.ui.speedtest.MAX_SPEED_SECONDS
 import com.craxiom.networksurvey.ui.speedtest.MIN_SPEED_SECONDS
 import com.craxiom.networksurvey.ui.speedtest.SpeedProtocol
@@ -37,13 +39,17 @@ internal data class TestPlan(
     val steps: List<TestStep> = emptyList(),
     val loops: Int = 1,
     val stopOnFailure: Boolean = false,
-    val needLog: Boolean = false,
-    val recordingFormat: DiagLogFormat = DiagLogFormat.Qmdl,
+    val recording: TaskRecordingFormat = TaskRecordingFormat.None,
+    val csvFields: List<SignalCsvField> = SignalCsvField.DEFAULTS,
+    val csvIntervalMs: Long = SignalCsvFormat.DEFAULT_INTERVAL_MS,
     val locationMode: SurveyLocationMode = SurveyLocationMode.DT,
     val volumeMiB: Int = 128,
     val volumeMinutes: Int = 0,
 ) {
     val attempts: Int get() = steps.filter { it.enabled }.sumOf { it.repeats } * loops
+
+    /** The task records something (CSV, QMDL or DLF). */
+    val needLog: Boolean get() = recording.records
 
     fun validate() {
         require(id.isNotBlank() && name.isNotBlank() && name.length <= 80) { "请输入计划名称" }
@@ -55,11 +61,13 @@ internal data class TestPlan(
         enabled.forEach { it.validate() }
         require(attempts <= 400) { "计划最多执行 400 次测试" }
         require(volumeMiB in 16..1024 && volumeMinutes in 0..120) { "请检查分卷大小和时长" }
+        require(recording != TaskRecordingFormat.Csv || (csvFields.isNotEmpty() &&
+            csvIntervalMs in SignalCsvFormat.MIN_INTERVAL_MS..SignalCsvFormat.MAX_INTERVAL_MS)) { "请检查 CSV 字段和采集频率" }
         val seconds = enabled.sumOf { (it.seconds + it.intervalSeconds).toLong() * it.repeats } * loops
         require(seconds <= 4 * 60 * 60) { "计划测试时长不能超过 4 小时" }
     }
 
-    fun snapshot(): TestPlan = copy(steps = steps.map { it.copy(server = it.server.copy()) })
+    fun snapshot(): TestPlan = copy(steps = steps.map { it.copy(server = it.server.copy()) }, csvFields = csvFields.toList())
 }
 
 internal enum class TestRunOutcome(val label: String) {
