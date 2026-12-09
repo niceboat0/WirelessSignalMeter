@@ -794,4 +794,37 @@
     <string name="liquid_glass">液态玻璃</string>
     <string name="liquid_glass_needs_floating">开启悬浮底栏后可用</string>
     <string name="liquid_glass_unsupported">当前设备不支持液态玻璃</string>
+    <!-- #113 高通 USB DIAG 口与手动重启 diag-router -->
+    <string name="usb_diag_title">高通 USB DIAG 口</string>
+    <string name="usb_diag_subtitle">开启 DIAG 端口供电脑 QXDM 连接（需 root）</string>
+    <string name="usb_diag_status_off">未开启</string>
+    <string name="usb_diag_status_on_paused">已开启 · App 内 DIAG 采集已暂停</string>
+    <string name="usb_diag_status_on_external">已开启（非本应用开启）</string>
+    <string name="usb_diag_working">处理中…</string>
+    <string name="usb_diag_checking">正在读取 USB 配置…</string>
+    <string name="usb_diag_explanation">以 root 执行 setprop sys.usb.config %1$s（设备不接受时改用 diag,adb），供电脑上的 QXDM 等工具通过 USB 连接。关闭时恢复开启前的 USB 配置。</string>
+    <string name="usb_diag_conflict_note">开启期间，本应用会停止自身的 DIAG 采集，避免与电脑端工具抢占；关闭后自动恢复采集。期间测试任务不会录制 DIAG 日志。</string>
+    <string name="usb_diag_current_config">当前 sys.usb.config：%1$s\nsys.usb.state：%2$s</string>
+    <string name="usb_diag_external_hint">DIAG 口已由其他方式开启（例如终端）。可接管以暂停 App 内采集，之后在这里关闭。</string>
+    <string name="usb_diag_action_enable">开启</string>
+    <string name="usb_diag_action_disable">关闭</string>
+    <string name="usb_diag_action_take_over">暂停 App 采集</string>
+    <string name="usb_diag_enabled">USB DIAG 口已开启，App 内 DIAG 采集已暂停。</string>
+    <string name="usb_diag_disabled">USB DIAG 口已关闭，App 内 DIAG 采集已恢复。</string>
+    <string name="usb_diag_no_root">没有 root 或 root 被拒绝。</string>
+    <string name="usb_diag_not_qualcomm">未识别为高通设备，未修改 USB 配置。</string>
+    <string name="usb_diag_not_qualcomm_hint">未识别为高通设备，USB DIAG 口仅支持高通机型。</string>
+    <string name="usb_diag_collector_busy">App 内 DIAG 采集未能及时停止，未修改 USB 配置。</string>
+    <string name="usb_diag_not_applied">设备不接受 DIAG USB 配置，已恢复原配置。</string>
+    <string name="usb_diag_disable_failed">关闭 USB DIAG 口失败，App 内采集保持暂停。</string>
+    <string name="usb_diag_failed">USB DIAG 口操作失败。</string>
+    <string name="diag_router_restart_title">重启基带</string>
+    <string name="diag_router_restart_subtitle">重启 diag-router 服务（需 root），不再自动执行</string>
+    <string name="diag_router_restart_working">正在重启…</string>
+    <string name="diag_router_restart_explanation">以 root 对本机 diag-router 服务执行 setprop ctl.restart。此操作原先属于 DIAG 自动恢复，现在只能手动执行。DIAG 长时间无数据时使用；通过 USB DIAG 连接的电脑工具（QXDM）会断开。</string>
+    <string name="diag_router_restart_confirm">重启</string>
+    <string name="diag_router_restart_ok">已重启 %1$s。</string>
+    <string name="diag_router_restart_no_service">本机没有 diag-router 服务，未执行重启。</string>
+    <string name="diag_router_restart_no_root">没有 root 或 root 被拒绝。</string>
+    <string name="diag_router_restart_failed">重启失败。</string>
 </resources>

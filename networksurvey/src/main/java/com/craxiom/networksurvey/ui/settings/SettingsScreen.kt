@@ -22,11 +22,14 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +56,10 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagPrefs
+import com.craxiom.networksurvey.ui.rootdiag.DiagRouterRestart
+import com.craxiom.networksurvey.ui.rootdiag.UsbDiagOutcome
+import com.craxiom.networksurvey.ui.rootdiag.UsbDiagPort
+import com.craxiom.networksurvey.util.DeviceSoc
 import com.craxiom.networksurvey.services.RootDiagCollectorService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -101,6 +108,10 @@ fun SettingsScreen(
                     DeviceCapabilitySummary(rootDiag)
                     SettingsDivider()
                     SettingsLink(Icons.Rounded.Info, "设备信息", "IMEI、IMSI、ICCID、基带版本等", onNavigateToDeviceInfo)
+                    SettingsDivider()
+                    UsbDiagPortSetting(rootDiag)
+                    SettingsDivider()
+                    DiagRouterRestartSetting(rootDiag)
                     SettingsDivider()
                     DiagnosticLogExport(rootDiag)
                 }
@@ -196,6 +207,130 @@ private fun DeviceCapabilitySummary(rootDiag: RootDiagViewModel) {
             Text(capabilityLine(capability.bandLock), letterSpacing = 0.sp)
             Text(imsStatusLine(capability.imsStatus), letterSpacing = 0.sp)
         }
+    }
+}
+
+/** Qualcomm USB DIAG port for QXDM on a PC (#113). */
+@Composable
+private fun UsbDiagPortSetting(rootDiag: RootDiagViewModel) {
+    val context = LocalContext.current
+    val state by rootDiag.usbDiagPort.collectAsStateWithLifecycle()
+    var showDialog by rememberSaveable { mutableStateOf(false) }
+    val probe = state.probe
+    val subtitle = when {
+        state.busy -> stringResource(R.string.usb_diag_working)
+        state.held -> stringResource(R.string.usb_diag_status_on_paused)
+        probe != null && probe.rooted && probe.diagActive -> stringResource(R.string.usb_diag_status_on_external)
+        probe != null && probe.rooted -> stringResource(R.string.usb_diag_status_off)
+        else -> stringResource(R.string.usb_diag_subtitle)
+    }
+    SettingsLink(Icons.Rounded.Usb, stringResource(R.string.usb_diag_title), subtitle) {
+        showDialog = true
+        rootDiag.refreshUsbDiagPort()
+    }
+    LaunchedEffect(state.outcome) {
+        val message = when (state.outcome) {
+            UsbDiagOutcome.Enabled -> R.string.usb_diag_enabled
+            UsbDiagOutcome.Disabled -> R.string.usb_diag_disabled
+            UsbDiagOutcome.NoRoot -> R.string.usb_diag_no_root
+            UsbDiagOutcome.NotQualcomm -> R.string.usb_diag_not_qualcomm
+            UsbDiagOutcome.CollectorBusy -> R.string.usb_diag_collector_busy
+            UsbDiagOutcome.NotApplied -> R.string.usb_diag_not_applied
+            UsbDiagOutcome.DisableFailed -> R.string.usb_diag_disable_failed
+            UsbDiagOutcome.Failed -> R.string.usb_diag_failed
+            null -> null
+        }
+        if (message != null) {
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            rootDiag.consumeUsbDiagOutcome()
+        }
+    }
+    val rooted = probe?.rooted == true
+    val qualcomm = probe != null && UsbDiagPort.isQualcomm(probe, DeviceSoc.manufacturer)
+    val active = rooted && probe?.diagActive == true
+    AppDialog(
+        show = showDialog,
+        onDismissRequest = { showDialog = false },
+        title = stringResource(R.string.usb_diag_title),
+        confirmText = stringResource(when {
+            !state.checked || state.busy -> R.string.usb_diag_working
+            !rooted -> android.R.string.ok
+            state.held -> R.string.usb_diag_action_disable
+            active -> R.string.usb_diag_action_take_over
+            else -> R.string.usb_diag_action_enable
+        }),
+        dismissText = stringResource(android.R.string.cancel),
+        confirmEnabled = state.checked && !state.busy,
+        onConfirm = {
+            showDialog = false
+            when {
+                !rooted -> Unit
+                state.held -> rootDiag.disableUsbDiagPort()
+                else -> rootDiag.enableUsbDiagPort()
+            }
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.usb_diag_explanation, UsbDiagPort.PRIMARY_CONFIG), letterSpacing = 0.sp)
+            Text(stringResource(R.string.usb_diag_conflict_note), letterSpacing = 0.sp)
+            val status = when {
+                !state.checked || state.busy -> stringResource(R.string.usb_diag_checking)
+                !rooted -> stringResource(R.string.usb_diag_no_root)
+                !qualcomm -> stringResource(R.string.usb_diag_not_qualcomm_hint)
+                else -> stringResource(
+                    R.string.usb_diag_current_config,
+                    probe?.config.orEmpty().ifBlank { "-" },
+                    probe?.state.orEmpty().ifBlank { "-" },
+                )
+            }
+            Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 0.sp)
+            if (rooted && active && !state.held) {
+                Text(stringResource(R.string.usb_diag_external_hint), letterSpacing = 0.sp)
+            }
+        }
+    }
+}
+
+/**
+ * Manual diag-router restart (#113). Automatic DIAG recovery no longer
+ * restarts it; the user decides when.
+ */
+@Composable
+private fun DiagRouterRestartSetting(rootDiag: RootDiagViewModel) {
+    val context = LocalContext.current
+    val state by rootDiag.diagRouterRestart.collectAsStateWithLifecycle()
+    var showConfirm by rememberSaveable { mutableStateOf(false) }
+    SettingsLink(
+        Icons.Rounded.Refresh,
+        stringResource(R.string.diag_router_restart_title),
+        stringResource(if (state.busy) R.string.diag_router_restart_working else R.string.diag_router_restart_subtitle),
+    ) { if (!state.busy) showConfirm = true }
+    LaunchedEffect(state.outcome) {
+        val message = when (val outcome = state.outcome) {
+            is DiagRouterRestart.Outcome.Restarted ->
+                context.getString(R.string.diag_router_restart_ok, outcome.service)
+            DiagRouterRestart.Outcome.NoService -> context.getString(R.string.diag_router_restart_no_service)
+            DiagRouterRestart.Outcome.NoRoot -> context.getString(R.string.diag_router_restart_no_root)
+            is DiagRouterRestart.Outcome.Failed -> context.getString(R.string.diag_router_restart_failed)
+            null -> null
+        }
+        if (message != null) {
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            rootDiag.consumeDiagRouterRestartOutcome()
+        }
+    }
+    AppDialog(
+        show = showConfirm,
+        onDismissRequest = { showConfirm = false },
+        title = stringResource(R.string.diag_router_restart_title),
+        confirmText = stringResource(R.string.diag_router_restart_confirm),
+        dismissText = stringResource(android.R.string.cancel),
+        onConfirm = {
+            showConfirm = false
+            rootDiag.restartBasebandDiag()
+        },
+    ) {
+        Text(stringResource(R.string.diag_router_restart_explanation), letterSpacing = 0.sp)
     }
 }
 

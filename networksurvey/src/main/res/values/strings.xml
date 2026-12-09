@@ -1004,4 +1004,37 @@
     <string name="liquid_glass">Liquid glass</string>
     <string name="liquid_glass_needs_floating">Available with floating navigation</string>
     <string name="liquid_glass_unsupported">Liquid glass is unavailable on this device</string>
+    <!-- #113 Qualcomm USB DIAG port and manual diag-router restart -->
+    <string name="usb_diag_title">Qualcomm USB DIAG port</string>
+    <string name="usb_diag_subtitle">Open the DIAG port for QXDM on a PC (root)</string>
+    <string name="usb_diag_status_off">Off</string>
+    <string name="usb_diag_status_on_paused">On · in-app DIAG collection paused</string>
+    <string name="usb_diag_status_on_external">On (not opened by this app)</string>
+    <string name="usb_diag_working">Working…</string>
+    <string name="usb_diag_checking">Checking USB configuration…</string>
+    <string name="usb_diag_explanation">Runs setprop sys.usb.config %1$s as root (diag,adb is tried if the device rejects it) so QXDM and similar PC tools can connect over USB. Closing restores the previous USB configuration.</string>
+    <string name="usb_diag_conflict_note">While the port is open, this app stops its own DIAG collection so it does not compete with the PC tool. Collection resumes when the port is closed. A running test task does not record DIAG logs in the meantime.</string>
+    <string name="usb_diag_current_config">Current sys.usb.config: %1$s\nsys.usb.state: %2$s</string>
+    <string name="usb_diag_external_hint">The DIAG port is already open (for example from a terminal). Take over to pause in-app collection; close it later from here.</string>
+    <string name="usb_diag_action_enable">Open</string>
+    <string name="usb_diag_action_disable">Close</string>
+    <string name="usb_diag_action_take_over">Pause app collection</string>
+    <string name="usb_diag_enabled">USB DIAG port is open. In-app DIAG collection is paused.</string>
+    <string name="usb_diag_disabled">USB DIAG port is closed. In-app DIAG collection resumes.</string>
+    <string name="usb_diag_no_root">Root is not available or was denied.</string>
+    <string name="usb_diag_not_qualcomm">This does not look like a Qualcomm device; the USB DIAG port was not changed.</string>
+    <string name="usb_diag_not_qualcomm_hint">This does not look like a Qualcomm device. The USB DIAG port is only available on Qualcomm phones.</string>
+    <string name="usb_diag_collector_busy">The in-app DIAG collector did not stop in time; the USB configuration was not changed.</string>
+    <string name="usb_diag_not_applied">The device did not accept a DIAG USB configuration; the previous configuration was restored.</string>
+    <string name="usb_diag_disable_failed">Could not close the USB DIAG port. In-app collection stays paused.</string>
+    <string name="usb_diag_failed">USB DIAG port operation failed.</string>
+    <string name="diag_router_restart_title">Restart baseband DIAG</string>
+    <string name="diag_router_restart_subtitle">Restart the diag-router service (root). No longer done automatically.</string>
+    <string name="diag_router_restart_working">Restarting…</string>
+    <string name="diag_router_restart_explanation">Runs setprop ctl.restart for the device\'s diag-router service as root. This used to be part of automatic DIAG recovery and is now manual only. Use it when DIAG stays silent. A PC tool connected over USB DIAG (QXDM) loses its session.</string>
+    <string name="diag_router_restart_confirm">Restart</string>
+    <string name="diag_router_restart_ok">%1$s restarted.</string>
+    <string name="diag_router_restart_no_service">This device has no diag-router service; nothing was restarted.</string>
+    <string name="diag_router_restart_no_root">Root is not available or was denied.</string>
+    <string name="diag_router_restart_failed">Restart failed.</string>
 </resources>

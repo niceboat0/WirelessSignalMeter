@@ -16,6 +16,9 @@
 - 补上会话与承载的拒绝结果：5GSM 建立拒绝（0xC3）、修改拒绝（0xCA），以及 LTE ESM 默认 / 专用承载激活拒绝（0xC3 / 0xC7）以前被直接丢弃，现在会生成带 cause 的拒绝事件进入事件列表与任务事件库。建立拒绝会清掉该 PSI / EBI 上残留的会话记录，修改拒绝保留原会话。释放事件补上了消息里的 cause：cause 36（常规去激活）按正常释放显示，其它 cause 标为「异常释放」，无 cause 则明确不分类；异常释放不等于掉话，也不计入任何掉线率。
 - 提高测量报告（MR）触发事件的命名率与诚实度。真机数据显示无名 MR 中约 85% 是采集器中途重启后测量配置状态（measId→事件链接）随进程清零，而运行中的 RRC 连接不会重发配置（导出里 elapsed 单调、clock 不变但状态消失即子进程重启）；现在这类 MR 会标注「配置未见于本采集会话（在启动或重启前下发）」，不再默默显示裸的 MR 编号。其次，rrcSetup / rrcConnectionSetup 时清空对应制式的测量配置状态与短去重环——新连接的 MeasConfig 为空是协议语义，此前的残留状态理论上可能给新连接的 MR 标上上一连接的旧事件名。此外 reportType 的 reportCGI / reportSFTD / reportStrongestCells 分支现在会作为配置名被捕获（此前该类配置显示为「MeasConfig ?」、其触发的 MR 无名，占无名 MR 的约 15%，多为 ANR 的 CGI 上报）；修复用同一抓包内 6 条真实 NR 重配置 PDU 前后解码做了逐字节对比，输出完全一致。
 
+- 设置 › 诊断 新增「高通 USB DIAG 口」开关（#113）：root 下一键执行 `setprop sys.usb.config diag,serial_cdev,rmnet,adb`（设备不接受时改用 `diag,adb`），并读 `sys.usb.state` 确认，供电脑 QXDM 连接；关闭时恢复开启前的 USB 配置。开启期间 App 暂停自身 DIAG 采集，关闭后自动恢复。非高通或无 root 时给出提示。
+- DIAG 自动恢复不再自动重启 diag-router（「重启基带」）：采集无数据时只在进程内重建 DCI 客户端并重发掩码，重建失败才重启采集进程。重启改为 设置 › 诊断 里的「重启基带」按钮，确认后以 root 执行原先自动恢复使用的 `setprop ctl.restart` 命令。
+
 ## 1.2.0 · 2026-11-17
 
 - 加入 Root DIAG 信令详情和 QMDL 录制、导出功能。滚动浏览信令历史时停止自动跟随。
