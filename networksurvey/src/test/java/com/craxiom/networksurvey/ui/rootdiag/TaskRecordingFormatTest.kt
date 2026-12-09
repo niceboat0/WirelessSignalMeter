@@ -44,6 +44,24 @@ class TaskRecordingFormatTest {
         assertNull(TaskRecordingFormat.Csv.diagFormat)
     }
 
+    /**
+     * The native recording mask (root_diag.c k_qmdl_codes, which carries the GNSS Position
+     * Report 0x1476 for #108) is only requested once a QMDL / DLF file opens. Only these two
+     * formats may reach that path; "不录制" and CSV never do. The C side is pinned by
+     * diag_record_mask_test.c.
+     */
+    @Test
+    fun onlyQmdlAndDlfOpenTheRecordingThatRequestsGnssPosition() {
+        assertEquals(
+            listOf(TaskRecordingFormat.Qmdl, TaskRecordingFormat.Dlf),
+            TaskRecordingFormat.entries.filter { it.diagFormat != null },
+        )
+        TaskRecordingFormat.entries.forEach { format ->
+            assertEquals(format.diagFormat, DiagRecordingPolicy.automaticRecordingFormat(true, format.storageName))
+            assertNull(DiagRecordingPolicy.automaticRecordingFormat(false, format.storageName))
+        }
+    }
+
     @Test
     fun csvTasksNeverOpenADiagFile() {
         assertNull(DiagRecordingPolicy.automaticRecordingFormat(true, TaskRecordingFormat.Csv.storageName))

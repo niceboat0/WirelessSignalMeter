@@ -199,11 +199,19 @@ static uint16_t k_nr_bootstrap_codes[] = { 0xB823, 0xB825, 0xB97F };
 #define N_NR_BOOTSTRAP ((int)(sizeof(k_nr_bootstrap_codes) / sizeof(k_nr_bootstrap_codes[0])))
 #define NR_BOOTSTRAP_DELAY_MS 3000LL
 
-/* Extra baseband measurements, enabled only during QMDL recording. */
+/* Extra baseband measurements, enabled only during QMDL / DLF recording
+   (test tasks that record QMDL or DLF; never for live-only, "不录制" or CSV tasks). */
 static uint16_t k_qmdl_codes[] = {
     0xB116,
     0xB880, 0xB886,  /* NR MAC TB reports; DCI grants are always live. */
     0xB950, 0xB951,          /* NR ML1 DL common/dedicated configuration */
+    /* GNSS Position Report from the modem's own GNSS engine (#108). Real baseband
+       output, not a synthetic packet: QCAT processes it into a track / KML. It only
+       carries a fix while the location engine runs (the task location feed asks for
+       GPS). Not decoded here; recorded raw like every other code. The GNSS
+       measurement / clock reports (0x1477 / 0x1478 ...) are left out: QCAT does
+       not need them for the track and they add per-satellite volume. */
+    0x1476,
 };
 #define N_QMDL_CODES ((int)(sizeof(k_qmdl_codes) / sizeof(k_qmdl_codes[0])))
 
@@ -462,6 +470,7 @@ static struct {
 static struct {
     int state, error, file_open;
     uint64_t bytes, packets;
+    uint64_t gnss_position;   /* 0x1476 records queued for the file this session */
     unsigned segment;
 } g_record_status;
 
@@ -481,7 +490,8 @@ static void qmdl_status_locked(void) {
                ",\"packets\":%llu,\"rc\":%d,\"file_open\":%s"
                ",\"segment\":%u,\"generation\":%u,\"session_id\":\"%s\""
                ",\"queued_records\":%u,\"queue_high_water\":%u,\"dropped_records\":%llu"
-               ",\"mask_done\":%s,\"mask_accepted\":%d,\"mask_rejected\":%d",
+               ",\"mask_done\":%s,\"mask_accepted\":%d,\"mask_rejected\":%d"
+               ",\"gnss_position_records\":%llu",
            state, (unsigned long long)g_record_status.bytes,
            (unsigned long long)g_record_status.bytes, (unsigned long long)g_record_status.packets,
            g_record_status.error ? g_record_status.error : g_record_queue_error,
@@ -489,7 +499,8 @@ static void qmdl_status_locked(void) {
            g_record_status.segment, g_record_generation, g_record_files.session_id,
            g_record_queue.count, g_record_queue.high_water, (unsigned long long)g_record_queue.dropped,
            atomic_load(&g_qmdl_mask_done) ? "true" : "false",
-           atomic_load(&g_qmdl_mask_accepted), atomic_load(&g_qmdl_mask_rejected));
+           atomic_load(&g_qmdl_mask_accepted), atomic_load(&g_qmdl_mask_rejected),
+           (unsigned long long)g_record_status.gnss_position);
     pthread_mutex_unlock(&g_record_mu);
     jb_emit(&j);
 }
@@ -502,6 +513,8 @@ static void qmdl_submit_sim(const uint8_t *rec, uint16_t len, int sim) {
         int pushed = diag_rec_push(&g_record_queue, rec, len, now_ms(), mono_ms());
         if (pushed > 0) g_record_queue.items[(g_record_queue.tail + DIAG_REC_SLOTS - 1) % DIAG_REC_SLOTS].sim =
             sim == 1 || sim == 2 ? (uint8_t)sim : 0;
+        /* Device check for #108: does this modem emit GNSS Position Reports at all? */
+        if (pushed > 0 && len >= 4 && (rec[2] | (rec[3] << 8)) == 0x1476) g_record_status.gnss_position++;
         if (pushed < 0) {
             g_record_queue_error = ENOBUFS;
             g_record_stop = 1;
