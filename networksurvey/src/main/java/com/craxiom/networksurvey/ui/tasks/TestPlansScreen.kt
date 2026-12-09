@@ -369,7 +369,7 @@ private fun StepEditor(initial: TestStep, profiles: List<SpeedServer>, onDismiss
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NumberField(seconds, { seconds = it }, "时长 3–300s", modifier = Modifier.weight(1f))
-                NumberField(streams, { streams = it }, "连接 1–8", modifier = Modifier.weight(1f))
+                NumberField(streams, { streams = it }, "连接 1–$MAX_SPEED_STREAMS", modifier = Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NumberField(repeats, { repeats = it }, "重复 1–20", modifier = Modifier.weight(1f))
