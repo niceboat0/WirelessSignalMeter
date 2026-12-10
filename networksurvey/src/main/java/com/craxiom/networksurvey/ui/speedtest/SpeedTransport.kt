@@ -131,6 +131,9 @@ internal const val DEFAULT_SPEED_TIMEOUT_SECONDS = 60
 /** Download and timed-upload length (#85: fast 5G links finished too quickly at 60 s max). */
 internal const val MIN_SPEED_SECONDS = 3
 internal const val MAX_SPEED_SECONDS = 300
+
+/** Upper bound on parallel speed test connections (#112). */
+internal const val MAX_SPEED_STREAMS = 60
 internal const val MIN_SPEED_TIMEOUT_SECONDS = 10
 internal const val MAX_SPEED_TIMEOUT_SECONDS = 120
 
@@ -528,8 +531,11 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
         val running = AtomicBoolean(true)
         val error = AtomicReference<Exception?>()
         val started = System.nanoTime()
+        // Each stream blocks a thread on its socket. A view of IO sized to the stream count
+        // is not counted against IO's 64-thread pool, so 60 streams cannot starve other IO work.
+        val streamDispatcher = Dispatchers.IO.limitedParallelism(streams)
         val tasks = List(streams) { index ->
-            async(Dispatchers.IO) {
+            async(streamDispatcher) {
                 try {
                     transfer(index, running) { size ->
                         val now = System.nanoTime()

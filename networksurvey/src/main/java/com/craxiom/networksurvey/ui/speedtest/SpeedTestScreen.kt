@@ -217,7 +217,7 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         }
         val count = repeats.toIntOrNull()?.takeIf { it in 1..20 }
         val wait = interval.toIntOrNull()?.takeIf { it in 1..120 }
-        val connections = streams.toIntOrNull()?.takeIf { it in 1..8 }
+        val connections = streams.toIntOrNull()?.takeIf { it in 1..MAX_SPEED_STREAMS }
         val duration = seconds.toIntOrNull()?.takeIf { it in MIN_SPEED_SECONDS..MAX_SPEED_SECONDS }
         val uploadSize = size.toIntOrNull()?.takeIf { it in 1..500 }
         val timed = !isUpload || uploadByTime
@@ -472,7 +472,7 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                                 if (!isUpload || uploadByTime) NumericSpeedField(seconds, { seconds = it }, secondsLabel, !busy, Modifier.weight(1f))
                                 if (isUpload) NumericSpeedField(size, { size = it },
                                     if (uploadByTime) "每个文件 MB · 1–500" else "大小 MB · 1–500", !busy, Modifier.weight(1f))
-                                NumericSpeedField(streams, { streams = it }, "并发 · 1–8", !busy, Modifier.weight(1f))
+                                NumericSpeedField(streams, { streams = it }, "并发 · 1–$MAX_SPEED_STREAMS", !busy, Modifier.weight(1f))
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 NumericSpeedField(repeats, { repeats = it }, "次数 · 1–20", !busy, Modifier.weight(1f))
@@ -722,7 +722,7 @@ internal class SpeedProfiles(context: Context) {
     private val prefs = context.getSharedPreferences("speed_servers", Context.MODE_PRIVATE)
     private val crypto = CryptoManager()
 
-    fun streams() = (prefs.getString("last_thread_count", "4")?.toIntOrNull() ?: 4).coerceIn(1, 8).toString()
+    fun streams() = (prefs.getString("last_thread_count", "4")?.toIntOrNull() ?: 4).coerceIn(1, MAX_SPEED_STREAMS).toString()
 
     fun current(): SpeedServer? {
         decode(prefs.getString("profile_current", null))?.let { return it }
