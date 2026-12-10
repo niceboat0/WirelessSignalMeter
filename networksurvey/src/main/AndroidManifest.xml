@@ -92,6 +92,11 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".services.SpeedTestService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".services.NetworkSurveyService"
             android:description="@string/network_survey_service_description"
             android:exported="false"
