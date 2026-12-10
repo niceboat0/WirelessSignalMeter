@@ -86,6 +86,8 @@ jobs:
           ./signal_hex_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -o sip_sniff_test networksurvey/src/test/cpp/sip_sniff_test.c
           ./sip_sniff_test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -o lte_b179_serving_test networksurvey/src/test/cpp/lte_b179_serving_test.c
+          ./lte_b179_serving_test
 
   test:
     if: "! startsWith(github.event.head_commit.message, 'Bump version to')"

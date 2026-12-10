@@ -2271,6 +2271,7 @@ static void parse_lte_b17f(const uint8_t *b, int n) {
 }
 
 #include "lte_b193_cell.h"
+#include "lte_b179_serving.h"
 /* --- 0xB193 LTE ML1 serving cell meas response (subpacket 0x19) --- */
 /* Field offsets and the run10 QMDL cross-check live in lte_b193_cell.h.
  * v36/v48/v50/v66 subpacket headers differ; see parse_lte_b193 below. */
@@ -2360,6 +2361,27 @@ static void parse_lte_b193_v66(const uint8_t *sb, int sbl, long earfcn, unsigned
     }
     neighbor_decoded(0xB193, neighbors, neighbors, neighbors, neighbor_sinr, invalid_sinr);
 }
+/* One full-frame sample per unsettled B193 subpacket version (#119). Emitted as
+   unknown_layout so the existing export path keeps it; counters are untouched. */
+static void b193_unsettled_sample(int sv, const uint8_t *b, int n) {
+    static int sampled[4];
+    int slot = sv == 36 ? 0 : sv == 48 ? 1 : sv == 50 ? 2 : 3;
+    if (sampled[slot]) return;
+    sampled[slot] = 1;
+    char head[256 * 3 + 1] = {0};
+    int hn = n > 256 ? 256 : n;
+    if (hn < 0 || !b) hn = 0;
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < hn; i++) {
+        head[i * 3] = hex[b[i] >> 4];
+        head[i * 3 + 1] = hex[b[i] & 0xf];
+        head[i * 3 + 2] = (i + 1 < hn) ? ' ' : '\0';
+    }
+    struct jb j; jb_init(&j, "unknown_layout");
+    jb_add(&j, ",\"code\":\"0xB193\",\"ver\":\"0x%x\",\"len\":%d,\"why\":\"rsrp window (v%d offsets unsettled)\",\"head\":\"%s\"",
+           (unsigned)sv, n, sv, head);
+    jb_emit(&j);
+}
 static void parse_lte_b193(const uint8_t *b, int n) {
     if (n < 8 || b[0] != 1) { unknown_layout(0xB193, n ? b[0] : 0, b, n, "version"); return; }
     unsigned report = ++g_b193_report;
@@ -2430,6 +2452,12 @@ static void parse_lte_b193(const uint8_t *b, int n) {
            report nothing, so the diagnostics pane showed received=929 with
            decoded_blocks=0 and gave no hint that anything was parsed. */
         neighbor_decoded(0xB193, emitted, power_count, quality_count, 0, 0);
+        /* #119: RMX2202 (SM8350) sent 2485 B193 frames of 160 bytes (v48/v50,
+           one 140-byte cell) and every cell failed the RSRP window above.
+           Keep one whole frame per subpacket version in the export so the
+           offsets can be calibrated offline; the 64-byte unknown_layout head
+           ends before the RSRQ/RSSI fields. */
+        if (!emitted && ncells > 0) b193_unsettled_sample(sv, b, n);
     }
 }
 
@@ -2469,6 +2497,26 @@ static void parse_lte_b179(const uint8_t *b, int n) {
         jb_add(&j, "}");
     }
     jb_add(&j, "]");
+    /* #119: the header's serving-cell reading keeps connected mode measured on
+       modems whose B193 layout is not decoded (see lte_b179_serving.h). */
+    struct lte_b179_serving sv;
+    if (lte_b179_serving_read(b, n, &sv)) {
+        jb_add(&j, ",\"serving_pci\":%d", sv.pci);
+        jb_f(&j, "serving_rsrp", sv.rsrp);
+        if (sv.has_rsrq) jb_f(&j, "serving_rsrq", sv.rsrq);
+        int64_t tm = mono_ms();
+        int known_pci = g_lte.pci == NA_I ? -1 : g_lte.pci;
+        long known_earfcn = g_lte.arfcn < 0 ? -1 : g_lte.arfcn;
+        if (lte_b179_serving_should_publish(tm, g_lte.t_meas, g_lte.src, known_pci, sv.pci,
+                                           known_earfcn, sv.earfcn)) {
+            serving_update(&g_lte, sv.pci, sv.earfcn, "B179");
+            g_lte.rsrp = sv.rsrp;
+            g_lte.rsrq = sv.has_rsrq ? sv.rsrq : NA_F;
+            g_lte.rssi = NA_F; /* B179 carries no RSSI; do not keep an older source's value */
+            g_lte.t_meas = tm;
+            snprintf(g_lte.src, sizeof(g_lte.src), "B179");
+        }
+    }
     jb_emit(&j);
     neighbor_decoded(0xB179, emitted, power_count, quality_count, 0, 0);
 }
