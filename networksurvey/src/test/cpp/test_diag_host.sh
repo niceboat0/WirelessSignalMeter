@@ -27,6 +27,8 @@ python3 "$root/networksurvey/src/test/cpp/extract_dci_test.py" /tmp/wsm-dci-test
 /tmp/lte_b193_sinr_test
 "$cc" "${flags[@]}" -o /tmp/lte_b193_v66_frame_test "$root/networksurvey/src/test/cpp/lte_b193_v66_frame_test.c"
 /tmp/lte_b193_v66_frame_test
+"$cc" "${flags[@]}" -o /tmp/lte_b179_serving_test "$root/networksurvey/src/test/cpp/lte_b179_serving_test.c"
+/tmp/lte_b179_serving_test
 "$cc" "${flags[@]}" -o /tmp/nr_band_guess_test "$root/networksurvey/src/test/cpp/nr_band_guess_test.c"
 /tmp/nr_band_guess_test
 "$cc" "${flags[@]}" -o /tmp/nr_csf_window_test "$root/networksurvey/src/test/cpp/nr_csf_window_test.c"
