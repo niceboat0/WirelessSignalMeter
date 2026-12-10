@@ -1,8 +1,6 @@
 package com.craxiom.networksurvey.ui.tasks
 
-import android.content.Intent
 import android.text.format.DateFormat
-import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +27,7 @@ import com.craxiom.networksurvey.ui.common.AppDialog
 import com.craxiom.networksurvey.ui.main.appbar.TitleBar
 import androidx.compose.ui.res.stringResource
 import com.craxiom.networksurvey.R
+import com.craxiom.networksurvey.ui.rootdiag.RecordingOverlayPolicy
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagPrefs
 import com.craxiom.networksurvey.ui.rootdiag.SignalCsvConfig
 import com.craxiom.networksurvey.ui.rootdiag.SignalCsvSettingsDialog
@@ -72,7 +71,6 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
     var selectedRun by remember { mutableStateOf<TestRunSummary?>(null) }
     var results by remember { mutableStateOf(emptyList<TestAttempt>()) }
     var error by remember { mutableStateOf<String?>(null) }
-    var showOverlayPermission by rememberSaveable { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(context) {
@@ -210,9 +208,9 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
         editing = null
     }) }
     if (starting) AppDialog(true, "开始测试", { starting = false }, "确定", {
-        if (!Settings.canDrawOverlays(context)) {
-            showOverlayPermission = true
-        } else {
+        run {
+            // Overlay permission is optional; without it the notification's stop action and in-app status remain.
+            val overlayAllowed = Settings.canDrawOverlays(context)
             try {
                 val selected = plans.filter { it.id in selectedPlanIds }
                 check(!TaskReplayController.state.value.active) { "请先退出数据回放" }
@@ -242,8 +240,12 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                 combined.validate()
                 if (!TestPlanService.start(context, combined)) error = "已有测试正在运行，或测试服务启动失败"
                 else {
-                    RootDiagPrefs.setOverlayWanted(context, true)
+                    RootDiagPrefs.setOverlayWanted(context, RecordingOverlayPolicy.wantOverlay(overlayAllowed))
                     RootDiagCollectorService.refreshOverlay(context)
+                    if (RecordingOverlayPolicy.notificationOnlyHint(overlayAllowed)) {
+                        android.widget.Toast.makeText(context, context.getString(R.string.recording_overlay_missing_hint),
+                            android.widget.Toast.LENGTH_LONG).show()
+                    }
                     starting = false
                     onOpenTaskMap(startLocation)
                 }
@@ -324,23 +326,6 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
         startCsv = chosen
         RootDiagPrefs.setSignalCsvConfig(context, chosen)
         startCsvSettings = false
-    }
-    AppDialog(
-        show = showOverlayPermission,
-        onDismissRequest = { showOverlayPermission = false },
-        title = "需要悬浮窗权限",
-        confirmText = "打开设置",
-        dismissText = "取消",
-        onConfirm = {
-            showOverlayPermission = false
-            context.startActivity(
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:${context.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        },
-    ) {
-        Text("开始测试会自动显示采集悬浮窗。请先允许“显示在其他应用上层”，返回后再次点击开始测试。")
     }
     deleting?.let { plan -> AppDialog(true, "删除 ${plan.name}？", { deleting = null }, "删除", {
         scope.launch {

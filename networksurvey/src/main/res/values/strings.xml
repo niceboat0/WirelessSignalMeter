@@ -893,6 +893,8 @@
 
     <string name="diag_bg_notification_listening">Listening for modem data</string>
     <string name="diag_bg_stop">Stop modem listening</string>
+    <string name="diag_bg_stop_recording">Stop recording</string>
+    <string name="recording_overlay_missing_hint">Overlay permission not granted: started anyway. Stop it from the notification; to show the overlay, allow \"Display over other apps\" in system settings.</string>
     <string name="diag_overlay_title">Collection overlay settings</string>
     <string name="diag_overlay_subtitle">Configure the overlay fields. Starting a test shows it automatically and needs the system overlay permission.</string>
     <string name="diag_overlay_need_permission">A test needs overlay permission. Allow “Display over other apps” in system settings, then tap start again.</string>

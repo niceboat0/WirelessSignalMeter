@@ -683,6 +683,8 @@
 
     <string name="diag_bg_notification_listening">正在监听基带数据</string>
     <string name="diag_bg_stop">停止基带监听</string>
+    <string name="diag_bg_stop_recording">停止录制</string>
+    <string name="recording_overlay_missing_hint">未授予悬浮窗权限：已开始，可在通知栏点「停止」结束；如需悬浮窗，请在系统设置中允许「显示在其他应用上层」</string>
     <string name="diag_overlay_title">采集悬浮窗设置</string>
     <string name="diag_overlay_subtitle">配置悬浮窗显示内容。开始测试时会自动显示，需要系统“显示在其他应用上层”权限。</string>
     <string name="diag_overlay_need_permission">开始测试需要悬浮窗权限。请在系统设置中允许“显示在其他应用上层”，返回后再次点击开始测试。</string>
