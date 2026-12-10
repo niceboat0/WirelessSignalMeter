@@ -60,7 +60,7 @@ internal fun ToolsScreen(
                     )
                     PreferenceDivider()
                     PreferenceLink(
-                        Icons.Rounded.Folder, "数据管理",
+                        Icons.Rounded.Folder, stringResource(R.string.tool_data_management_title),
                         onClick = onOpenDataManagement,
                     )
                 }

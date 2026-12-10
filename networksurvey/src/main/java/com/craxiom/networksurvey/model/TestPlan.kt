@@ -64,7 +64,8 @@ internal data class TestPlan(
         require(!recordingOnly || recording.records) { "请选择录制格式" }
         enabled.forEach { it.validate() }
         require(attempts <= 400) { "计划最多执行 400 次测试" }
-        require(volumeMiB in 16..1024 && volumeMinutes in 0..120) { "请检查分卷大小和时长" }
+        // volumeMiB / volumeMinutes are legacy fields kept only so old plans load;
+        // recordings are unlimited and these values no longer constrain a plan.
         require(recording != TaskRecordingFormat.Csv || (csvFields.isNotEmpty() &&
             csvIntervalMs in SignalCsvFormat.MIN_INTERVAL_MS..SignalCsvFormat.MAX_INTERVAL_MS)) { "请检查 CSV 字段和采集频率" }
         val seconds = enabled.sumOf { (it.seconds + it.intervalSeconds).toLong() * it.repeats } * loops

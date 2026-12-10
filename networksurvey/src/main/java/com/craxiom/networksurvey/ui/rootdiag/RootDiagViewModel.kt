@@ -233,6 +233,8 @@ internal data class QmdlState(
     val allSimsFallback: Boolean = false,
     /** Stopped automatically because free space fell below RecordingSpaceMonitor.THRESHOLD_BYTES. */
     val lowSpaceStopped: Boolean = false,
+    /** Native raw-recording queue drops (dropped_records) in this recording. */
+    val droppedRecords: Long = 0,
 ) {
     val ready: Boolean get() = phase == QmdlPhase.Recording && fileOpen &&
         packets > 0 && persistedBytes > 0 && errorCode == null
@@ -664,7 +666,7 @@ class RootDiagViewModel internal constructor(
         qmdlState.value = qmdlState.value.copy(phase = QmdlPhase.Starting, packets = 0, bytes = 0,
             result = null, errorCode = null, format = recordingFormat, sessionId = null,
             fileOpen = false, persistedBytes = 0, maskDone = false, maskAccepted = 0, maskRejected = 0,
-            currentSegment = 0, allSimsFallback = false, lowSpaceStopped = false)
+            currentSegment = 0, allSimsFallback = false, lowSpaceStopped = false, droppedRecords = 0)
     }
 
     internal fun stopQmdl() {
@@ -1568,6 +1570,7 @@ class RootDiagViewModel internal constructor(
                 imsAvailable = if (ims.registration == ImsRegistrationUi.Unavailable) false else null,
                 imsCall = ims.call ?: overlayImsCall,
                 decodeDropped = overlayDropped,
+                recordingDropped = qmdlState.value.droppedRecords,
             )
         )
     }
@@ -2391,6 +2394,7 @@ class RootDiagViewModel internal constructor(
                 maskAccepted = value.optInt("mask_accepted"),
                 maskRejected = value.optInt("mask_rejected"),
                 currentSegment = value.optInt("segment"),
+                droppedRecords = value.optLong("dropped_records", current.droppedRecords),
             )
             val result = when (value.optString("state")) {
                 "stopped" -> QmdlResult.Saved

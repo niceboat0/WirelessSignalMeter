@@ -40,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import com.craxiom.networksurvey.R
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -172,7 +174,7 @@ internal fun DataManagementScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = { TitleBar("数据管理", compact = true, onBackClick = onBack) },
+        topBar = { TitleBar(stringResource(R.string.tool_data_management_title), compact = true, onBackClick = onBack) },
     ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
@@ -362,7 +364,7 @@ internal fun DataManagementScreen(
             }
         }
     }
-    AppDialog(error != null, "数据管理", { error = null }, "确定", { error = null }) { Text(error.orEmpty()) }
+    AppDialog(error != null, stringResource(R.string.tool_data_management_title), { error = null }, "确定", { error = null }) { Text(error.orEmpty()) }
 }
 
 @Composable

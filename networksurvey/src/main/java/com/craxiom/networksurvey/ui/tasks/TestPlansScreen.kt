@@ -29,10 +29,10 @@ import androidx.compose.ui.res.stringResource
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.ui.rootdiag.RecordingOverlayPolicy
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagPrefs
+import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModelStore
 import com.craxiom.networksurvey.ui.rootdiag.SignalCsvConfig
 import com.craxiom.networksurvey.ui.rootdiag.SignalCsvSettingsDialog
 import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
-import com.craxiom.networksurvey.ui.rootdiag.signalCsvSummary
 import com.craxiom.networksurvey.ui.speedtest.*
 import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
 import kotlinx.coroutines.CancellationException
@@ -148,7 +148,10 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                             startName = first?.name ?: "采集 ${DateFormat.format("MM-dd HH:mm:ss", System.currentTimeMillis())}"
                             startLoops = first?.loops?.toString() ?: "1"
                             startInterval = first?.steps?.firstOrNull()?.intervalSeconds?.toString() ?: "5"
-                            startRecording = first?.recording?.takeIf { it.records } ?: TaskRecordingFormat.Qmdl
+                            startRecording = TaskRecordingFormat.startDefault(first?.recording,
+                                TaskRecordingFormat.diagAvailable(runCatching {
+                                    RootDiagViewModelStore.get(context as android.app.Application).signal.value.status
+                                }.getOrNull()))
                             startLocation = first?.locationMode ?: SurveyLocationMode.DT
                             startCsv = first?.let { SignalCsvConfig(it.csvFields, it.csvIntervalMs) }
                                 ?: RootDiagPrefs.signalCsvConfig(context)
@@ -513,31 +516,6 @@ private fun ToggleRow(label: String, checked: Boolean, enabled: Boolean = true, 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         Switch(checked, change, enabled = enabled)
-    }
-}
-
-/** CSV / QMDL / DLF; CSV shows its fields and interval with a settings button. */
-@Composable
-private fun RecordingChoice(plan: TestPlan, enabled: Boolean, change: (TestPlan) -> Unit) {
-    val context = LocalContext.current.applicationContext
-    var csvSettings by remember { mutableStateOf(false) }
-    val config = SignalCsvConfig(plan.csvFields, plan.csvIntervalMs)
-    val formats = listOf(TaskRecordingFormat.Qmdl, TaskRecordingFormat.Dlf, TaskRecordingFormat.Csv)
-    val selected = formats.indexOf(plan.recording).coerceAtLeast(0)
-    Text("录制格式")
-    ChoiceRow(formats.map { it.label }, selected, enabled, showIcon = false) {
-        change(plan.copy(recording = formats[it]))
-    }
-    if (plan.recording == TaskRecordingFormat.Csv) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(signalCsvSummary(config), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(enabled = enabled, onClick = { csvSettings = true }) { Text(stringResource(R.string.signal_csv_settings)) }
-        }
-    }
-    SignalCsvSettingsDialog(csvSettings, config, { csvSettings = false }) { chosen ->
-        csvSettings = false
-        RootDiagPrefs.setSignalCsvConfig(context, chosen)
-        change(plan.copy(csvFields = chosen.fields, csvIntervalMs = chosen.intervalMs))
     }
 }
 

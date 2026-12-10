@@ -24,6 +24,7 @@ import com.craxiom.networksurvey.ui.rootdiag.DiagOverlayState
 import com.craxiom.networksurvey.ui.rootdiag.DiagRecordingPolicy
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagPrefs
 import com.craxiom.networksurvey.ui.rootdiag.diagPresenceHeadline
+import com.craxiom.networksurvey.ui.rootdiag.recordingDropCount
 import com.craxiom.networksurvey.ui.rootdiag.imsHeadlineId
 import com.craxiom.networksurvey.ui.rootdiag.OverlayField
 import kotlinx.coroutines.CoroutineScope
@@ -182,7 +183,7 @@ class RootDiagCollectorService : Service() {
         label = text
         val stop = TextView(this).apply {
             setTextColor(0xFFFFFFFF.toInt())
-            setText("停止")
+            setText(R.string.diag_overlay_stop)
             textSize = 12f
             setPadding(10, 4, 10, 4)
             setOnClickListener {
@@ -335,6 +336,7 @@ class RootDiagCollectorService : Service() {
         }
         if (OverlayField.Dropped in fields) {
             parts += getString(R.string.diag_overlay_dropped, snap.decodeDropped)
+            snap.recordingDropCount()?.let { parts += getString(R.string.diag_recording_dropped, it) }
         }
         val test = TestPlanService.state.value
         if (test.busy && OverlayField.TestProgress in fields) parts += "${test.phase.label} ${test.ordinal}/${test.total}"

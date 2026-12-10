@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.services.TaskReplayController
 import com.craxiom.networksurvey.services.TestPlanService
 import com.craxiom.networksurvey.services.TestExecutionPhase
@@ -136,7 +137,11 @@ internal fun BoxScope.TaskFloatingPanel(onOpenMap: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (!replay.active && OverlayField.Dropped in fields) {
-                        Text("丢弃 ${diag.decodeDropped}", style = MaterialTheme.typography.bodySmall)
+                        Text(context.getString(R.string.diag_overlay_dropped, diag.decodeDropped),
+                            style = MaterialTheme.typography.bodySmall)
+                        diag.recordingDropCount()?.let {
+                            Text(context.getString(R.string.diag_recording_dropped, it), style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                     replay.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 }

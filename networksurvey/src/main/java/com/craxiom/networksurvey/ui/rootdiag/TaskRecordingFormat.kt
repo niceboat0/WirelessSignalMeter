@@ -28,6 +28,19 @@ internal enum class TaskRecordingFormat(val label: String, val diagFormat: DiagL
     companion object {
         const val CSV_STORAGE_NAME = "Csv"
 
+        /** Root DIAG was reachable in this process (it is running, starting, or ran and was stopped). */
+        fun diagAvailable(status: RootDiagStatus?): Boolean =
+            status == RootDiagStatus.Running || status == RootDiagStatus.Starting || status == RootDiagStatus.Stopped
+
+        /**
+         * Format preselected in the start dialog: the plan's own recording when DIAG
+         * can record it, otherwise CSV (no root / no DIAG means QMDL/DLF cannot start).
+         */
+        fun startDefault(planChoice: TaskRecordingFormat?, diagAvailable: Boolean): TaskRecordingFormat {
+            val chosen = planChoice?.takeIf { it.records } ?: if (diagAvailable) Qmdl else Csv
+            return if (chosen.diagFormat != null && !diagAvailable) Csv else chosen
+        }
+
         /** Exact stored names only; anything else is not a known recording. */
         fun fromStorage(name: String?): TaskRecordingFormat? = when (name) {
             CSV_STORAGE_NAME -> Csv

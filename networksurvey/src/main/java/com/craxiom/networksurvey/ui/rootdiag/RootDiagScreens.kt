@@ -1130,7 +1130,7 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
                 }
             }
             if (qmdl.phase == QmdlPhase.Recording) {
-                TextButton(onClick = viewModel::rotateQmdl) { Text("分卷") }
+                TextButton(onClick = viewModel::rotateQmdl) { Text(stringResource(R.string.diag_qmdl_rotate)) }
             }
             if (progress != null) {
                 Text(stringResource(R.string.diag_qmdl_exporting, progress))
@@ -1138,6 +1138,13 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
         }
         val formatName = if (qmdl.format == DiagLogFormat.Dlf) "DLF" else "QMDL"
         val result = qmdl.result
+        if (qmdl.droppedRecords > 0 && (active || result != null)) {
+            Text(
+                stringResource(R.string.diag_recording_dropped, qmdl.droppedRecords),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         if (qmdl.lowSpaceStopped && result != null) {
             Text(
                 stringResource(R.string.diag_recording_low_space),
