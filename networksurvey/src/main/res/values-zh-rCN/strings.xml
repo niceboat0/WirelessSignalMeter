@@ -2,6 +2,8 @@
 <resources xmlns:ns0="urn:oasis:names:tc:xliff:document:1.2">
     <string name="test_plan_notification">正在执行测试计划</string>
     <string name="test_plan_stop">停止测试</string>
+    <string name="speed_test_notification">正在测速</string>
+    <string name="speed_test_stop">停止测速</string>
     <string name="nr_carriers_title">NR 多载波 · %1$d CC</string>
     <string name="nr_carriers_heading">NR 多载波</string>
     <string name="nr_carriers_android">Android 系统上报</string>

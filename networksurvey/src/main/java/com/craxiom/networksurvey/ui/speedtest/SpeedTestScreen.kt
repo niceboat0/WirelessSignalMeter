@@ -3,7 +3,6 @@ package com.craxiom.networksurvey.ui.speedtest
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
@@ -35,9 +34,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.db.SpeedTestDbHelper
-import com.craxiom.networksurvey.db.SurveyTaskStore
-import com.craxiom.networksurvey.model.SurveyEvent
 import com.craxiom.networksurvey.model.SpeedTestRecord
+import com.craxiom.networksurvey.services.SpeedRunPhase
+import com.craxiom.networksurvey.services.SpeedRunRequest
+import com.craxiom.networksurvey.services.SpeedTestService
 import com.craxiom.networksurvey.ui.common.AppBottomSheet
 import com.craxiom.networksurvey.ui.dashboard.DashboardCardDefaults
 import com.craxiom.networksurvey.ui.dashboard.DashboardCardHeader
@@ -50,7 +50,6 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
-import kotlin.math.roundToInt
 
 private data class ServerBrowser(val path: String, val upload: Boolean)
 
@@ -69,14 +68,16 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var loaded by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(emptyList<SpeedServer>()) }
     var records by remember { mutableStateOf(emptyList<SpeedTestRecord>()) }
-    var test by remember { mutableStateOf<Job?>(null) }
+    // The run lives in SpeedTestService (#117): leaving this screen no longer cancels it.
+    val run by SpeedTestService.state.collectAsState()
+    val running = run.busy
     var helper by remember { mutableStateOf<SpeedTransport?>(null) }
-    var status by remember { mutableStateOf("选择节点或输入服务器地址") }
     var message by remember { mutableStateOf<String?>(null) }
-    var sample by remember { mutableStateOf<SpeedSample?>(null) }
-    var result by remember { mutableStateOf<SpeedResult?>(null) }
-    var values by remember { mutableStateOf(emptyList<Long>()) }
-    var measureUpload by remember { mutableStateOf(false) }
+    val status = run.status.takeIf { run.phase != SpeedRunPhase.Idle } ?: "选择节点或输入服务器地址"
+    val sample = run.sample
+    val result = run.result
+    val values = run.values
+    val measureUpload = run.request?.upload == true
     var upload by rememberSaveable { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var seconds by rememberSaveable { mutableStateOf("10") }
@@ -92,7 +93,7 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var browser by remember { mutableStateOf<ServerBrowser?>(null) }
     var entries by remember { mutableStateOf(emptyList<SpeedEntry>()) }
     var browsing by remember { mutableStateOf(false) }
-    val busy = test != null || helper != null
+    val busy = running || helper != null
     val isUpload = upload && protocol != SpeedProtocol.HTTP
     val latestServer by rememberUpdatedState(server)
     val latestLoaded by rememberUpdatedState(loaded)
@@ -109,6 +110,18 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             }
             saved = favorites
             streams = profiles.streams()
+            // Re-entering during a background run: show the settings that run is using.
+            SpeedTestService.state.value.takeIf { it.busy }?.request?.let { active ->
+                edit(active.server)
+                protocol = active.server.protocol
+                upload = active.upload
+                uploadByTime = active.timed
+                active.seconds?.let { seconds = it.toString() }
+                active.uploadMegabytes?.let { size = it.toString() }
+                streams = active.streams.toString()
+                repeats = active.repeats.toString()
+                interval = active.intervalSeconds.toString()
+            }
             records = history
             nodes = withContext(Dispatchers.IO) { SpeedNodeRepository.cached(context) }
         } catch (cancelled: CancellationException) {
@@ -131,6 +144,16 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     if (save) profiles.saveCurrent(config, connectionCount)
                 }.start()
             }
+        }
+    }
+    LaunchedEffect(run.revision) {
+        if (run.revision == 0) return@LaunchedEffect
+        try {
+            records = withContext(Dispatchers.IO) { db.getRecent(15) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            message = "无法读取测速记录"
         }
     }
     val snackbar = remember { SnackbarHostState() }
@@ -211,7 +234,7 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
 
     fun start() {
         if (busy || !loaded) return
-        val endpoint = try { server.endpoint(isUpload) } catch (error: Exception) {
+        try { server.endpoint(isUpload) } catch (error: Exception) {
             message = speedError(error)
             return
         }
@@ -227,73 +250,12 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             advanced = true
             return
         }
-        measureUpload = isUpload
-        sample = null
-        result = null
-        values = emptyList()
-        status = "正在连接"
-        test = scope.launch {
-            var taskId: String? = null
-            suspend fun event(kind: String, title: String, detail: String = "") = withContext(Dispatchers.IO) {
-                val id = taskId ?: return@withContext
-                SurveyTaskStore.get(context).append(SurveyEvent(
-                    java.util.UUID.randomUUID().toString(), id, System.currentTimeMillis(),
-                    SystemClock.elapsedRealtime(), SurveyTaskStore.CLOCK_ID, "speedtest", kind, title, detail,
-                ))
-            }
-            try {
-                // Capture once: task switches during a request must not steal its eventual result.
-                taskId = withContext(Dispatchers.IO) { SurveyTaskStore.get(context).observationTask()?.id }
-                event("speed_start", "测速开始", "${server.protocol.name} · 默认网络路由 · $count 次")
-                for (index in 1..count) {
-                    status = if (count == 1) "正在测速" else "正在进行第 $index / $count 次测速"
-                    sample = null
-                    result = null
-                    values = emptyList()
-                    val reading = SpeedTransport(server).use { client ->
-                        val report: (SpeedSample) -> Unit = {
-                            sample = it
-                            values = (values + it.bitsPerSecond).takeLast(120)
-                        }
-                        if (!isUpload) client.download(requireNotNull(duration), connections, report)
-                        else if (timed) client.uploadFor(requireNotNull(duration), requireNotNull(uploadSize) * 1_000_000L,
-                            connections, report)
-                        else client.upload(requireNotNull(uploadSize) * 1_000_000L, connections, report)
-                    }
-                    result = reading
-                    records = withContext(Dispatchers.IO) {
-                        db.insert(SpeedTestRecord().apply {
-                            this.taskId = taskId
-                            time = System.currentTimeMillis()
-                            serverType = server.protocol.name
-                            serverUrl = endpoint.substringBefore('?')
-                            if (isUpload) uploadSpeed = reading.average else downloadSpeed = reading.average
-                            dataSize = reading.bytes
-                            this.duration = reading.seconds.roundToInt().coerceAtLeast(1)
-                            isContinuous = count > 1
-                        })
-                        db.getRecent(15)
-                    }
-                    event("speed_result", "测速完成（第 $index 次）",
-                        "${if (isUpload) "上传" else "下载"} · ${formatRate(reading.average)} · ${formatTraffic(reading.bytes)} · 默认网络路由")
-                    if (index < count) {
-                        status = "已完成 $index / $count 次 · $wait 秒后继续"
-                        delay(wait * 1_000L)
-                    }
-                }
-                status = "测速完成"
-            } catch (cancelled: CancellationException) {
-                status = "已停止"
-                withContext(NonCancellable) { runCatching { event("speed_cancel", "测速取消") } }
-                throw cancelled
-            } catch (error: Exception) {
-                status = speedError(error)
-                sample = null
-                runCatching { event("speed_error", "测速失败", status) }
-            } finally {
-                test = null
-            }
-        }
+        val request = SpeedRunRequest(server, isUpload, timed, duration, uploadSize, connections, count, wait)
+        val config = server
+        val connectionCount = streams
+        // Persist now so coming back to this screen mid-run shows the server being tested.
+        scope.launch(Dispatchers.IO) { runCatching { profiles.saveCurrent(config, connectionCount) } }
+        SpeedTestService.start(context, request)?.let { message = it }
     }
 
     val colors = MaterialTheme.colorScheme
@@ -325,7 +287,7 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             ) {
                 item("measurement") {
                     SpeedPanel(
-                        title = if (test != null || result != null) {
+                        title = if (running || result != null) {
                             if (measureUpload) "上传速度" else "下载速度"
                         } else if (isUpload) "上传测速" else "下载测速",
                         icon = R.drawable.ic_speed_test,
@@ -340,7 +302,7 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                             }
                         },
                     ) {
-                        val value = result?.average ?: if (test != null) sample?.bitsPerSecond else null
+                        val value = result?.average ?: if (running) sample?.bitsPerSecond else null
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.Bottom,
@@ -356,20 +318,20 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                         }
                         Text(status, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         if (values.size >= 2) SpeedPlot(values)
-                        if (test != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
                         HorizontalDivider(color = DashboardCardDefaults.outlineVariant())
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             SpeedStat("峰值", (result?.peak ?: values.maxOrNull())?.let(::formatRate) ?: "—", Modifier.weight(1f))
-                            SpeedStat("流量", (result?.bytes ?: if (test != null) sample?.bytes else null)
+                            SpeedStat("流量", (result?.bytes ?: if (running) sample?.bytes else null)
                                 ?.let(::formatTraffic) ?: "—", Modifier.weight(1f))
                         }
                         Button(
-                            onClick = { if (test == null) start() else { status = "正在停止"; test?.cancel() } },
+                            onClick = { if (!running) start() else SpeedTestService.stop(context) },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-                            enabled = loaded && helper == null,
-                            colors = if (test != null) ButtonDefaults.buttonColors(containerColor = colors.error)
+                            enabled = loaded && helper == null && run.phase != SpeedRunPhase.Stopping,
+                            colors = if (running) ButtonDefaults.buttonColors(containerColor = colors.error)
                                 else ButtonDefaults.buttonColors(),
-                        ) { Text(if (test != null) "停止测速" else "开始测速") }
+                        ) { Text(if (running) "停止测速" else "开始测速") }
                     }
                 }
                 item("server") {
@@ -708,11 +670,11 @@ private fun SpeedPlot(values: List<Long>) {
     }
 }
 
-private fun formatRateValue(bits: Long) = String.format(Locale.getDefault(), "%.1f", bits / 1_000_000.0)
+internal fun formatRateValue(bits: Long) = String.format(Locale.getDefault(), "%.1f", bits / 1_000_000.0)
 
-private fun formatRate(bits: Long) = "${formatRateValue(bits)} Mbps"
+internal fun formatRate(bits: Long) = "${formatRateValue(bits)} Mbps"
 
-private fun formatTraffic(bytes: Long): String = when {
+internal fun formatTraffic(bytes: Long): String = when {
     bytes >= 1_000_000_000 -> String.format(Locale.getDefault(), "%.2f GB", bytes / 1_000_000_000.0)
     bytes >= 1_000_000 -> String.format(Locale.getDefault(), "%.1f MB", bytes / 1_000_000.0)
     else -> String.format(Locale.getDefault(), "%.0f KB", bytes / 1_000.0)
