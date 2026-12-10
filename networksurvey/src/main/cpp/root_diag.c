@@ -6909,8 +6909,6 @@ static int g_dci_setver_rc = -1;   /* diag_dci_set_version(1) result: -1 not que
 static int g_dci_client_rc = -1, g_dci_support_rc = -1, g_dci_stream_rc = -1, g_dci_stream_per_client;
 static int g_dci_client_id = -1, g_dci_support_mask = -1;
 static int g_diag_lifecycle_rc = -999;
-static int g_diag_router_restart_rc = -999;
-static const char *g_diag_router_service; /* NULL until a restart was considered; "none" when absent */
 static int g_dci_reregister_rc = -999;
 static unsigned g_dci_client_generation;
 static int g_dci_reregister_pending;
@@ -6985,8 +6983,6 @@ static void emit_status_locked(const char *state, int rc) {
     if (g_dci_init_rc >= 0) jb_i(&j, "dci_init_rc", g_dci_init_rc);
     if (g_dci_init_errno) jb_i(&j, "dci_init_errno", g_dci_init_errno);
     if (g_diag_lifecycle_rc != -999) jb_i(&j, "diag_lifecycle_rc", g_diag_lifecycle_rc);
-    if (g_diag_router_restart_rc != -999) jb_i(&j, "diag_router_restart_rc", g_diag_router_restart_rc);
-    if (g_diag_router_service) jb_add(&j, ",\"diag_router_service\":\"%s\"", g_diag_router_service);
     if (g_dci_reregister_rc != -999) jb_i(&j, "dci_reregister_rc", g_dci_reregister_rc);
     jb_i(&j, "dci_client_generation", (int)g_dci_client_generation);
     if (g_dci_client_rc >= 0) jb_i(&j, "dci_client_rc", g_dci_client_rc);
@@ -7536,74 +7532,14 @@ static void dci_resubscribe_open(void) {
     pthread_mutex_unlock(&g_mu);
 }
 
-static int run_diag_router_restart_command(const char *service) {
-    pid_t pid = fork();
-    if (pid < 0) return -errno;
-    if (pid == 0) {
-        int null_fd = open("/dev/null", O_WRONLY);
-        if (null_fd >= 0) {
-            dup2(null_fd, STDOUT_FILENO);
-            dup2(null_fd, STDERR_FILENO);
-            close(null_fd);
-        }
-        execl("/system/bin/setprop", "setprop", "ctl.restart", service, (char *)NULL);
-        _exit(127);
-    }
-    int status = 0;
-    pid_t waited;
-    do {
-        waited = waitpid(pid, &status, 0);
-    } while (waited < 0 && errno == EINTR);
-    if (waited < 0) return -errno;
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -EIO;
-}
-
-/* `setprop ctl.restart X` exits 0 even when init has no service X, so a phone
- * without a userspace diag-router (kernel /dev/diag) used to look restarted and
- * the collector stopped itself for nothing (#97). init publishes init.svc.<name>
- * for every service it knows; restart only a service that exists. */
-static const char *diag_router_service_name(void) {
-#ifdef __ANDROID__
-    static const char *const services[] = { "vendor.diag-router", "diag-router" };
-    for (size_t i = 0; i < sizeof(services) / sizeof(services[0]); i++) {
-        char key[PROP_NAME_MAX], value[PROP_VALUE_MAX];
-        snprintf(key, sizeof(key), "init.svc.%s", services[i]);
-        if (__system_property_get(key, value) > 0) return services[i];
-    }
-    return NULL;
-#else
-    return "vendor.diag-router";
-#endif
-}
-
-static int restart_vendor_diag_router(void) {
-    const char *marker = "/data/local/tmp/.wireless-root-diag.router-restart";
-    const char *service = diag_router_service_name();
-    pthread_mutex_lock(&g_mu);
-    g_diag_router_service = service ? service : "none";
-    pthread_mutex_unlock(&g_mu);
-    if (!service) return -ENOENT;
-    struct stat info;
-    if (stat(marker, &info) == 0) {
-        time_t now = time(NULL);
-        if (info.st_mtime > 0 && now >= info.st_mtime && now - info.st_mtime < 45) return 1;
-    }
-    int rc = run_diag_router_restart_command(service);
-    if (rc == 0) {
-        int fd = open(marker, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-        if (fd >= 0) {
-            char stamp[32];
-            int len = snprintf(stamp, sizeof(stamp), "%lld\n", (long long)time(NULL));
-            if (len > 0) write(fd, stamp, (size_t)len);
-            close(fd);
-        }
-    }
-    return rc;
-}
-
-/* With no router to restart, drop and re-register this process's DCI client
- * in place instead of restarting the whole collector. Mask worker only; the
- * caller re-enables the masks on the new client. */
+/* Drop and re-register this process's DCI client in place instead of
+ * restarting the whole collector. Mask worker only; the caller re-enables the
+ * masks on the new client.
+ *
+ * Recovery never restarts diag-router (`setprop ctl.restart`) on its own
+ * any more (#113): that restart is now a manual button in Settings, so a
+ * collector that stops receiving packets (for example while QXDM owns DIAG
+ * over USB) cannot take the modem's DIAG service down by itself. */
 static int dci_reregister_client(void) {
     if (!p_reg || !p_rel || (!p_stream && !p_stream_proc)) return -2;
     int locked = pthread_mutex_trylock(&g_dci_client_mu);
@@ -7659,25 +7595,15 @@ static void dci_resubscribe_base(int attempt) {
     unsigned long callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
     if (callbacks) g_dci_reregister_pending = 0;
     int reregistered = 0;
-    if (diag_router_restart_allowed(attempt, callbacks, atomic_load(&g_dci_channel))) {
-        g_diag_router_restart_rc = restart_vendor_diag_router();
-        elog("vendor.diag-router restart -> %d", g_diag_router_restart_rc);
-        if (g_diag_router_restart_rc == 0) {
-            pthread_mutex_lock(&g_mu);
-            emit_status_locked("restarting", 7);
-            pthread_mutex_unlock(&g_mu);
-            g_stop = 1;
-            return;
-        }
-        if (g_diag_router_restart_rc == -ENOENT) g_dci_reregister_pending = 1;
-    }
+    if (diag_client_rebuild_allowed(attempt, callbacks, atomic_load(&g_dci_channel)))
+        g_dci_reregister_pending = 1;
     if (g_dci_reregister_pending && !callbacks && !g_stop &&
         atomic_load(&g_dci_channel) != DIAG_CHANNEL_CLOSED) {
         int reregister_rc = dci_reregister_client();
         pthread_mutex_lock(&g_mu);
         g_dci_reregister_rc = reregister_rc;
         pthread_mutex_unlock(&g_mu);
-        elog("no diag-router service; re-register DCI client -> %d", reregister_rc);
+        elog("recovery: re-register DCI client -> %d", reregister_rc);
         if (reregister_rc != -EBUSY) g_dci_reregister_pending = 0;
         if (reregister_rc != DCI_OK && reregister_rc != -EBUSY) {
             /* No usable client: let the app start a fresh collector. */

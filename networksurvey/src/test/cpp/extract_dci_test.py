@@ -23,7 +23,7 @@ blocks = {
     "health": block("static pthread_mutex_t g_health_mu", "static void dci_health_start("),
     "drain": block("static int dci_drain_notifications(", "static int recording_open("),
     "event": block("static void on_event(", "static void emit_serving_locked("),
-    "reopen": block("static void dci_resubscribe_open(", "static int run_diag_router_restart_command("),
+    "reopen": block("static void dci_resubscribe_open(", "static int dci_reregister_client("),
     "recover": block("static void dci_resubscribe_base(", "static void dci_stop("),
 }
 for name, content in blocks.items():

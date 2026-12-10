@@ -196,9 +196,8 @@ static void dci_enable_optional_live(void) { optional_calls++; }
 static void dci_enable_nr_bootstrap(void) { nr_bootstrap_calls++; }
 #include "diag_dci_reopen_under_test.inc"
 
-static int g_diag_router_restart_rc, restart_calls, restart_result, restarting_status;
+static int restarting_status;
 static int g_event_subscribe_rc, g_events_accepted;
-static int restart_vendor_diag_router(void) { restart_calls++; return restart_result; }
 static int g_dci_reregister_rc, g_dci_reregister_pending, reregister_calls, reregister_result = DCI_OK;
 static int dci_reregister_client(void) { reregister_calls++; return reregister_result; }
 static void elog(const char *format, ...) { (void)format; }
@@ -310,83 +309,77 @@ DCI_EXPORT int test_diag_dci(void) {
     health_once();
     CHECK(contains(emitted[0], "\"delta_valid\":false") && !atomic_load(&g_health_query_at));
 
-    /* A confirmed closed modem must not trigger the shared router restart,
-     * even after the bounded CLOSED grace period has expired. */
+    /* #113: recovery never restarts diag-router by itself. A confirmed closed
+     * modem is not rebuilt either, even after the CLOSED grace period. */
     g_health_started = 1;
     g_health_pending = 0;
     int previous_base_calls = base_calls;
+    int previous_register = reregister_calls;
+    int previous_restarting = restarting_status;
     atomic_store(&g_dci_channel, DIAG_CHANNEL_CLOSED);
     emitted_count = 0;
     dci_resubscribe_base(1);
-    CHECK(!restart_calls && base_calls == previous_base_calls + 1 && !g_stop);
+    CHECK(reregister_calls == previous_register && base_calls == previous_base_calls + 1 && !g_stop);
     CHECK(contains(emitted[0], "\"channel\":\"closed\""));
     CHECK(g_health_pending == (DCI_HEALTH_BEFORE_RECOVERY | DCI_HEALTH_AFTER_RECOVERY));
+    /* A silent open channel rebuilds the DCI client in place: the collector
+     * keeps running and the masks are restored, with no router restart. */
     atomic_store(&g_dci_channel, DIAG_CHANNEL_OPEN);
+    emitted_count = 0;
     dci_resubscribe_base(1);
-    CHECK(restart_calls == 1 && restarting_status == 1 && g_stop);
-    CHECK(base_calls == previous_base_calls + 1);
-    g_stop = 0;
-    restart_result = 1; /* restart cooldown: keep the existing base-mask fallback */
+    CHECK(reregister_calls == previous_register + 1 && g_dci_reregister_rc == DCI_OK && !g_stop);
+    CHECK(base_calls == previous_base_calls + 2 && restarting_status == previous_restarting);
+    CHECK(contains(emitted[0], "\"action\":\"reregister\""));
+    /* A completed rebuild is not repeated at attempt 2. */
+    emitted_count = 0;
+    dci_resubscribe_base(2);
+    CHECK(reregister_calls == previous_register + 1 && base_calls == previous_base_calls + 3);
+    CHECK(contains(emitted[0], "\"action\":\"resubscribe\""));
+    /* An unknown channel state is treated like an open one. */
     atomic_store(&g_dci_channel, DIAG_CHANNEL_UNKNOWN);
     dci_resubscribe_base(1);
-    CHECK(restart_calls == 2 && base_calls == previous_base_calls + 2 && !g_stop);
-    dci_resubscribe_base(2);
-    CHECK(restart_calls == 2 && base_calls == previous_base_calls + 3);
+    CHECK(reregister_calls == previous_register + 2 && !g_stop && base_calls == previous_base_calls + 4);
     /* Replay the OnePlus log: received LTE traffic, then eight quiet seconds
      * during NR registration. Keep this client alive and restore every live scope. */
     atomic_store(&g_dci_callbacks, 1581);
     atomic_store(&g_diag_recovery_callbacks, 1581);
-    restart_result = 0;
     int previous_details = details_calls, previous_optional = optional_calls;
     previous_base_calls = base_calls;
+    previous_register = reregister_calls;
     emitted_count = 0;
     atomic_store(&g_dci_channel, DIAG_CHANNEL_OPEN);
     dci_resubscribe_base(1);
-    CHECK(restart_calls == 2 && !g_stop && base_calls == previous_base_calls + 1);
+    CHECK(reregister_calls == previous_register && !g_stop && base_calls == previous_base_calls + 1);
     CHECK(details_calls == previous_details + 1 && optional_calls == previous_optional + 1);
     CHECK(contains(emitted[0], "\"action\":\"resubscribe\"") &&
           contains(emitted[0], "\"callbacks\":1581"));
     atomic_store(&g_dci_channel, DIAG_CHANNEL_UNKNOWN);
     dci_resubscribe_base(2);
-    CHECK(restart_calls == 2 && !g_stop && base_calls == previous_base_calls + 2);
-    /* #97: no diag-router service (kernel /dev/diag). Re-register the DCI client
-     * in place and restore the masks instead of stopping the collector. */
+    CHECK(reregister_calls == previous_register && !g_stop && base_calls == previous_base_calls + 2);
+    /* A failed re-registration hands over to a fresh collector process
+     * (status "restarting" rc 7); the modem and the router are left alone. */
     atomic_store(&g_dci_callbacks, 0);
     atomic_store(&g_diag_recovery_callbacks, 0);
-    restart_result = -ENOENT;
-    previous_base_calls = base_calls;
-    int previous_restarting = restarting_status;
-    emitted_count = 0;
-    dci_resubscribe_base(1);
-    CHECK(reregister_calls == 1 && g_dci_reregister_rc == DCI_OK && !g_stop);
-    CHECK(base_calls == previous_base_calls + 1 && restarting_status == previous_restarting);
-    CHECK(contains(emitted[0], "\"action\":\"reregister\""));
-    /* A completed rebuild is not repeated at attempt 2. */
-    emitted_count = 0;
-    dci_resubscribe_base(2);
-    CHECK(reregister_calls == 1 && base_calls == previous_base_calls + 2);
-    CHECK(contains(emitted[0], "\"action\":\"resubscribe\""));
-    /* A failed re-registration hands over to a fresh collector. */
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_OPEN);
     reregister_result = 1001 + 1;
     previous_base_calls = base_calls;
+    previous_restarting = restarting_status;
     dci_resubscribe_base(1);
-    CHECK(reregister_calls == 2 && g_stop && restarting_status == previous_restarting + 1);
+    CHECK(reregister_calls == previous_register + 1 && g_stop && restarting_status == previous_restarting + 1);
     CHECK(base_calls == previous_base_calls);
     g_stop = 0;
     /* An in-flight health query defers rebuilding without stopping or waiting. */
     reregister_result = -EBUSY;
     previous_base_calls = base_calls;
-    int previous_register = reregister_calls;
+    previous_register = reregister_calls;
     dci_resubscribe_base(1);
     CHECK(!g_stop && g_dci_reregister_pending && reregister_calls == previous_register + 1);
     CHECK(base_calls == previous_base_calls + 1);
-    /* The second attempt can finish that deferred rebuild without router restart. */
+    /* The second attempt finishes that deferred rebuild. */
     reregister_result = DCI_OK;
-    int previous_restart = restart_calls;
     dci_resubscribe_base(2);
     CHECK(!g_stop && !g_dci_reregister_pending && reregister_calls == previous_register + 2);
-    CHECK(restart_calls == previous_restart && base_calls == previous_base_calls + 2);
-    restart_result = 0;
+    CHECK(base_calls == previous_base_calls + 2);
     atomic_store(&g_dci_callbacks, 1581);
     atomic_store(&g_diag_recovery_callbacks, 1581);
     int previous_nr_bootstrap = nr_bootstrap_calls;

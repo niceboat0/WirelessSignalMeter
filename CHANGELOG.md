@@ -28,6 +28,9 @@
 - 录制队列丢包（dropped_records）显示到录制状态、悬浮窗和应用内任务面板。没有 Root DIAG 时，开始测试对话框默认选 CSV。测试计划不再强校验已废弃的分卷大小和时长字段。清理无用代码和资源：未使用的 SurveyTaskBar、RecordingChoice，以及 road_*、tool_road_coverage_title、tool_data_replay_title、diag_overlay_need_permission / show_* 等字符串；「数据管理」「分卷」、悬浮窗「停止」等硬编码中文补上英文资源。
 - 修复部分高通机型（如 realme GT RMX2202）在 LTE 连接态下信号页物理层参数消失、回落到 Android 数据的问题（#119）。原因是连接态唯一的服务小区测量来源 0xB193 在这类基带上是 v48/v50 子包，其字段偏移尚未定标，每个小区都被物理范围检查丢弃；空闲态的 0xB17F 只在飞行模式开关后、RRC 建立前的几秒内上报，所以表现为“开关飞行模式后约 10 秒正常，随后消失”。现在连接态改用与 MobileInsight v4 定义交叉核对的 0xB179 服务小区滤波 RSRP / RSRQ 作为后备（仅使用载波索引为 0 且 PCI / EARFCN 与已知服务小区匹配的包；B193 / B17F 有 2 秒内的新读数时仍以它们为准）。未经核实的 v56 不用于服务信号；B179 没有 RSSI / SINR 时清空旧读数。此字段尚未用该设备的原始 B179 帧直接验证。B193 v48/v50 首帧会以完整字节写入诊断导出，供后续定标。
 
+- 设置 › 诊断 新增「高通 USB DIAG 口」开关（#113）：root 下一键执行 `setprop sys.usb.config diag,serial_cdev,rmnet,adb`（设备不接受时改用 `diag,adb`），并读 `sys.usb.state` 确认，供电脑 QXDM 连接；关闭时恢复开启前的 USB 配置。开启期间 App 暂停自身 DIAG 采集，关闭后自动恢复。非高通或无 root 时给出提示。
+- DIAG 自动恢复不再自动重启 diag-router（「重启基带」）：采集无数据时只在进程内重建 DCI 客户端并重发掩码，重建失败才重启采集进程。重启改为 设置 › 诊断 里的「重启基带」按钮，确认后以 root 执行原先自动恢复使用的 `setprop ctl.restart` 命令。
+
 ## 1.2.0 · 2026-11-17
 
 - 加入 Root DIAG 信令详情和 QMDL 录制、导出功能。滚动浏览信令历史时停止自动跟随。
