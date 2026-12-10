@@ -30,8 +30,15 @@ internal class SurveyTaskStore private constructor(context: Context) :
     private var activeMission: String? = null
 
     init {
+        // A standalone recording interrupted by process death is closed, never resumed as the active task.
+        runCatching {
+            writableDatabase.execSQL("UPDATE survey_task SET ended_at=? WHERE ended_at IS NULL AND execution_plan_id=?",
+                arrayOf<Any>(System.currentTimeMillis(), STANDALONE_RECORDING_MARKER))
+        }.onFailure { timber.log.Timber.w(it, "Could not close interrupted standalone recordings") }
         readableDatabase.rawQuery(
-            "SELECT id,name,started_at,started_elapsed_ms,clock_id,need_log FROM survey_task WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1", null,
+            "SELECT id,name,started_at,started_elapsed_ms,clock_id,need_log FROM survey_task WHERE ended_at IS NULL " +
+                "AND (execution_plan_id IS NULL OR execution_plan_id != ?) ORDER BY started_at DESC LIMIT 1",
+            arrayOf(STANDALONE_RECORDING_MARKER),
         ).use { if (it.moveToFirst()) activeState.value = SurveyTask(it.getString(0), it.getString(1), it.getLong(2),
             startedElapsedMs = it.getLong(3), clockId = it.getString(4), needLog = it.getInt(5) != 0) }
         activeState.value?.let { active ->
@@ -166,6 +173,47 @@ internal class SurveyTaskStore private constructor(context: Context) :
         if (failures.isNotEmpty()) throw java.io.IOException("任务日志或位置数据未完整保存", failures.first()).apply {
             failures.drop(1).forEach(::addSuppressed)
         }
+    }
+
+    /**
+     * A QMDL/DLF recording started without a task gets its own task row, so data
+     * management can list, export and delete it like any other dataset. It never
+     * becomes the active task (no map track, CSV or task UI); [closeRecordingTask] ends it.
+     */
+    @Synchronized fun createRecordingTask(name: String, recordingFormat: String): SurveyTask {
+        val now = System.currentTimeMillis()
+        val task = SurveyTask(UUID.randomUUID().toString(), name.trim().take(80), now,
+            startedElapsedMs = SystemClock.elapsedRealtime(), clockId = CLOCK_ID, needLog = true)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertOrThrow("survey_task", null, ContentValues().apply {
+                put("id", task.id); put("name", task.name); put("started_at", now)
+                put("started_elapsed_ms", task.startedElapsedMs); put("clock_id", task.clockId)
+                put("need_log", 1)
+                put("execution_plan_id", STANDALONE_RECORDING_MARKER)
+            })
+            insertEvent(db, lifecycle(task, now, "task_start", "录制开始"))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        runCatching { rememberSurveyRecordingFormat(appContext, task.id, recordingFormat) }
+        revisionState.value++
+        return task
+    }
+
+    /** Ends a standalone recording task; a no-op for any other task or one already ended. */
+    @Synchronized fun closeRecordingTask(taskId: String) {
+        val task = task(taskId) ?: return
+        val now = System.currentTimeMillis()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val updated = db.update("survey_task", ContentValues().apply { put("ended_at", now) },
+                "id=? AND ended_at IS NULL AND execution_plan_id=?", arrayOf(taskId, STANDALONE_RECORDING_MARKER))
+            if (updated > 0) insertEvent(db, lifecycle(task, now, "task_end", "录制结束"))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        revisionState.value++
     }
 
     /** Permanently remove a completed task and its timeline rows. */
@@ -307,6 +355,8 @@ internal class SurveyTaskStore private constructor(context: Context) :
 
     companion object {
         const val EVENT_LIMIT = 10_000
+        /** execution_plan_id of a task row that only owns a recording started without a task. */
+        const val STANDALONE_RECORDING_MARKER = "standalone-recording"
         val CLOCK_ID: String = UUID.randomUUID().toString()
         @JvmStatic fun peekActiveTaskId(): String? = instance?.active?.value?.id
         @JvmStatic fun clockId(): String = CLOCK_ID

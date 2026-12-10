@@ -408,6 +408,8 @@ class RootDiagViewModel internal constructor(
     private var qmdlAutoStartBlockedTask: String? = null
     private var recordingFormat = DiagLogFormat.Qmdl
     private var resumeRecordingTask: String? = null
+    /* Task row owning a recording started without a task; null when none is open. */
+    private var standaloneRecordingTaskId: String? = null
     private var resumeRecordingFormat = DiagLogFormat.Qmdl
     private var pendingExport: RecordingExportPlan? = null
     private val qmdlState = MutableStateFlow(QmdlState())
@@ -600,15 +602,48 @@ class RootDiagViewModel internal constructor(
     internal fun startQmdl(format: DiagLogFormat = DiagLogFormat.Qmdl,
                            policy: com.craxiom.networksurvey.db.RecordingVolumePolicy? = null) {
         recordingFormat = format
-        activeTask?.id?.let { id ->
-            runCatching { rememberSurveyRecordingFormat(app, id, format.name) }
-            if (policy != null) runCatching { com.craxiom.networksurvey.db.rememberVolumePolicy(app, id, policy) }
+        val task = activeTask
+        if (task != null) {
+            runCatching { rememberSurveyRecordingFormat(app, task.id, format.name) }
+            if (policy != null) runCatching { com.craxiom.networksurvey.db.rememberVolumePolicy(app, task.id, policy) }
+            requestQmdlStart(manual = true)
+            return
         }
-        requestQmdlStart(manual = true)
+        // No task: the recording gets its own task row so data management can list, export and delete it.
+        if (standaloneRecordingTaskId != null || qmdlState.value.phase != QmdlPhase.Idle) return
+        viewModelScope.launch {
+            val created = withContext(captureIo) {
+                runCatching {
+                    SurveyTaskStore.get(app).createRecordingTask(
+                        DiagRecordingPolicy.standaloneRecordingName(System.currentTimeMillis(), format), format.name).id
+                }.onFailure { timber.log.Timber.w(it, "Could not create standalone recording task") }.getOrNull()
+            } ?: return@launch
+            standaloneRecordingTaskId = created
+            requestQmdlStart(manual = true)
+            if (qmdlTaskId != created) {
+                // The recording did not start; leave no empty dataset behind.
+                standaloneRecordingTaskId = null
+                discardStandaloneRecordingTask(created)
+            }
+        }
+    }
+
+    private suspend fun closeStandaloneRecordingTask(taskId: String) = withContext(captureIo + NonCancellable) {
+        runCatching { SurveyTaskStore.get(app).closeRecordingTask(taskId) }
+            .onFailure { timber.log.Timber.w(it, "Could not close standalone recording task") }
+    }
+
+    private suspend fun discardStandaloneRecordingTask(taskId: String) = withContext(captureIo + NonCancellable) {
+        runCatching {
+            val store = SurveyTaskStore.get(app)
+            store.closeRecordingTask(taskId)
+            store.deleteFinished(taskId)
+        }.onFailure { timber.log.Timber.w(it, "Could not discard standalone recording task") }
     }
 
     private fun eligibleQmdlTask(): String? =
-        DiagRecordingPolicy.recordingTaskId(currentMode(), activeTask, manual = true, blockedTaskId = null)
+        DiagRecordingPolicy.recordingTaskId(currentMode(), activeTask, manual = true, blockedTaskId = null,
+            standaloneTaskId = standaloneRecordingTaskId)
 
     private fun requestQmdlStart(manual: Boolean) {
         if (!manual) {
@@ -620,8 +655,8 @@ class RootDiagViewModel internal constructor(
             ) ?: return
             recordingFormat = chosen
         }
-        val taskId = DiagRecordingPolicy.recordingTaskId(currentMode(), activeTask, manual, qmdlAutoStartBlockedTask)
-            ?: return
+        val taskId = DiagRecordingPolicy.recordingTaskId(currentMode(), activeTask, manual, qmdlAutoStartBlockedTask,
+            standaloneRecordingTaskId) ?: return
         if (capture?.isStopping != false || signalState.value.status != RootDiagStatus.Running ||
             qmdlState.value.phase != QmdlPhase.Idle || qmdlState.value.recovering || qmdlExport.value != null) return
         qmdlTaskId = taskId
@@ -803,12 +838,18 @@ class RootDiagViewModel internal constructor(
         }
         if (saved.first in setOf(QmdlResult.Empty, QmdlResult.Limited, QmdlResult.Error)) blockQmdlAutoStart()
         qmdlTaskId?.let { completedTaskRecording = it to saved.first }
+        val finishedTask = qmdlTaskId
         qmdlTaskId = null
         qmdlState.value = qmdlState.value.copy(
             phase = QmdlPhase.Idle, result = saved.first, hasRecording = saved.second.isNotEmpty(),
             segments = saved.second.size, recovering = false, bytes = saved.third,
             fileOpen = false,
         )
+        val standalone = standaloneRecordingTaskId
+        if (standalone != null && (finishedTask == null || finishedTask == standalone)) {
+            standaloneRecordingTaskId = null
+            closeStandaloneRecordingTask(standalone)
+        }
     }
 
     internal fun prepareRecordingExport(stamp: String, taskId: String? = null, onReady: (String) -> Unit) {

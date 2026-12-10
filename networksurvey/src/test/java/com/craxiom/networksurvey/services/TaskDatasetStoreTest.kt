@@ -104,4 +104,37 @@ class TaskDatasetStoreTest {
             assertEquals(raw, packageData.files["raw/qmdl/sessions/${session.name}/part-000001.qmdl"])
         }
     }
+
+    @Test fun standaloneRecordingIsItsOwnListedExportableAndDeletableDataset() {
+        val tasks = SurveyTaskStore.get(app)
+        val first = tasks.createRecordingTask("手动录制 QMDL 12-10 18:00:00", "Qmdl")
+        val second = tasks.createRecordingTask("手动录制 QMDL 12-10 18:05:00", "Qmdl")
+        assertNotEquals(first.id, second.id)
+        // Never the active task, so no map track / CSV / task UI follows it.
+        assertNull(tasks.active.value)
+        assertTrue(TaskDatasetStore.list(app).none { it.task.id == first.id })
+        val root = File(app.noBackupFilesDir, "qmdl").apply { mkdirs() }
+        val directory = File(root, "sessions/" + "2".repeat(32)).apply { mkdirs() }
+        File(directory, "session.json").writeText(JSONObject().put("task_id", first.id).toString())
+        val part = File(directory, "part-000001.qmdl").apply { writeText("raw") }
+        tasks.closeRecordingTask(first.id)
+        tasks.closeRecordingTask(second.id)
+        assertNotNull(tasks.task(first.id)!!.endedAt)
+        val listed = TaskDatasetStore.list(app).single { it.task.id == first.id }
+        assertEquals("Qmdl", listed.format)
+        assertEquals(listOf(part.absolutePath), TaskDatasetStore.recordingFiles(app, first.id).map { it.absolutePath })
+        TaskDatasetStore.delete(app, first.id)
+        assertNull(tasks.task(first.id))
+        assertFalse(part.exists())
+        assertNotNull(tasks.task(second.id))
+    }
+
+    @Test fun interruptedStandaloneRecordingIsClosedNotResumedAsActiveTask() {
+        val tasks = SurveyTaskStore.get(app)
+        val open = tasks.createRecordingTask("手动录制", "Qmdl")
+        resetStores()
+        val reopened = SurveyTaskStore.get(app)
+        assertNull(reopened.active.value)
+        assertNotNull(reopened.task(open.id)!!.endedAt)
+    }
 }

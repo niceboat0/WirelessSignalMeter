@@ -28,18 +28,25 @@ internal object DiagRecordingPolicy {
 
     fun shouldRecord(mode: Mode): Boolean = mode == Mode.TaskRecording
 
-    fun recordingTaskId(mode: Mode, task: SurveyTask?, manual: Boolean, blockedTaskId: String?): String? {
+    fun recordingTaskId(mode: Mode, task: SurveyTask?, manual: Boolean, blockedTaskId: String?,
+                        standaloneTaskId: String? = null): String? {
         if (manual) {
             // A raw recording is a live collector session, not a test-task side effect.
-            // Keep a stable synthetic owner when the user starts recording without a task.
-            return if (shouldListen(mode)) task?.id ?: MANUAL_RECORDING_TASK_ID else null
+            // Without a task it is owned by its own standalone task row (a fresh ID per recording).
+            return if (shouldListen(mode)) task?.id ?: standaloneTaskId else null
         }
         return task?.takeIf {
             shouldRecord(mode) && it.endedAt == null && it.needLog && it.id != blockedTaskId
         }?.id
     }
 
-    const val MANUAL_RECORDING_TASK_ID = "manual-recording"
+    /** Owner ID used by recordings made before standalone recordings had their own task rows. */
+    const val LEGACY_MANUAL_RECORDING_TASK_ID = "manual-recording"
+
+    /** Name of the task row that owns a recording started without a task. */
+    fun standaloneRecordingName(nowMs: Long, format: DiagLogFormat, locale: java.util.Locale = java.util.Locale.getDefault()): String =
+        "手动录制 ${if (format == DiagLogFormat.Dlf) "DLF" else "QMDL"} " +
+            java.text.SimpleDateFormat("MM-dd HH:mm:ss", locale).format(java.util.Date(nowMs))
 
     fun shouldHoldService(mode: Mode): Boolean = shouldListen(mode)
 
