@@ -444,10 +444,12 @@ fun BaiduTowerMapScreen(
         servingParam == null -> "未匹配工参"
         else -> "已匹配服务小区"
     }
-    LaunchedEffect(context) {
-        // Base-station map tracking is always on. The old switch only changed a
-        // preference and made the map look like it was collecting when it was not.
-        MapTrack.setEnabled(context, true)
+    // Map tracking is always on. Entering the page must not bump MapTrack's
+    // generation: that reset the writer's event state and dropped in-flight samples.
+    val signalSource = when {
+        diagServingStation != null -> MapPointSource.Diag.label
+        servingStation != null -> MapPointSource.Android.label
+        else -> null
     }
 
     Scaffold(
@@ -472,6 +474,7 @@ fun BaiduTowerMapScreen(
                 cell = servingParam,
                 linkStatus = linkStatus,
                 pointCount = pointCount,
+                source = signalSource,
                 onOpenCell = {
                     servingParam?.let { param ->
                         selected = param
@@ -719,6 +722,7 @@ private fun MapSignalCard(
     pointCount: Int,
     onOpenCell: () -> Unit,
     modifier: Modifier = Modifier,
+    source: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -738,6 +742,13 @@ private fun MapSignalCard(
                     Surface(shape = CircleShape, color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
                         Text(technology, Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
                             style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (source != null) {
+                    // Which feed the card and the stored track points use right now.
+                    Surface(shape = CircleShape, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
+                        Text(source, Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelSmall)
                     }
                 }
                 Column(

@@ -18,7 +18,9 @@ import com.craxiom.networksurvey.model.ObservedCell
 import com.craxiom.networksurvey.model.ObservedCellEvents
 import com.craxiom.networksurvey.model.ObservedServiceEvents
 import com.craxiom.networksurvey.model.ObservedServiceState
+import com.craxiom.networksurvey.model.StationInfo
 import com.craxiom.networksurvey.services.NetworkSurveyService
+import com.craxiom.networksurvey.ui.rootdiag.DiagMapFeed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -122,6 +124,7 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
             }
         }
         val samples = Channel<Capture>(64)
+        val throttle = MapTickThrottle(500L)
         val tickJob = scope.launch {
             while (isActive) {
                 delay(500L)
@@ -133,9 +136,18 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                     latestPoint = null
                     continue
                 }
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val choice = MapPointSourcePolicy.choose(
+                    diagRunning = DiagMapFeed.running,
+                    diag = DiagMapFeed.servingStation()?.toMapSample(MapPointSource.Diag),
+                    android = point.toAndroidSample(),
+                    nowElapsedMs = nowElapsed,
+                ) ?: continue
+                // Time-throttled and de-duplicated: an unchanged sample is not written again.
+                if (!throttle.shouldWrite(nowElapsed, choice.sample)) continue
                 samples.trySend(
                     Capture.Tick(
-                        point = pointForTick(point),
+                        point = pointForTick(point, choice),
                         generation = MapTrack.currentGeneration,
                         mission = point.missionId,
                     ),
@@ -271,7 +283,8 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
         connection = null
     }
 
-    private fun pointForTick(base: MapPointRecord): MapPointRecord {
+    private fun pointForTick(base: MapPointRecord, choice: MapSampleChoice): MapPointRecord {
+        val sample = choice.sample
         val nowElapsed = SystemClock.elapsedRealtimeNanos()
         val nowWall = System.currentTimeMillis()
         val fix = foregroundFix?.takeIf {
@@ -293,20 +306,33 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
             locationProvider = fix?.provider ?: base.locationProvider
             latitude = fix?.latitude ?: base.latitude
             longitude = fix?.longitude ?: base.longitude
-            rsrp = base.rsrp
-            sinr = base.sinr
-            rsrq = base.rsrq
-            gnbId = base.gnbId
-            cellId = base.cellId
-            sectorId = base.sectorId
-            pci = base.pci
-            earfcn = base.earfcn
-            mcc = base.mcc
-            mnc = base.mnc
-            tac = base.tac
+            rsrp = sample.rsrp
+            sinr = sample.sinr
+            rsrq = sample.rsrq
+            gnbId = sample.gnbId
+            cellId = sample.cellId
+            sectorId = sample.sectorId
+            pci = sample.pci
+            earfcn = sample.earfcn
+            mcc = sample.mcc
+            mnc = sample.mnc
+            tac = sample.tac
             simSlot = base.simSlot
-            netType = base.netType
-            remark = base.remark
+            netType = sample.netType ?: base.netType
+            remark = choice.remark
         }
     }
+
+    /** The Android CellInfo values captured with this base point; elapsedRealtimeMs identifies the sample. */
+    private fun MapPointRecord.toAndroidSample() = MapSignalSample(
+        source = MapPointSource.Android, updatedAtMs = elapsedRealtimeMs, netType = netType,
+        rsrp = rsrp, sinr = sinr, rsrq = rsrq, cellId = cellId, gnbId = gnbId, sectorId = sectorId,
+        pci = pci, earfcn = earfcn, mcc = mcc, mnc = mnc, tac = tac,
+    )
 }
+
+internal fun StationInfo.toMapSample(source: MapPointSource) = MapSignalSample(
+    source = source, updatedAtMs = timestamp, netType = networkType,
+    rsrp = rsrp, sinr = sinr, rsrq = rsrq, cellId = cellId, gnbId = gnbId, sectorId = sectorId,
+    pci = pci, earfcn = earfcn, mcc = mcc, mnc = mnc, tac = tac,
+)

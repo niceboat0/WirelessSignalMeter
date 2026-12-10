@@ -278,6 +278,8 @@ class RootDiagViewModel internal constructor(
 
     init {
         SimSelection.init(application)
+        // The foreground map track stores DIAG serving values from the same snapshot as the signal page.
+        viewModelScope.launch { signalState.collect { DiagMapFeed.publish(it) } }
         viewModelScope.launch {
             combine(SimSelection.target, SimSelection.bindings, simTags) { target, _, tagged ->
                 Triple(target.epoch, SimSelection.diagnosticSim(tagged), tagged)
@@ -300,6 +302,11 @@ class RootDiagViewModel internal constructor(
                     }
                 }
         }
+    }
+
+    override fun onCleared() {
+        DiagMapFeed.publish(null)
+        super.onCleared()
     }
 
     private suspend fun refreshSimBindings(epoch: Long): ModemSimBindings? = simMappingMutex.withLock {
