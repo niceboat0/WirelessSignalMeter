@@ -663,6 +663,7 @@
     <string name="diag_qmdl_empty">没有录到 DIAG 数据包。</string>
     <string name="diag_qmdl_failed">录制失败</string>
     <string name="diag_recording_all_sims">未能确定默认数据卡，本次录制包含所有卡</string>
+    <string name="diag_recording_low_space">剩余空间不足 500 MB，已自动停止录制，已录数据已保留</string>
     <string name="diag_qmdl_exported">已导出原始记录</string>
     <string name="diag_qmdl_exporting">正在导出原始记录 · %1$d%%</string>
     <string name="diag_qmdl_export_failed">原始记录导出失败</string>

@@ -1138,6 +1138,13 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
         }
         val formatName = if (qmdl.format == DiagLogFormat.Dlf) "DLF" else "QMDL"
         val result = qmdl.result
+        if (qmdl.lowSpaceStopped && result != null) {
+            Text(
+                stringResource(R.string.diag_recording_low_space),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         if (qmdl.allSimsFallback && (active || result != null)) {
             Text(
                 stringResource(R.string.diag_recording_all_sims),

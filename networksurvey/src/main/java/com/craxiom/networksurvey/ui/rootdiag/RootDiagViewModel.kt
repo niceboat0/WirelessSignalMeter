@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -230,6 +231,8 @@ internal data class QmdlState(
     val currentSegment: Int = 0,
     /** Dual-SIM recording opened unfiltered because the default data card's modem subscription was unknown. */
     val allSimsFallback: Boolean = false,
+    /** Stopped automatically because free space fell below RecordingSpaceMonitor.THRESHOLD_BYTES. */
+    val lowSpaceStopped: Boolean = false,
 ) {
     val ready: Boolean get() = phase == QmdlPhase.Recording && fileOpen &&
         packets > 0 && persistedBytes > 0 && errorCode == null
@@ -409,6 +412,31 @@ class RootDiagViewModel internal constructor(
     private var pendingExport: RecordingExportPlan? = null
     private val qmdlState = MutableStateFlow(QmdlState())
     internal val qmdl = qmdlState.asStateFlow()
+
+    init {
+        // Free-space guard for the whole recording, checked off the DIAG read loop.
+        viewModelScope.launch {
+            qmdlState.map { it.phase == QmdlPhase.Recording }.distinctUntilChanged().collectLatest { recording ->
+                if (!recording) return@collectLatest
+                RecordingSpaceMonitor(
+                    freeBytes = { withContext(captureIo) { runCatching { recordingDirectory.usableSpace }.getOrNull() } },
+                    onLowSpace = ::stopRecordingForLowSpace,
+                ).run()
+            }
+        }
+    }
+
+    private fun stopRecordingForLowSpace(freeBytes: Long) {
+        if (qmdlState.value.phase != QmdlPhase.Recording) return
+        timber.log.Timber.w("Free space %d bytes below recording threshold; stopping recording", freeBytes)
+        DiagJournal.append(app, JSONObject().put("type", "recording_low_space")
+            .put("t", System.currentTimeMillis()).put("elapsed_ms", SystemClock.elapsedRealtime())
+            .put("clock_id", SurveyTaskStore.CLOCK_ID).put("task_id", qmdlTaskId ?: JSONObject.NULL)
+            .put("free_bytes", freeBytes).put("threshold_bytes", RecordingSpaceMonitor.THRESHOLD_BYTES))
+        qmdlState.value = qmdlState.value.copy(lowSpaceStopped = true)
+        blockQmdlAutoStart()
+        requestQmdlStop()
+    }
     private val qmdlExport = MutableStateFlow<Int?>(null)
     private var lastQmdlStatus: JSONObject? = null
     internal val qmdlExportProgress = qmdlExport.asStateFlow()
@@ -601,7 +629,7 @@ class RootDiagViewModel internal constructor(
         qmdlState.value = qmdlState.value.copy(phase = QmdlPhase.Starting, packets = 0, bytes = 0,
             result = null, errorCode = null, format = recordingFormat, sessionId = null,
             fileOpen = false, persistedBytes = 0, maskDone = false, maskAccepted = 0, maskRejected = 0,
-            currentSegment = 0, allSimsFallback = false)
+            currentSegment = 0, allSimsFallback = false, lowSpaceStopped = false)
     }
 
     internal fun stopQmdl() {
@@ -652,6 +680,7 @@ class RootDiagViewModel internal constructor(
             }
             if (done != true) return "录制收尾超时，已有文件保留，待采集器退出后恢复"
         }
+        if (qmdlState.value.lowSpaceStopped) return "剩余空间不足 500 MB，已自动停止录制，已录数据已保留"
         return when (completedTaskRecording?.takeIf { it.first == taskId }?.second) {
             QmdlResult.Saved -> null
             QmdlResult.Limited -> "录制达到单文件上限"
