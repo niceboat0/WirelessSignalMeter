@@ -176,11 +176,14 @@ fun HomeScreen(
                             ToolsScreen(
                                 bottomPadding = bottomPadding,
                                 onOpenMap = openMap,
+                                onOpenTestPlans = {
+                                    mainNavController.navigate(NavOption.TestPlans.name) { launchSingleTop = true }
+                                },
+                                onOpenDataManagement = {
+                                    mainNavController.navigate(NavOption.DataManagement.name) { launchSingleTop = true }
+                                },
                                 onOpenBandLock = {
                                     mainNavController.navigate(NavOption.BandLock.name) { launchSingleTop = true }
-                                },
-                                onOpenRoadCoverage = {
-                                    mainNavController.navigate(NavOption.RoadCoverage.name) { launchSingleTop = true }
                                 },
                                 onOpenSpeedTest = {
                                     mainNavController.navigate(NavDrawerOption.SpeedTest.name) { launchSingleTop = true }
@@ -255,6 +258,15 @@ private fun HomeTabPage(
 
 @Composable
 private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Boolean, visible: Boolean) {
+    val replay by com.craxiom.networksurvey.services.TaskReplayController.state.collectAsStateWithLifecycle()
+    if (replay.active) {
+        val historicCells = remember { com.craxiom.networksurvey.fragments.model.CellularViewModel() }
+        HomeTabPage(R.string.home_signal) {
+            RootSignalScreen(replay.signal, rootDiag::chartFor, bottomPadding, historicCells, active,
+                replayMode = true)
+        }
+        return
+    }
     var fragment by remember { mutableStateOf<MainCellularFragment?>(null) }
     var simCount by remember { mutableIntStateOf(0) }
     var subscriptionId by remember { mutableStateOf<Int?>(null) }

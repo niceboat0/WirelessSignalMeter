@@ -23,9 +23,10 @@ public static class RecordingNativeTest {
     [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)] public static extern int test_recording_faults();
     [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)] public static extern int test_recording_queue();
     [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)] public static extern int test_recording_time_manual_and_sim_index();
+    [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)] public static extern int test_recording_primary_sim();
 }
 "@
-foreach ($test in 'test_recording_frames', 'test_recording_segments', 'test_recording_faults', 'test_recording_queue', 'test_recording_time_manual_and_sim_index') {
+foreach ($test in 'test_recording_frames', 'test_recording_segments', 'test_recording_faults', 'test_recording_queue', 'test_recording_time_manual_and_sim_index', 'test_recording_primary_sim') {
     $result = [RecordingNativeTest]::$test()
     if ($result) { throw "$test failed at line $result" }
     Write-Output "PASS $test"

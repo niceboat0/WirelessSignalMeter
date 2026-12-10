@@ -165,7 +165,9 @@
     <string name="lock_qmi_diag_fallback_action">Switch to DIAG and retry</string>
     <string name="lock_mode_unconfirmed">The lock settings were acknowledged, but the mode change is unconfirmed. Check the execution log or switch modes manually.</string>
     <string name="lock_and_mode_accepted">The modem acknowledged the lock and mode change. Check the serving cell to confirm the result.</string>
-    <string name="tool_road_coverage_title">Test tasks</string>
+    <string name="tool_road_coverage_title">Data replay</string>
+    <string name="tool_test_plans_title">Test tasks</string>
+    <string name="tool_data_replay_title">Data replay</string>
     <string name="road_import">Import CSV</string>
     <string name="road_reload">Load saved points</string>
     <string name="road_export">Export route</string>
@@ -214,7 +216,7 @@
     <string name="cqt_floor_locked">The base map stays fixed after the first point in this recording.</string>
     <string name="cqt_floor_image_failed">Could not use that image. Choose a PNG or JPEG floor plan.</string>
     <string name="cqt_floor_image_large">That image is too large.</string>
-    <string name="cqt_show_replay">Drive-test replay</string>
+    <string name="cqt_show_replay">Open data replay</string>
     <string name="cqt_show_floor">Floor plan</string>
     <string name="lock_tab_controls">Lock</string>
     <string name="lock_connection">Lock channel</string>
@@ -855,7 +857,7 @@
     <string name="diag_qmdl_start">Start recording</string>
     <string name="diag_qmdl_stop">Stop recording</string>
     <string name="diag_qmdl_export">Export raw logs</string>
-    <string name="diag_qmdl_description">Records raw cellular DIAG packets only while a test task is running. Choose one file format before starting. The default is QMDL. DLF stores the same log items without HDLC framing. Either file contains complete RRC, NAS and possibly SIP messages with identifiers; do not share it. QMDL and DLF do not contain latitude or longitude. A drive test can also write a GPX sidecar, and a CQT test writes floor-plan points in a JSON sidecar. A running task can continue after you leave the app. Recording stops at 128 MB.</string>
+    <string name="diag_qmdl_description">Records raw cellular DIAG packets while the collector is running. Choose one file format before starting. The default is QMDL. DLF stores the same log items without HDLC framing. Either file contains complete RRC, NAS and possibly SIP messages with identifiers; do not share it. QMDL and DLF do not contain latitude or longitude. A drive test can also write a GPX sidecar, and a CQT test writes floor-plan points in a JSON sidecar. A running recording can continue after you leave the app and ends when you press stop.</string>
     <string name="diag_qmdl_format_qmdl">QMDL (HDLC)</string>
     <string name="diag_qmdl_format_dlf">DLF (raw log items)</string>
     <string name="diag_qmdl_export_short">Export logs</string>
@@ -889,9 +891,9 @@
 
     <string name="diag_bg_notification_listening">Listening for modem data</string>
     <string name="diag_bg_stop">Stop modem listening</string>
-    <string name="diag_overlay_title">Collection overlay</string>
-    <string name="diag_overlay_subtitle">Show a small, draggable status window. This needs the system overlay permission; it is not opened automatically.</string>
-    <string name="diag_overlay_need_permission">The overlay stays off until you grant “Display over other apps” in system settings. This app will not open that page by itself.</string>
+    <string name="diag_overlay_title">Collection overlay settings</string>
+    <string name="diag_overlay_subtitle">Configure the overlay fields. Starting a test shows it automatically and needs the system overlay permission.</string>
+    <string name="diag_overlay_need_permission">A test needs overlay permission. Allow “Display over other apps” in system settings, then tap start again.</string>
     <string name="diag_overlay_open_settings">Open system settings</string>
     <string name="diag_overlay_dropped">Decode drops: %1$d</string>
     <string name="diag_overlay_show_rf">Show radio measurements</string>

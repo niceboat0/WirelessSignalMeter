@@ -10,7 +10,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.navigation
 import com.craxiom.networksurvey.ui.acknowledgments.AcknowledgmentsScreen
 import com.craxiom.networksurvey.ui.cellular.baidumap.BaiduTowerMapScreen
-import com.craxiom.networksurvey.ui.cellular.baidumap.RoadCoverageScreen
 import com.craxiom.networksurvey.ui.bandlock.BandLockScreen
 import com.craxiom.networksurvey.ui.bandlock.BandLockViewModel
 import com.craxiom.networksurvey.ui.cellular.model.ServingCellInfo
@@ -18,6 +17,7 @@ import com.craxiom.networksurvey.ui.deviceinfo.DeviceInfoScreen
 import com.craxiom.networksurvey.ui.engparam.EngineeringParamsScreen
 import com.craxiom.networksurvey.ui.speedtest.SpeedTestScreen
 import com.craxiom.networksurvey.ui.tasks.TestPlansScreen
+import com.craxiom.networksurvey.ui.tasks.DataManagementScreen
 import com.craxiom.networksurvey.ui.watchlist.WATCHLIST_ENTRY_ID_KEY
 import com.craxiom.networksurvey.ui.watchlist.WatchlistHistoryDetailScreen
 import com.craxiom.networksurvey.ui.watchlist.WatchlistHistoryDetailViewModel
@@ -101,12 +101,23 @@ fun NavGraphBuilder.mainGraph(
             )
         }
 
-        composable(NavOption.RoadCoverage.name) {
-            RoadCoverageScreen(rootDiag = rootDiag, onBack = { mainNavController.navigateUp() },
-                onTestPlans = { mainNavController.navigate(NavOption.TestPlans.name) })
+        composable(NavOption.DataManagement.name) {
+            DataManagementScreen(
+                onBack = { mainNavController.navigateUp() },
+                onOpenReplay = {
+                    mainNavController.navigate(NavOption.TowerMap.name) { launchSingleTop = true }
+                },
+            )
         }
 
-        composable(NavOption.TestPlans.name) { TestPlansScreen(onBack = { mainNavController.navigateUp() }) }
+        composable(NavOption.TestPlans.name) {
+            TestPlansScreen(
+                onBack = { mainNavController.navigateUp() },
+                onOpenTaskMap = {
+                    mainNavController.navigate(NavOption.TowerMap.name) { launchSingleTop = true }
+                },
+            )
+        }
 
         composable(NavOption.BandLock.name) { entry ->
             val mainEntry = remember(entry) { mainNavController.getBackStackEntry(NavRoutes.MainRoute.name) }
@@ -132,7 +143,7 @@ enum class NavDrawerOption {
 
 enum class NavOption {
     TowerMap,
-    RoadCoverage,
+    DataManagement,
     TestPlans,
     BandLock,
     Signaling,

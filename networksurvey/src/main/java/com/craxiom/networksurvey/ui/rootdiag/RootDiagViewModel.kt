@@ -166,6 +166,7 @@ internal data class RootSignalState(
     val simTagged: Boolean = false,
     val simReception: Map<Int, DiagSimReception> = emptyMap(),
     val subscriptionEpoch: Long = 0,
+    val replayElapsedMs: Long? = null,
 ) {
     fun hasLiveServingCell(protocol: String?, now: Long): Boolean =
         records.any { matchesLiveServing(it, protocol, now) && it.hasLiveSignalMeasurement(now) }
@@ -519,6 +520,14 @@ class RootDiagViewModel internal constructor(
             }
         }
         viewModelScope.launch {
+            RootDiagCollectorService.stopRecordingRequested.collect { requested ->
+                if (requested) {
+                    RootDiagCollectorService.stopRecordingRequested.value = false
+                    stopQmdl()
+                }
+            }
+        }
+        viewModelScope.launch {
             RootDiagCollectorService.state.collect {
                 if (!RootDiagCollectorService.isMaintained && !foreground && capture != null) applyCollectionPolicy()
             }
@@ -591,7 +600,10 @@ class RootDiagViewModel internal constructor(
 
     /** File-open alone is insufficient: require a valid raw record written by this session. */
     internal suspend fun awaitTaskRecording(taskId: String) {
-        val ready = withTimeoutOrNull(20_000) {
+        // Cold starts on newer devices can spend several seconds bringing up the
+        // DIAG helper and modem router. Keep the plan from failing before the
+        // collector has a chance to publish its first persisted packet.
+        val ready = withTimeoutOrNull(45_000) {
             while (true) {
                 check(taskStore?.active?.value?.id == taskId || taskStore == null) { "测试任务已变更" }
                 check(!pausedByUser) { "DIAG 采集已暂停" }
@@ -627,7 +639,11 @@ class RootDiagViewModel internal constructor(
             QmdlResult.Limited -> "录制达到单文件上限"
             QmdlResult.Empty -> "录制没有收到数据"
             QmdlResult.Interrupted -> "录制意外中断，已有数据已保留"
-            QmdlResult.Error -> "录制文件保存失败"
+            QmdlResult.Error -> buildString {
+                append("录制文件保存失败")
+                qmdlState.value.errorCode?.let { append("（错误码 ").append(it).append("）") }
+                if (qmdlState.value.packets == 0L) append("，未收到有效基带数据")
+            }
             null -> null
         }
     }
@@ -688,6 +704,19 @@ class RootDiagViewModel internal constructor(
 
     private fun blockQmdlAutoStart() {
         if (qmdlTaskId != null && qmdlTaskId == activeTask?.id) qmdlAutoStartBlockedTask = qmdlTaskId
+    }
+
+    /**
+     * Raw recording follows Android's default data subscription. Single-SIM
+     * devices keep the legacy untagged behavior; dual-SIM devices require a
+     * verified modem mapping before a recording is opened.
+     */
+    private suspend fun recordingDiagnosticSim(): Int? {
+        val target = SimSelection.target.value
+        if (target.count <= 1) return -1
+        SimSelection.primaryDataDiagnosticSim(simTags.value)?.let { return it }
+        refreshSimBindings(target.epoch)
+        return SimSelection.primaryDataDiagnosticSim(simTags.value)
     }
 
     private fun requestQmdlStop() {
@@ -932,7 +961,21 @@ class RootDiagViewModel internal constructor(
         nrCaObservations.addLast(entry)
     }
 
+    /**
+     * Keep the live decoder multi-SIM, but persist only records belonging to
+     * Android's default data card. Untagged/global records remain diagnostics.
+     */
+    private fun shouldPersistPrimaryData(value: JSONObject): Boolean {
+        val sim = value.diagSim()
+        if (sim !in 1..2) return true
+        val target = SimSelection.target.value
+        if (target.count <= 1) return true
+        val primary = SimSelection.primaryDataDiagnosticSim(simTags.value) ?: return false
+        return sim == primary
+    }
+
     private fun recordDiagnostic(value: JSONObject) {
+        if (!shouldPersistPrimaryData(value)) return
         val type = value.optString("type")
         when (type) {
             "status" -> {
@@ -1408,12 +1451,14 @@ class RootDiagViewModel internal constructor(
         val recording = qmdlState.value.phase == QmdlPhase.Recording || qmdlState.value.phase == QmdlPhase.Starting
         DiagOverlayState.publish(
             DiagOverlaySnapshot(
-                collecting = recording,
+                collecting = status == RootDiagStatus.Running,
                 recording = recording,
                 status = DiagRecordingPolicy.overlayStatus(mode, recording),
                 rat = serving?.optString("rat").orEmpty(),
                 pci = serving?.optInt("pci", -1)?.takeIf { it >= 0 },
+                arfcn = serving?.optInt("arfcn", -1)?.takeIf { it >= 0 },
                 rsrp = serving?.optDouble("rsrp")?.takeIf { it.isFinite() },
+                rsrq = serving?.optDouble("rsrq")?.takeIf { it.isFinite() },
                 sinr = serving?.optDouble("sinr")?.takeIf { it.isFinite() },
                 imsReg = ims.headlineKey,
                 imsRegSource = ims.evidenceSource.orEmpty(),
@@ -1857,7 +1902,8 @@ class RootDiagViewModel internal constructor(
             )
             val timelineEvent = type in setOf("event", "cell_change", "nas_release", "nr_rach", "lte_rach") || isStateChange || completion
             if (timelineEvent) value.put("timeline_event", true)
-            if (tasks != null && task != null && timelineEvent && type != "nr_rach") {
+            val persistPrimary = shouldPersistPrimaryData(value)
+            if (persistPrimary && tasks != null && task != null && timelineEvent && type != "nr_rach") {
                 appendTaskEvent(tasks, task, value, type, messageRat, state, receivedTime, now)
             }
             if (type == "status") {
@@ -1887,7 +1933,7 @@ class RootDiagViewModel internal constructor(
                 if (previous?.first == provider && now - previous.second < 60_000) return
                 providerNotices[provider.name] = provider to now
             }
-            recordDiagnostic(value)
+            if (persistPrimary) recordDiagnostic(value)
             if (contextEpoch != receivedEpoch) return
             // A native serving snapshot can outlive a SIM replacement; wait for a new observation.
             if (type == "serving" && contextChangedAt > 0 &&
@@ -3223,10 +3269,19 @@ class RootDiagViewModel internal constructor(
         private suspend fun prepareQmdl(running: Process) {
             val taskId = qmdlTaskId
             val format = recordingFormat
+            val recordingSim = recordingDiagnosticSim()
+            if (taskId != null && taskId == eligibleQmdlTask() && recordingSim == null) {
+                timber.log.Timber.i("Waiting for default data subscription modem mapping before recording")
+                delay(250)
+                return
+            }
+            val selectedRecordingSim = recordingSim ?: -1
             val prepared = taskId != null && taskId == eligibleQmdlTask() && withContext(captureIo) {
                 runCatching {
                     recordingSession.startSegmented(taskId, format, SurveyTaskStore.CLOCK_ID,
-                        com.craxiom.networksurvey.db.recallVolumePolicy(app, taskId))
+                        com.craxiom.networksurvey.db.recallVolumePolicy(app, taskId),
+                        SurveyTaskStore.get(app).taskMetadata(taskId),
+                        selectedRecordingSim)
                 }.onFailure {
                     timber.log.Timber.w(it, "Could not prepare QMDL file")
                 }.isSuccess
@@ -3308,7 +3363,9 @@ class RootDiagViewModel internal constructor(
                 if (receiveCost > PERFORMANCE_BUDGET_MS) receiveWallOverBudget++
             }
             val archivedTaskId = value.optString("task_id").takeIf { !value.isNull("task_id") && it.isNotBlank() }
-            if (archivedTaskId != null) TaskDiagnosticArchive.append(archivedTaskId, value)
+            if (archivedTaskId != null && shouldPersistPrimaryData(value)) {
+                TaskDiagnosticArchive.append(archivedTaskId, value)
+            }
             val lineCost = SystemClock.elapsedRealtime() - entered
             linesSinceStatus++
             if (type.isNotEmpty()) lastLineType = type

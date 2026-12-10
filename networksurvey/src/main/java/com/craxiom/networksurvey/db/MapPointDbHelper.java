@@ -151,6 +151,12 @@ public class MapPointDbHelper extends SQLiteOpenHelper {
                 "id ASC", String.valueOf(Math.max(1, Math.min(1000, limit))));
     }
 
+    public long countByTask(String taskId) {
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM map_point WHERE task_id=?", new String[]{taskId})) {
+            return cursor.moveToFirst() ? cursor.getLong(0) : 0L;
+        }
+    }
+
     public List<MapPointRecord> getByRange(double minLat, double minLon, double maxLat, double maxLon,
                                            String network, boolean sinr, int limit) {
         String selection = COL_LAT + " BETWEEN ? AND ? AND " + COL_LON + " BETWEEN ? AND ? AND " +
@@ -205,6 +211,12 @@ public class MapPointDbHelper extends SQLiteOpenHelper {
     /** 清空全部打点（重新勘测时使用）。 */
     public void deleteAll() {
         getWritableDatabase().delete(TABLE, null, null);
+    }
+
+    /** Remove only the map samples owned by one completed task. */
+    public int deleteByTask(String taskId) {
+        if (taskId == null || taskId.trim().isEmpty()) return 0;
+        return getWritableDatabase().delete(TABLE, "task_id=?", new String[]{taskId});
     }
 
     /**

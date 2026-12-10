@@ -18,6 +18,17 @@ class SegmentedRecordingFilesTest {
         try { test(root, DiagRecordingSession(root)) } finally { root.deleteRecursively() }
     }
 
+    @Test fun sessionMetadataIncludesTaskInfoWithoutChangingRawQmdlBytes() = files { root, session ->
+        val file = session.startSegmented("task-1", DiagLogFormat.Qmdl, "clock",
+            taskMetadata = JSONObject().put("name", "CQT 计划").put("location_mode", "CQT"))
+        file.writeBytes(byteArrayOf(1, 2, 3))
+        val directory = session.activeDirectory
+        val owner = JSONObject(File(directory, "session.json").readText())
+        assertEquals("CQT 计划", owner.getJSONObject("task_metadata").getString("name"))
+        assertEquals("part-000001.qmdl", session.finish()?.name)
+        assertArrayEquals(byteArrayOf(1, 2, 3), File(directory, "part-000001.qmdl").readBytes())
+    }
+
     @Test fun multiVolumeSessionKeepsOwnershipAndDoesNotOverwriteAnotherRun() = files { root, session ->
         session.startSegmented("task-1", DiagLogFormat.Dlf, "clock").writeBytes(byteArrayOf(1, 2))
         val firstDirectory = session.activeDirectory

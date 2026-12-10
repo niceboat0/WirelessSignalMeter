@@ -185,21 +185,43 @@ TEST_API int test_recording_queue(void) {
     for (unsigned i = 1; i <= 32; i++) {
         if (!diag_rec_pop(&queue, &item) || item.data[11] != i || item.sequence != i) return __LINE__;
     }
-    for (unsigned i = 65; i <= 96; i++) {
+    for (unsigned i = DIAG_REC_SLOTS + 1; i <= DIAG_REC_SLOTS + 32; i++) {
         item.data[11] = (uint8_t)i;
         if (diag_rec_push(&queue, item.data, item.len, i, i) != 1) return __LINE__;
     }
-    for (unsigned i = 33; i <= 96; i++)
-        if (!diag_rec_pop(&queue, &item) || item.data[11] != i || item.sequence != i) return __LINE__;
-    if (diag_rec_pop(&queue, &item) || queue.accepted != 96 || queue.count) return __LINE__;
+    for (unsigned i = 33; i <= DIAG_REC_SLOTS + 32; i++)
+        if (!diag_rec_pop(&queue, &item) || item.data[11] != (uint8_t)i || item.sequence != i) return __LINE__;
+    if (diag_rec_pop(&queue, &item) || queue.accepted != DIAG_REC_SLOTS + 32 || queue.count) return __LINE__;
     item.data[0] = 13;
-    if (diag_rec_push(&queue, item.data, item.len, 0, 0) || queue.accepted != 96) return __LINE__;
+    if (diag_rec_push(&queue, item.data, item.len, 0, 0) || queue.accepted != DIAG_REC_SLOTS + 32) return __LINE__;
     /* A requested stop is independent of queue capacity; accepted records can drain. */
     reset();
     if (!diag_rec_begin(&sink, &ops, 0, 1, 24, 100, 10) ||
         !diag_rec_append(&sink, &item)) return __LINE__;
     diag_rec_finish(&sink, 105);
     if (sink.error != 105 || sink.bytes != 12 || sink.packets != 1 || closed[1] != 1) return __LINE__;
+    return 0;
+}
+
+TEST_API int test_recording_primary_sim(void) {
+    reset();
+    static const int subscriptions[] = { 0, 1, 2, -1, 99 };
+    for (int selected = 1; selected <= 2; selected++) {
+        queue.head = queue.tail = queue.count = queue.high_water = 0;
+        queue.accepted = queue.dropped = 0;
+        for (unsigned i = 0; i < sizeof subscriptions / sizeof subscriptions[0]; i++) {
+            int accepted = diag_rec_push_sim(&queue, item.data, item.len, 100, 10,
+                                            subscriptions[i], selected);
+            if (accepted != (subscriptions[i] == selected - 1)) return __LINE__;
+        }
+        if (queue.count != 1 || queue.dropped || queue.accepted != 1) return __LINE__;
+        if (!diag_rec_pop(&queue, &item) || item.sim != selected) return __LINE__;
+    }
+    for (int sim = 0; sim <= 2; sim++) {
+        if (diag_rec_push_sim(&queue, item.data, item.len, 100, 10, sim, -1) != 1) return __LINE__;
+        if (!diag_rec_pop(&queue, &item) || item.sim != (sim < 2 ? sim + 1 : 0)) return __LINE__;
+    }
+    if (diag_rec_push_sim(&queue, item.data, item.len, 100, 10, 0, 0) != 0) return __LINE__;
     return 0;
 }
 
@@ -230,6 +252,7 @@ int main(void) {
     if ((rc = test_recording_segments())) return rc;
     if ((rc = test_recording_faults())) return rc;
     if ((rc = test_recording_time_manual_and_sim_index())) return rc;
+    if ((rc = test_recording_primary_sim())) return rc;
     return test_recording_queue();
 }
 #endif

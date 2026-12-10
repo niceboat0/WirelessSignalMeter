@@ -65,7 +65,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-internal fun CqtFloorPlanPanel(modifier: Modifier = Modifier, onShowReplay: () -> Unit) {
+internal fun CqtFloorPlanPanel(
+    modifier: Modifier = Modifier,
+    onShowReplay: () -> Unit = {},
+    showReplayButton: Boolean = true,
+    rsrpDbm: () -> Double? = { null },
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var taskId by remember { mutableStateOf<String?>(null) }
@@ -81,6 +86,11 @@ internal fun CqtFloorPlanPanel(modifier: Modifier = Modifier, onShowReplay: () -
     val points by CqtFloorMarks.points.collectAsState()
     val floor = if (sessionActive) sessionFloor else libraryFloor
     val library = remember(context) { CqtFloorPlanLibrary(cqtFloorDirectory(context)) }
+    val currentRsrp by androidx.compose.runtime.rememberUpdatedState(rsrpDbm)
+    val track = remember(points, floor) {
+        points.filter { it.fits(floor) && it.floorId == floor.floorId && it.floorRevision == floor.revision }
+            .map { CqtTrackVertex(it.xPx, it.yPx, it.rsrpDbm) }
+    }
 
     LaunchedEffect(context) {
         val store = withContext(Dispatchers.IO) { SurveyTaskStore.get(context) }
@@ -165,7 +175,9 @@ internal fun CqtFloorPlanPanel(modifier: Modifier = Modifier, onShowReplay: () -
                 building = floor.building; floorName = floor.floorName
                 scale = floor.metersPerPixel?.toString().orEmpty(); editFloor = true
             }) { Text("楼层") }
-            TextButton(onClick = onShowReplay) { Text(stringResource(R.string.cqt_show_replay)) }
+            if (showReplayButton) {
+                TextButton(onClick = onShowReplay) { Text(stringResource(R.string.cqt_show_replay)) }
+            }
         }
         Text(
             stringResource(if (sessionActive) R.string.cqt_floor_hint_live else R.string.cqt_floor_hint_idle),
@@ -200,6 +212,7 @@ internal fun CqtFloorPlanPanel(modifier: Modifier = Modifier, onShowReplay: () -
                                 clockId = "",
                                 taskId = id,
                                 gnss = null,
+                                rsrpDbm = currentRsrp(),
                             )
                         writeBusy = true
                         scope.launch {
@@ -229,19 +242,7 @@ internal fun CqtFloorPlanPanel(modifier: Modifier = Modifier, onShowReplay: () -
                 }
             }
             drawRect(outline, Offset(fit.left, fit.top), Size(fit.width, fit.height), style = Stroke(2f))
-            val label = android.graphics.Paint().apply {
-                color = android.graphics.Color.WHITE
-                textAlign = android.graphics.Paint.Align.CENTER
-                textSize = 12.dp.toPx()
-                isAntiAlias = true
-            }
-            points.forEachIndexed { index, point ->
-                if (point.canvasWidthPx != floor.widthPx || point.canvasHeightPx != floor.heightPx) return@forEachIndexed
-                val x = fit.left + (point.xPx / floor.widthPx).toFloat() * fit.width
-                val y = fit.top + (point.yPx / floor.heightPx).toFloat() * fit.height
-                drawCircle(Color(0xFF1565C0), 11.dp.toPx(), Offset(x, y))
-                drawContext.canvas.nativeCanvas.drawText("${index + 1}", x, y + 4.dp.toPx(), label)
-            }
+            drawCqtTrack(track, fit, floor.widthPx.toDouble(), floor.heightPx.toDouble())
         }
     }
     if (editFloor) AppDialog(true, "楼层与比例尺", { editFloor = false }, "保存", {

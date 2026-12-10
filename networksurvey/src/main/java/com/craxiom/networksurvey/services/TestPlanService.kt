@@ -75,7 +75,7 @@ class TestPlanService : Service() {
             }
             if (execution != null) {
                 executionState.value = executionState.value.copy(phase = TestExecutionPhase.Stopping)
-                execution?.cancel()
+                execution?.cancel(TestExecutionCancellation("用户结束测试", TestRunOutcome.Cancelled, userRequested = true))
             } else {
                 pendingPlan = null
                 publish(executionState.value.copy(phase = TestExecutionPhase.Finished,
@@ -114,6 +114,8 @@ class TestPlanService : Service() {
                         outcome = TestRunOutcome.Failed, detail = "无法读取或启动测试计划"))
                 } finally {
                     releaseWakeLock()
+                    com.craxiom.networksurvey.ui.rootdiag.RootDiagPrefs.setOverlayWanted(this@TestPlanService, false)
+                    RootDiagCollectorService.refreshOverlay(this@TestPlanService)
                     stopSelf()
                 }
             }.also { it.start() }
@@ -186,10 +188,15 @@ class TestPlanService : Service() {
                 check(tasks.observationTask() == null) { "请先结束当前测试任务" }
                 val task = tasks.start(plan.name, plan.needLog, plan.locationMode,
                     plan.recording.storageName, requireIdle = true, executionPlanId = plan.id,
-                    volumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy(plan.volumeMiB, plan.volumeMinutes),
+                    // Raw recordings are unlimited; the legacy plan fields remain readable for
+                    // old databases but no longer impose a size or duration stop.
+                    volumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy(),
                     csvConfig = if (needsCsv) SignalCsvConfig(plan.csvFields, plan.csvIntervalMs) else null)
                 taskId = task.id
                 TestPlanStore.get(context).begin(task.id, plan)
+                TaskDiagnosticArchive.append(task.id, JSONObject().put("type", "task_execution_snapshot")
+                    .put("task_id", task.id).put("time_ms", System.currentTimeMillis())
+                    .put("execution", TestPlanStore.get(context).taskExport(task.id)))
                 event("test_plan_start", "测试计划开始", "${plan.attempts} 次 · 默认网络路由")
                 task.id
             }
@@ -257,15 +264,21 @@ class TestPlanService : Service() {
             listOfNotNull(diag, csv).joinToString("；").ifEmpty { null }
         }
 
-        override suspend fun complete(outcome: TestRunOutcome, detail: String) {
+        override suspend fun complete(outcome: TestRunOutcome, detail: String, recordingOutcome: TestRecordingOutcome?) {
             try {
                 val id = taskId ?: return
                 withContext(Dispatchers.IO) {
                     // Close the observation task even if writing the extra run-result table fails.
                     try {
-                        try { event("test_plan_end", "测试计划${outcome.label}", detail) }
-                        finally { TestPlanStore.get(context).finish(id, outcome, detail) }
-                    } finally { SurveyTaskStore.get(context).finish(id) }
+                        try { event("test_plan_end", recordingOutcome?.label ?: "测试计划${outcome.label}", detail) }
+                        finally { TestPlanStore.get(context).finish(id, outcome, detail, recordingOutcome) }
+                    } finally {
+                        try { SurveyTaskStore.get(context).finish(id) }
+                        catch (failure: Exception) {
+                            TestPlanStore.get(context).markSaveFailure(id, "任务日志或位置数据未完整保存")
+                            throw failure
+                        }
+                    }
                 }
             } finally {
                 if (collectionHeld) root?.endTaskExecution()

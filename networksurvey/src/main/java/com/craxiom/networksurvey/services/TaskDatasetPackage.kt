@@ -75,6 +75,11 @@ internal object TaskDatasetPackage {
                 }.sumOf { countTypeLines(it, "android_map_sample") }
                 addFiles(archive, "task-data/", files) { it.name != "task.json" }
             }
+            val csvRoot = File(app.noBackupFilesDir, "qmdl")
+            val csvName = Regex("${Regex.escape(taskId)}(?:-[0-9]+)?\\.csv")
+            csvRoot.listFiles().orEmpty().filter { it.isFile && csvName.matches(it.name) }.forEach {
+                files["captures/${it.name}"] = it
+            }
             if (includeRaw) {
                 val rawRoot = File(app.noBackupFilesDir, "qmdl")
                 for (session in File(rawRoot, "sessions").listFiles().orEmpty().filter { it.isDirectory }) {
@@ -85,7 +90,7 @@ internal object TaskDatasetPackage {
                 }
                 // Legacy raw files and task CSV recordings share the `<task id>[-n].<ext>` naming.
                 val name = Regex("${Regex.escape(taskId)}(?:-[0-9]+)?\\.(?:(qmdl|dlf)(?:\\.(gpx|cqt\\.json|cqt\\.jsonl|cqt-plan))?|csv)")
-                rawRoot.listFiles().orEmpty().filter { it.isFile && name.matches(it.name) }.forEach {
+                rawRoot.listFiles().orEmpty().filter { it.isFile && it.extension != "csv" && name.matches(it.name) }.forEach {
                     files["raw/qmdl/${it.name}"] = it
                 }
             }
@@ -100,38 +105,53 @@ internal object TaskDatasetPackage {
 
     suspend fun export(context: Context, taskId: String, destination: Uri) = withContext(Dispatchers.IO) {
         prepare(context, taskId).use { source ->
-            val manifests = JSONArray()
-            var total = 0L
-            val output = context.contentResolver.openOutputStream(destination, "wt") ?: throw IOException("无法创建任务包")
-            ZipOutputStream(output.buffered()).use { zip ->
-                for ((name, file) in source.files) {
-                    currentCoroutineContext().ensureActive()
-                    val expected = file.length()
-                    if (expected > MAX_BYTES - total || manifests.length() >= MAX_ENTRIES) throw IOException("任务包过大")
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    zip.putNextEntry(ZipEntry(name))
-                    var copied = 0L
-                    file.inputStream().use { input ->
-                        val buffer = ByteArray(256 * 1024)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val size = input.read(buffer)
-                            if (size < 0) break
-                            if (size > expected - copied) throw IOException("任务文件在导出时发生变化")
-                            digest.update(buffer, 0, size); zip.write(buffer, 0, size); copied += size
-                        }
+            val output = context.contentResolver.openOutputStream(destination, "wt")
+                ?: throw IOException("无法创建任务包")
+            output.use { writeZip(source, taskId, it) }
+        }
+    }
+
+    /** Creates a shareable task archive in app-private storage. */
+    suspend fun exportToFile(context: Context, taskId: String, destination: File) = withContext(Dispatchers.IO) {
+        destination.parentFile?.mkdirs()
+        prepare(context, taskId).use { source ->
+            destination.outputStream().buffered().use { writeZip(source, taskId, it) }
+        }
+    }
+
+    private suspend fun writeZip(source: TaskDatasetSource, taskId: String, output: java.io.OutputStream) {
+        val manifests = JSONArray()
+        var total = 0L
+        ZipOutputStream(output).use { zip ->
+            for ((name, file) in source.files) {
+                currentCoroutineContext().ensureActive()
+                val expected = file.length()
+                if (expected > MAX_BYTES - total || manifests.length() >= MAX_ENTRIES) throw IOException("任务包过大")
+                val digest = MessageDigest.getInstance("SHA-256")
+                zip.putNextEntry(ZipEntry(name))
+                var copied = 0L
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(256 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val size = input.read(buffer)
+                        if (size < 0) break
+                        if (size > expected - copied) throw IOException("任务文件在导出时发生变化")
+                        digest.update(buffer, 0, size)
+                        zip.write(buffer, 0, size)
+                        copied += size
                     }
-                    if (copied != expected) throw IOException("任务文件在导出时发生变化")
-                    zip.closeEntry()
-                    total += copied
-                    manifests.put(JSONObject().put("path", name).put("bytes", copied).put("sha256", digest.hex()))
                 }
-                zip.putNextEntry(ZipEntry("manifest.json"))
-                zip.write(JSONObject().put("schema", 1).put("format", "WirelessSignalMeterTask")
-                    .put("task_id", taskId).put("created_at_ms", System.currentTimeMillis())
-                    .put("content_bytes", total).put("entries", manifests).toString().toByteArray(Charsets.UTF_8))
+                if (copied != expected) throw IOException("任务文件在导出时发生变化")
                 zip.closeEntry()
+                total += copied
+                manifests.put(JSONObject().put("path", name).put("bytes", copied).put("sha256", digest.hex()))
             }
+            zip.putNextEntry(ZipEntry("manifest.json"))
+            zip.write(JSONObject().put("schema", 1).put("format", "WirelessSignalMeterTask")
+                .put("task_id", taskId).put("created_at_ms", System.currentTimeMillis())
+                .put("content_bytes", total).put("entries", manifests).toString().toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
         }
     }
 
@@ -153,7 +173,43 @@ internal object TaskDatasetPackage {
                 }
             } }
             val job = currentCoroutineContext()
-            unpack(archive, stage) { job.ensureActive() }
+            val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }.orEmpty()
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            if (name.endsWith(".csv", ignoreCase = true) || mime.contains("csv", ignoreCase = true)) {
+                val task = JSONObject().put("task_id", "csv-import").put("name", name.take(120))
+                    .put("recording_format", "Csv").put("started_at", 0).put("location_mode", "DT")
+                TaskDatasetSource(stage, mapOf("captures/input.csv" to archive), task)
+            } else if (name.endsWith(".gpx", ignoreCase = true) || mime.contains("gpx", ignoreCase = true)) {
+                val task = JSONObject().put("task_id", "gpx-import").put("name", name.take(120)).put("started_at", 0)
+                TaskDatasetSource(stage, mapOf("captures/input.gpx" to archive), task)
+            } else if (name.endsWith(".cqt.json", ignoreCase = true) ||
+                name.endsWith(".cqt.jsonl", ignoreCase = true)) {
+                val journal = name.endsWith(".cqt.jsonl", ignoreCase = true)
+                if (!journal && archive.length() > 32L * 1024 * 1024) throw IOException("室内数据文件过大，请选择完整任务数据包")
+                val task = if (journal) archive.useLines { lines ->
+                    lines.firstOrNull()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+                } else runCatching { JSONObject(archive.readText()) }.getOrElse { JSONObject() }
+                val points = task.optJSONArray("points")
+                val firstPointTime = (0 until (points?.length() ?: 0))
+                    .mapNotNull { points?.optJSONObject(it)?.optLong("wall_time_ms")?.takeIf { stamp -> stamp > 0 } }
+                    .minOrNull() ?: task.optLong("wall_time_ms", 0)
+                val lastPointTime = (0 until (points?.length() ?: 0))
+                    .mapNotNull { points?.optJSONObject(it)?.optLong("wall_time_ms")?.takeIf { stamp -> stamp > 0 } }
+                    .maxOrNull() ?: firstPointTime
+                task.put("task_id", task.optString("task_id").ifBlank { "cqt-import" })
+                    .put("name", task.optString("name").ifBlank { name.take(120) })
+                    .put("started_at", task.optLong("started_at",
+                        if (journal) task.optLong("wall_time_ms", firstPointTime) else firstPointTime))
+                    .put("ended_at", task.optLong("ended_at", lastPointTime))
+                    .put("location_mode", "CQT")
+                TaskDatasetSource(stage, mapOf("captures/input${if (journal) ".cqt.jsonl" else ".cqt.json"}" to archive), task)
+            } else {
+                if (name.endsWith(".qmdl", true) || name.endsWith(".dlf", true)) {
+                    throw IOException("单独的 QMDL/DLF 不包含完整回放索引，请选择完整任务数据包")
+                }
+                unpack(archive, stage) { job.ensureActive() }
+            }
         } catch (error: Exception) { stage.deleteRecursively(); throw error }
     }
 
@@ -232,7 +288,7 @@ internal object TaskDatasetPackage {
         }
     }
 
-    private fun requireRawStopped(context: Context, taskId: String) {
+    internal fun requireRawStopped(context: Context, taskId: String) {
         val root = File(context.noBackupFilesDir, "qmdl")
         val id = File(root, "active.session").takeIf { it.isFile }?.readText()?.trim() ?: return
         if (!id.matches(Regex("[a-f0-9]{32}"))) throw IOException("录制会话标记无效")

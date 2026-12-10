@@ -156,11 +156,30 @@ internal class SurveyTaskStore private constructor(context: Context) :
             insertEvent(db, lifecycle(task, now, "task_end", "任务结束"))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        runCatching { TaskDiagnosticArchive.finish(appContext, task.id, taskMetadata(task.id)) }
+        val archive = runCatching { TaskDiagnosticArchive.finish(appContext, task.id, taskMetadata(task.id)) }
             .onFailure { timber.log.Timber.w(it, "Could not flush task diagnostic archive") }
-        runCatching { TaskLocationCapture.finish(task.id) }
+        val location = runCatching { TaskLocationCapture.finish(task.id) }
             .onFailure { timber.log.Timber.w(it, "Could not finish task location capture") }
         activeState.value = null
+        revisionState.value++
+        val failures = listOfNotNull(archive.exceptionOrNull(), location.exceptionOrNull())
+        if (failures.isNotEmpty()) throw java.io.IOException("任务日志或位置数据未完整保存", failures.first()).apply {
+            failures.drop(1).forEach(::addSuppressed)
+        }
+    }
+
+    /** Permanently remove a completed task and its timeline rows. */
+    @Synchronized fun deleteFinished(taskId: String) {
+        require(taskId.isNotBlank())
+        check(activeState.value?.id != taskId) { "请先结束当前测试任务" }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("survey_event", "task_id=?", arrayOf(taskId))
+            db.delete("task_mission", "task_id=?", arrayOf(taskId))
+            check(db.delete("survey_task", "id=?", arrayOf(taskId)) > 0) { "测试任务不存在" }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
         revisionState.value++
     }
 
@@ -245,6 +264,11 @@ internal class SurveyTaskStore private constructor(context: Context) :
         readableDatabase.rawQuery("SELECT mission_id FROM task_mission WHERE task_id=? ORDER BY mission_id", arrayOf(taskId))
             .use { while (it.moveToNext()) missions.put(it.getString(0)) }
         val volume = recallVolumePolicy(appContext, taskId)
+        runCatching { TestPlanStore.get(appContext).taskExport(taskId) }
+            .onSuccess { it?.let { execution -> result.put("execution", execution) } }
+            .onFailure { result.put("execution_unavailable", true) }
+        result.put("location_mode", recallSurveyLocationMode(appContext, taskId)?.name ?: JSONObject.NULL)
+            .put("recording_format", recallSurveyRecordingFormat(appContext, taskId) ?: JSONObject.NULL)
         return result.put("mission_ids", missions).put("recording_volume_mib", volume.mebibytes)
             .put("recording_volume_minutes", volume.minutes)
     }
@@ -254,6 +278,10 @@ internal class SurveyTaskStore private constructor(context: Context) :
         arrayOf(taskId),
     ).use { c -> if (!c.moveToFirst()) null else SurveyTask(c.getString(0), c.getString(1), c.getLong(2),
         if (c.isNull(3)) null else c.getLong(3), c.getLong(4), c.getString(5), c.getInt(6) != 0) }
+
+    fun eventCount(taskId: String): Long = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM survey_event WHERE task_id=?", arrayOf(taskId),
+    ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
 
     fun recentTasks(): List<SurveyTask> = readableDatabase.rawQuery(
         "SELECT id,name,started_at,ended_at,started_elapsed_ms,clock_id,need_log FROM survey_task ORDER BY started_at DESC LIMIT 200", null,

@@ -3,6 +3,9 @@ package com.craxiom.networksurvey.ui.main
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -25,6 +28,7 @@ import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.ui.component.PagerNavigationSpringSpec
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
 import com.craxiom.networksurvey.ui.theme.NsTheme
+import com.craxiom.networksurvey.ui.tasks.TaskFloatingPanel
 import top.yukonga.miuix.kmp.basic.Scaffold
 import timber.log.Timber
 
@@ -47,8 +51,12 @@ fun MainCompose(
     )
     if (!LocalInspectionMode.current) {
         LifecycleStartEffect(rootDiag) {
+            com.craxiom.networksurvey.ui.rootdiag.DiagOverlayState.appVisible.value = true
             rootDiag.enterForeground()
-            onStopOrDispose { rootDiag.leaveForeground() }
+            onStopOrDispose {
+                com.craxiom.networksurvey.ui.rootdiag.DiagOverlayState.appVisible.value = false
+                rootDiag.leaveForeground()
+            }
         }
     }
 
@@ -77,6 +85,7 @@ fun MainCompose(
         Scaffold(
             popupHost = { }
         ) { paddingValues ->
+            Box(Modifier.fillMaxSize()) {
             NavHost(
                 mainNavController,
                 startDestination = NavRoutes.MainRoute.name,
@@ -111,6 +120,10 @@ fun MainCompose(
                     sharedViewModel = viewModel,
                     rootDiag = rootDiag,
                 )
+            }
+            TaskFloatingPanel {
+                mainNavController.navigate(NavOption.TowerMap.name) { launchSingleTop = true }
+            }
             }
         }
     }

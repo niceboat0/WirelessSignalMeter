@@ -134,7 +134,9 @@
     <string name="lock_qmi_diag_fallback_action">切换 DIAG 重试</string>
     <string name="lock_mode_unconfirmed">锁定配置已确认，但未确认制式切换。请查看执行记录或手动切换制式。</string>
     <string name="lock_and_mode_accepted">锁定和制式切换均获基带确认，请核对实际驻留小区。</string>
-    <string name="tool_road_coverage_title">测试任务</string>
+    <string name="tool_road_coverage_title">数据回放</string>
+    <string name="tool_test_plans_title">测试任务</string>
+    <string name="tool_data_replay_title">数据回放</string>
     <string name="road_import">导入 CSV</string>
     <string name="road_reload">加载本机打点</string>
     <string name="road_export">导出路线</string>
@@ -142,7 +144,7 @@
     <string name="road_import_failed">请选择含 WGS84 经纬度、时间和信号值的 UTF‑8 CSV，最多 50,000 行。</string>
     <string name="road_export_failed">无法导出路线</string>
     <string name="road_exported">路线已保存</string>
-    <string name="road_empty">在基站地图授权定位并开启地图自动打点（保存在本机供回放，不是 GPX），或导入已有的信号 CSV。</string>
+    <string name="road_empty">在基站地图授权定位即可自动打点（保存在本机供回放，不是 GPX），或导入已有的信号 CSV。</string>
     <string name="road_track_picker">路线 %1$d/%2$d ▾</string>
     <string name="road_recent_limit">显示最近的 50,000 个打点</string>
     <string name="road_play">播放 10×</string>
@@ -152,7 +154,7 @@
     <string name="road_weak_sections">弱覆盖路段（%1$d）</string>
     <string name="road_start_recording">继续地图自动打点</string>
     <string name="road_stop_recording">停止地图自动打点并加载回放</string>
-    <string name="road_map_mark_hint">本页菜单里的地图自动打点写入本机打点库，供回放使用。它不是 GPX 路测轨迹，也不是空口录制。</string>
+    <string name="road_map_mark_hint">地图打点会自动写入本机打点库，供回放使用。它不是 GPX 路测轨迹，也不是空口录制。</string>
     <string name="road_task_active_hint">「结束任务」会停止正在进行的空口录制。</string>
     <string name="road_task_create_title">新建测试任务</string>
     <string name="road_task_create_confirm">创建任务</string>
@@ -183,7 +185,7 @@
     <string name="cqt_floor_locked">本段录制已有测点，底图不再更换。</string>
     <string name="cqt_floor_image_failed">无法使用这张图片，请选择 PNG 或 JPEG 平面图。</string>
     <string name="cqt_floor_image_large">这张图片太大。</string>
-    <string name="cqt_show_replay">路测回放</string>
+    <string name="cqt_show_replay">查看数据回放</string>
     <string name="cqt_show_floor">平面图</string>
     <string name="lock_tab_controls">锁定</string>
     <string name="lock_connection">锁定通道</string>
@@ -645,7 +647,7 @@
     <string name="diag_qmdl_start">开始录制</string>
     <string name="diag_qmdl_stop">停止录制</string>
     <string name="diag_qmdl_export">导出原始记录</string>
-    <string name="diag_qmdl_description">仅在测试任务运行时录制基带 DIAG 原始包。开始前选择一种格式，默认 QMDL。DLF 是同一批日志记录，不带 HDLC。两种文件都含完整 RRC、NAS 以及可能的 SIP 报文和标识，请勿分享。QMDL 和 DLF 本身不写入经纬度。路测会另写 GPX 侧车，定点测试会把楼层图上的测点写在 JSON 侧车里。运行中的任务离开应用仍可继续录制；达到 128 MB 时停止。</string>
+    <string name="diag_qmdl_description">采集器运行时录制基带 DIAG 原始包。开始前选择一种格式，默认 QMDL。DLF 是同一批日志记录，不带 HDLC。两种文件都含完整 RRC、NAS 以及可能的 SIP 报文和标识，请勿分享。QMDL 和 DLF 本身不写入经纬度。路测会另写 GPX 侧车，定点测试会把楼层图上的测点写在 JSON 侧车里。离开应用后录制仍可继续，按下停止后结束。</string>
     <string name="diag_qmdl_format_qmdl">QMDL（HDLC）</string>
     <string name="diag_qmdl_format_dlf">DLF（原始日志记录）</string>
     <string name="diag_qmdl_export_short">导出记录</string>
@@ -679,9 +681,9 @@
 
     <string name="diag_bg_notification_listening">正在监听基带数据</string>
     <string name="diag_bg_stop">停止基带监听</string>
-    <string name="diag_overlay_title">采集悬浮窗</string>
-    <string name="diag_overlay_subtitle">显示可拖动的小型状态窗。需要系统“显示在其他应用上层”权限，应用不会自动跳转设置页。</string>
-    <string name="diag_overlay_need_permission">在系统设置中允许“显示在其他应用上层”之前，悬浮窗不会开启。本应用不会自动打开该页面。</string>
+    <string name="diag_overlay_title">采集悬浮窗设置</string>
+    <string name="diag_overlay_subtitle">配置悬浮窗显示内容。开始测试时会自动显示，需要系统“显示在其他应用上层”权限。</string>
+    <string name="diag_overlay_need_permission">开始测试需要悬浮窗权限。请在系统设置中允许“显示在其他应用上层”，返回后再次点击开始测试。</string>
     <string name="diag_overlay_open_settings">打开系统设置</string>
     <string name="diag_overlay_dropped">解码丢弃：%1$d</string>
     <string name="diag_overlay_show_rf">显示无线测量</string>

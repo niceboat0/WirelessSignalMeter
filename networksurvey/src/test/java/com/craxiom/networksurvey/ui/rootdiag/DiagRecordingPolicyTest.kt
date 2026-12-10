@@ -62,7 +62,9 @@ class DiagRecordingPolicyTest {
         assertEquals(DiagRecordingPolicy.Mode.LiveView, noTask)
         assertTrue(DiagRecordingPolicy.shouldListen(noTask))
         assertFalse(DiagRecordingPolicy.shouldRecord(noTask))
-        assertNull(DiagRecordingPolicy.recordingTaskId(noTask, null, manual = true, blockedTaskId = null))
+        assertNull(DiagRecordingPolicy.recordingTaskId(noTask, null, manual = false, blockedTaskId = null))
+        assertEquals(DiagRecordingPolicy.MANUAL_RECORDING_TASK_ID,
+            DiagRecordingPolicy.recordingTaskId(noTask, null, manual = true, blockedTaskId = null))
         assertTrue(DiagRecordingPolicy.shouldHoldService(noTask))
     }
 

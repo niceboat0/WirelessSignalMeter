@@ -59,7 +59,28 @@ class TaskDiagnosticArchiveTest {
         val text = folder.listFiles()!!.filter { it.extension == "jsonl" }.joinToString { it.readText() }
         assertFalse(text.contains("deadbeef")); assertFalse(text.contains("private-identity"))
         assertFalse(text.contains("ue_identity_value"))
-        val saved = JSONObject(text.trim()).getJSONObject("record")
+        val lines = text.lineSequence().filter(String::isNotBlank).map(::JSONObject).toList()
+        val saved = lines.single { it.optString("type") == "diag_record" }.getJSONObject("record")
         assertEquals(50, saved.getInt("pci")); assertEquals(2, saved.getInt("sim")); assertEquals(1, saved.getInt("selected_slot"))
+        val metadata = lines.filter { it.optString("type") == "task_metadata" }
+        assertEquals(listOf("start", "end"), metadata.map { it.getString("phase") })
+        assertEquals(10, metadata.last().getJSONObject("task").getInt("ended_at"))
+    }
+
+    @Test fun metadataLivesInsideTheLogAndIsNotDroppedWhenTheSampleQueueIsFull() {
+        val directory = createTempDirectory("task-metadata").toFile()
+        try {
+            val writer = TaskArchiveWriter("task", directory, capacity = 1,
+                taskMetadata = JSONObject().put("task_id", "task").put("name", "CQT plan"))
+            assertTrue(writer.append("{\"type\":\"rrc\"}"))
+            assertFalse(writer.append("{\"type\":\"overflow\"}"))
+            writer.start()
+            writer.finish(metadata = JSONObject().put("task_id", "task").put("recording_outcome", "Completed"))
+            val rows = writer.file.readLines().map(::JSONObject)
+            assertEquals("CQT plan", rows.first().getJSONObject("task").getString("name"))
+            assertEquals("Completed", rows[rows.lastIndex - 1].getJSONObject("task").getString("recording_outcome"))
+            assertEquals("task_archive_end", rows.last().getString("type"))
+            assertEquals(1L, JSONObject(writer.healthFile.readText()).getLong("written_rows"))
+        } finally { directory.deleteRecursively() }
     }
 }

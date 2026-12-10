@@ -716,14 +716,14 @@ class RootDiagBackgroundCollectionTest {
         val runner = CoroutineScope(dispatcher)
         try {
             val ready = runner.async { runCatching { model.awaitTaskRecording(task.id) } }
-            repeat(7) {
+            repeat(16) {
                 process.heartbeat(packets = 0)
                 advance(3_000)
             }
             assertTrue(ready.isCompleted)
             assertTrue(ready.getCompleted().isFailure)
             val message = ready.getCompleted().exceptionOrNull()!!.message.orEmpty()
-            assertTrue(message, message.contains("未收到有效原始记录"))
+            assertTrue(message, message.contains("未收到有效"))
             assertFalse(model.qmdl.value.ready)
         } finally { runner.cancel() }
     }

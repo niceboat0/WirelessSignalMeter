@@ -26,6 +26,7 @@ internal data class TestExecutionState(
     val waitSeconds: Int = 0,
     val outcome: TestRunOutcome? = null,
     val detail: String = "",
+    val recordingOutcome: TestRecordingOutcome? = null,
 ) {
     val busy: Boolean get() = phase != TestExecutionPhase.Idle && phase != TestExecutionPhase.Finished
 }
@@ -36,7 +37,7 @@ internal interface TestExecutionHooks {
     suspend fun transfer(step: TestStep, report: (SpeedSample) -> Unit): SpeedResult
     suspend fun save(attempt: TestAttempt)
     suspend fun finalizeRecording(): String?
-    suspend fun complete(outcome: TestRunOutcome, detail: String)
+    suspend fun complete(outcome: TestRunOutcome, detail: String, recordingOutcome: TestRecordingOutcome?)
     fun errorMessage(error: Exception): String
 }
 
@@ -54,11 +55,20 @@ internal class TestPlanExecutor(
         var outcome = TestRunOutcome.Completed
         var detail = ""
         var cancelled: CancellationException? = null
+        var recordingReady = false
+        var userStopped = false
+        var recordingOutcome: TestRecordingOutcome? = null
+        var finishedAttempts = 0
         try {
             plan.validate()
             val taskId = hooks.prepare(plan)
             update(state.copy(taskId = taskId))
             hooks.ready()
+            recordingReady = plan.needLog
+            if (plan.recordingOnly) {
+                update(state.copy(phase = TestExecutionPhase.Running, stepTitle = "数据录制"))
+                while (true) { delay(1_000); hooks.ready() }
+            }
             val steps = plan.steps.filter { it.enabled }
             for (loop in 1..plan.loops) for (step in steps) for (repeat in 1..step.repeats) {
                 currentCoroutineContext().ensureActive()
@@ -90,6 +100,7 @@ internal class TestPlanExecutor(
                 }
                 // Storage failure is not a failed transfer and must not overwrite a completed reading.
                 hooks.save(completed)
+                finishedAttempts++
                 if (failed && plan.stopOnFailure) throw TestPlanStopped(detail)
                 if (ordinal < plan.attempts && step.intervalSeconds > 0) {
                     for (remaining in step.intervalSeconds downTo 1) {
@@ -99,33 +110,50 @@ internal class TestPlanExecutor(
                     }
                 }
             }
+            if (plan.keepRecordingUntilStopped && plan.needLog) {
+                update(state.copy(phase = TestExecutionPhase.Running, stepTitle = "数据录制", sample = null,
+                    waitSeconds = 0, detail = ""))
+                while (true) { delay(1_000); hooks.ready() }
+            }
         } catch (stop: CancellationException) {
-            outcome = (stop as? TestExecutionCancellation)?.outcome ?: TestRunOutcome.Cancelled
-            detail = (stop as? TestExecutionCancellation)?.message ?: "用户停止测试"
+            val cause = stop as? TestExecutionCancellation
+            userStopped = cause?.userRequested == true
+            outcome = when {
+                userStopped && outcome == TestRunOutcome.Failed -> outcome
+                userStopped && recordingReady && (plan.recordingOnly || finishedAttempts == plan.attempts) -> TestRunOutcome.Completed
+                else -> cause?.outcome ?: TestRunOutcome.Cancelled
+            }
+            if (!(userStopped && recordingReady)) detail = cause?.message ?: "测试已停止"
             cancelled = stop
         } catch (error: Exception) {
             outcome = TestRunOutcome.Failed
             detail = hooks.errorMessage(error)
         } finally {
             update(state.copy(phase = TestExecutionPhase.Finalizing, sample = null, waitSeconds = 0))
+            if (plan.needLog && recordingReady) recordingOutcome =
+                if (cancelled != null && !userStopped) TestRecordingOutcome.Interrupted else TestRecordingOutcome.Completed
             withContext(NonCancellable) {
                 try {
                     hooks.finalizeRecording()?.let { problem ->
                         detail = listOf(detail, problem).filter(String::isNotBlank).joinToString("；")
-                        if (outcome == TestRunOutcome.Completed) outcome = TestRunOutcome.Failed
+                        recordingOutcome = TestRecordingOutcome.Failed
+                        if (outcome != TestRunOutcome.Interrupted) outcome = TestRunOutcome.Failed
                     }
                 } catch (error: Exception) {
                     detail = listOf(detail, hooks.errorMessage(error)).filter(String::isNotBlank).joinToString("；")
-                    if (outcome == TestRunOutcome.Completed) outcome = TestRunOutcome.Failed
+                    if (plan.needLog) recordingOutcome = TestRecordingOutcome.Failed
+                    if (outcome != TestRunOutcome.Interrupted) outcome = TestRunOutcome.Failed
                 }
                 try {
-                    hooks.complete(outcome, detail)
+                    hooks.complete(outcome, detail, recordingOutcome)
                 } catch (_: Exception) {
                     outcome = TestRunOutcome.Failed
+                    if (plan.needLog) recordingOutcome = TestRecordingOutcome.Failed
                     detail = "无法保存任务结果，请检查存储空间"
                 }
             }
-            update(state.copy(phase = TestExecutionPhase.Finished, outcome = outcome, detail = detail))
+            update(state.copy(phase = TestExecutionPhase.Finished, outcome = outcome, detail = detail,
+                recordingOutcome = recordingOutcome))
         }
         cancelled?.let { throw it }
     }
@@ -133,4 +161,5 @@ internal class TestPlanExecutor(
 
 internal class TestPlanStopped(message: String) : IllegalStateException(message)
 
-internal class TestExecutionCancellation(message: String, val outcome: TestRunOutcome) : CancellationException(message)
+internal class TestExecutionCancellation(message: String, val outcome: TestRunOutcome,
+    val userRequested: Boolean = false) : CancellationException(message)

@@ -28,9 +28,18 @@ internal object DiagRecordingPolicy {
 
     fun shouldRecord(mode: Mode): Boolean = mode == Mode.TaskRecording
 
-    fun recordingTaskId(mode: Mode, task: SurveyTask?, manual: Boolean, blockedTaskId: String?): String? =
-        task?.takeIf { shouldRecord(mode) && it.endedAt == null &&
-            (manual || (it.needLog && it.id != blockedTaskId)) }?.id
+    fun recordingTaskId(mode: Mode, task: SurveyTask?, manual: Boolean, blockedTaskId: String?): String? {
+        if (manual) {
+            // A raw recording is a live collector session, not a test-task side effect.
+            // Keep a stable synthetic owner when the user starts recording without a task.
+            return if (shouldListen(mode)) task?.id ?: MANUAL_RECORDING_TASK_ID else null
+        }
+        return task?.takeIf {
+            shouldRecord(mode) && it.endedAt == null && it.needLog && it.id != blockedTaskId
+        }?.id
+    }
+
+    const val MANUAL_RECORDING_TASK_ID = "manual-recording"
 
     fun shouldHoldService(mode: Mode): Boolean = shouldListen(mode)
 
@@ -142,10 +151,12 @@ internal class DiagRecordingSession(
     }
 
     fun startSegmented(taskId: String, logFormat: DiagLogFormat, clockId: String,
-                       policy: com.craxiom.networksurvey.db.RecordingVolumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy()): File {
+                       policy: com.craxiom.networksurvey.db.RecordingVolumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy(),
+                       taskMetadata: org.json.JSONObject? = null,
+                       recordingSim: Int = -1): File {
         check(openTaskId == null) { "Previous recording session is still open" }
         recoverLeftoverActive()
-        val next = SegmentedRecordingFiles.start(root, taskId, logFormat, clockId, policy)
+        val next = SegmentedRecordingFiles.start(root, taskId, logFormat, clockId, policy, taskMetadata, recordingSim)
         segmented = next
         format = logFormat
         openTaskId = taskId

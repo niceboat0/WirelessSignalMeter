@@ -768,15 +768,18 @@ private fun DiagRecord.matches(filter: ProtocolFilter, includeDiagnostics: Boole
 @Composable
 internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
-    val status by viewModel.signal.collectAsStateWithLifecycle()
-    val records by viewModel.signaling.collectAsStateWithLifecycle()
+    val liveStatus by viewModel.signal.collectAsStateWithLifecycle()
+    val liveRecords by viewModel.signaling.collectAsStateWithLifecycle()
+    val replay by com.craxiom.networksurvey.services.TaskReplayController.state.collectAsStateWithLifecycle()
+    val status = if (replay.active) replay.signal else liveStatus
+    val records = if (replay.active) replay.signaling else liveRecords
     val selectedSim by SimSelection.target.collectAsStateWithLifecycle()
     val simBindings by SimSelection.bindings.collectAsStateWithLifecycle()
     val diagnosticSim = remember(selectedSim, simBindings, status.simTagged) {
         SimSelection.diagnosticSim(status.simTagged)
     }
-    val cardRecords = remember(records, selectedSim, diagnosticSim) {
-        records.filter { it.matchesSelectedSim(selectedSim, diagnosticSim) }
+    val cardRecords = remember(records, selectedSim, diagnosticSim, replay.active) {
+        if (replay.active) records else records.filter { it.matchesSelectedSim(selectedSim, diagnosticSim) }
     }
     val qmdl by viewModel.qmdl.collectAsStateWithLifecycle()
     DisposableEffect(Unit) {
@@ -919,7 +922,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                         )
                         AppMenuItem(
                             title = stringResource(R.string.diag_clear_short),
-                            enabled = cardRecords.isNotEmpty(),
+                            enabled = cardRecords.isNotEmpty() && !replay.active,
                             onClick = { menuOpen = false; viewModel.clearSignaling() },
                         )
                         AppMenuItem(
@@ -933,10 +936,12 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                         HorizontalDivider()
                         AppMenuItem(
                             title = stringResource(R.string.diag_sim_verify),
+                            enabled = !replay.active,
                             onClick = { menuOpen = false; verifySim = true },
                         )
                         AppMenuItem(
                             title = stringResource(if (running) R.string.diag_pause else R.string.diag_retry),
+                            enabled = !replay.active,
                             onClick = { menuOpen = false; if (running) viewModel.pause() else viewModel.retry() },
                         )
                         AppMenuItem(
@@ -1055,9 +1060,6 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
     var confirmQmdl by rememberSaveable { mutableStateOf(false) }
     var confirmExport by rememberSaveable { mutableStateOf(false) }
     var recordDlf by rememberSaveable { mutableStateOf(false) }
-    var volumeSize by rememberSaveable { mutableStateOf("128") }
-    var volumeMinutes by rememberSaveable { mutableStateOf("0") }
-    val validVolume = volumeSize.toIntOrNull() in 16..1024 && volumeMinutes.toIntOrNull() in 0..120
     val qmdlExporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
@@ -1065,7 +1067,7 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
     }
     val canStart = qmdl.phase == QmdlPhase.Idle && !qmdl.recovering &&
         status.status == RootDiagStatus.Running &&
-        collectionMode == DiagRecordingPolicy.Mode.TaskRecording &&
+        collectionMode != DiagRecordingPolicy.Mode.Idle &&
         exportProgress == null
     val active = qmdl.phase == QmdlPhase.Recording || qmdl.phase == QmdlPhase.Starting
     val progress = exportProgress
@@ -1076,11 +1078,9 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
         title = stringResource(R.string.diag_qmdl_start),
         confirmText = stringResource(R.string.diag_qmdl_start),
         dismissText = stringResource(android.R.string.cancel),
-        confirmEnabled = validVolume,
         onConfirm = {
             confirmQmdl = false
-            viewModel.startQmdl(if (recordDlf) DiagLogFormat.Dlf else DiagLogFormat.Qmdl,
-                com.craxiom.networksurvey.db.RecordingVolumePolicy(volumeSize.toInt(), volumeMinutes.toInt()))
+            viewModel.startQmdl(if (recordDlf) DiagLogFormat.Dlf else DiagLogFormat.Qmdl)
         },
     ) {
         Text(stringResource(R.string.diag_qmdl_description))
@@ -1092,8 +1092,6 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
             RadioButton(selected = recordDlf, onClick = { recordDlf = true })
             Text(stringResource(R.string.diag_qmdl_format_dlf))
         }
-        OutlinedTextField(volumeSize, { volumeSize = it.take(4) }, label = { Text("单卷大小 (MiB)") }, singleLine = true)
-        OutlinedTextField(volumeMinutes, { volumeMinutes = it.take(3) }, label = { Text("单卷分钟数 (0 不限)") }, singleLine = true)
     }
     AppDialog(
         show = confirmExport,

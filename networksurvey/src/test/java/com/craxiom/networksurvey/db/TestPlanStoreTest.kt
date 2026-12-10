@@ -59,6 +59,21 @@ class TestPlanStoreTest {
         assertEquals(500L, json.getLong("csv_interval_ms"))
     }
 
+    @Test fun recordingOnlyRoundTripsWithoutASavedBusinessPlan() {
+        val plan = TestPlan(name = "recording", recording = TaskRecordingFormat.Qmdl, recordingOnly = true)
+        assertEquals(plan, testPlanFromJson(plan.toJson()))
+        plan.validate()
+        assertEquals(0, plan.attempts)
+    }
+
+    @Test fun explicitStopPolicyRoundTripsAndOldPlansKeepTheirBehavior() {
+        val plan = plan().copy(keepRecordingUntilStopped = true)
+        store.save(plan)
+        assertTrue(store.plan(plan.id).keepRecordingUntilStopped)
+        val old = plan.toJson().apply { remove("keep_recording_until_stopped") }
+        assertFalse(testPlanFromJson(old).keepRecordingUntilStopped)
+    }
+
     @Test fun legacyPlanJsonWithoutRecordingKeyIsMigrated() {
         fun legacy(needLog: Boolean, format: String) = plan().toJson().apply {
             remove("recording"); remove("csv_fields"); remove("csv_interval_ms")
@@ -143,5 +158,34 @@ class TestPlanStoreTest {
         assertFalse(exported.contains("example.invalid")); assertFalse(exported.contains("\"user\""))
         assertTrue(exported.contains("WebDAV")); assertTrue(exported.contains("CQT"))
         assertNull(store.taskExport("missing"))
+    }
+
+    @Test fun recordingCompletionIsStoredSeparatelyFromStoppedBusinessAndExported() {
+        val plan = plan()
+        store.begin("task", plan)
+        store.finish("task", TestRunOutcome.Cancelled, "", TestRecordingOutcome.Completed)
+        assertEquals(TestRunOutcome.Cancelled, store.runs().single().outcome)
+        assertEquals(TestRecordingOutcome.Completed, store.runs().single().recordingOutcome)
+        val exported = store.taskExport("task")!!
+        assertEquals("Completed", exported.getString("recording_outcome"))
+        assertEquals("Cancelled", exported.getString("outcome"))
+    }
+
+    @Test fun upgradingOldRunTablePreservesHistoryAndDoesNotInventRecordingSuccess() {
+        store.close()
+        app.deleteDatabase("test_plans.db")
+        val file = app.getDatabasePath("test_plans.db")
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            db.execSQL("""CREATE TABLE test_run(task_id TEXT PRIMARY KEY,name TEXT NOT NULL,snapshot TEXT NOT NULL,
+                started_at INTEGER NOT NULL,ended_at INTEGER,outcome TEXT NOT NULL,detail TEXT NOT NULL)""")
+            db.execSQL("INSERT INTO test_run VALUES('old','keep','encrypted',100,200,'Cancelled','old detail')")
+            db.version = 1
+        }
+        store = TestPlanStore(app, { it.reversed() }, { it.reversed() })
+        val run = store.runs().single()
+        assertEquals("keep", run.name)
+        assertEquals(TestRunOutcome.Cancelled, run.outcome)
+        assertNull(run.recordingOutcome)
+        assertEquals(2, store.readableDatabase.version)
     }
 }

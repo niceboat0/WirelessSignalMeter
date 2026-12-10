@@ -125,6 +125,26 @@ internal fun RootSignalScreen(
     bottomPadding: Dp,
     androidCells: CellularViewModel,
     isSignalTab: Boolean,
+    replayMode: Boolean = false,
+) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalDiagnosticClock provides state.replayElapsedMs) {
+        RootSignalBody(state, chartFor, bottomPadding, androidCells, isSignalTab, replayMode)
+    }
+}
+
+private val LocalDiagnosticClock = androidx.compose.runtime.staticCompositionLocalOf<Long?> { null }
+
+@Composable
+private fun diagnosticNow(): Long = LocalDiagnosticClock.current ?: SystemClock.elapsedRealtime()
+
+@Composable
+private fun RootSignalBody(
+    state: RootSignalState,
+    chartFor: (String, Int) -> CellularChartViewModel,
+    bottomPadding: Dp,
+    androidCells: CellularViewModel,
+    isSignalTab: Boolean,
+    replayMode: Boolean,
 ) {
     val allRecords = remember(state.records) { state.records.groupBy { it.type } }
     val systemProtocol by androidCells.servingCellProtocol.observeAsState(CellularProtocol.NONE)
@@ -140,13 +160,13 @@ internal fun RootSignalScreen(
         }
     }
     val autoSim = SimSelection.automaticSim(matchedServing.ifEmpty { allServing }.map { it.data.diagSim() })
-    val radioSim = SimSelection.resolve(state.simTagged, state.selectedSim, autoSim)
+    val radioSim = if (replayMode) state.selectedSim else SimSelection.resolve(state.simTagged, state.selectedSim, autoSim)
     val records = remember(allRecords, radioSim) {
         allRecords.mapValues { (_, rows) -> rows.filter { it.data.diagSim() == radioSim } }
     }
     val servingRecords = records["serving"].orEmpty()
     val serving = remember(servingRecords) { servingRecords.associateBy { it.data.optString("rat") } }
-    val now = SystemClock.elapsedRealtime()
+    val now = diagnosticNow()
     // The collector republishes both serving snapshots. Use the age of the modem observation when only one RAT is live.
     val liveDiagRat = serving.entries.filter { (_, record) ->
         val modemAge = record.data.optLong("seen_age_ms", -1)
@@ -168,7 +188,7 @@ internal fun RootSignalScreen(
         lteData?.withDiag(diagServing?.data) ?: nrData?.withDiag(diagServing?.data) ?: diagServing?.data
     }
     val lteRrcSinr = records.latest("lte_rrc_sinr")?.takeIf {
-        rat == "LTE" && it.id !in state.cachedMeasureIds && SystemClock.elapsedRealtime() - it.receivedAt <= 5_000 &&
+        rat == "LTE" && it.id !in state.cachedMeasureIds && now - it.receivedAt <= 5_000 &&
             servingData != null && it.data.channel("pci") == servingData.channel("pci") &&
             it.data.channel("arfcn") == servingData.channel("arfcn")
     }?.data?.neighborMetric("sinr_index", "LTE", singleReading = true)?.value
@@ -255,13 +275,26 @@ internal fun RootSignalScreen(
     val headlineSinrValue = remember(servingData, lteRrcSinr) { readHeadlineSinr(servingData, lteRrcSinr) }
     // A task CSV recording follows the cell and SIM this page resolved, including Android-only values.
     SideEffect {
-        SignalCsvCapture.publishView(SignalCaptureView(rat, radioSim, servingData, headlineSinrValue, registeredPlmn))
+        if (!replayMode) SignalCsvCapture.publishView(SignalCaptureView(rat, radioSim, servingData, headlineSinrValue, registeredPlmn))
     }
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding),
     ) {
-        item("network") { ServingNetworkCard(androidCells) }
+        item("network") {
+            if (replayMode) SignalSectionCard {
+                Text(listOfNotNull(rat, servingData?.optInt("mcc", -1)?.takeIf { it > 0 }?.let { mcc ->
+                    "$mcc/${servingData.optInt("mnc", -1)}" }).joinToString(" · "),
+                    style = MaterialTheme.typography.titleMedium)
+            } else ServingNetworkCard(androidCells)
+        }
+        if (replayMode) records["csv_sample"]?.firstOrNull()?.data?.optJSONObject("values")?.let { values ->
+            item("csv-values") {
+                SignalParameterCard("CSV 参数", values.keys().asSequence().filter {
+                    it !in setOf("Timestamp", "Latitude", "Longitude", "Altitude_m", "Accuracy_m", "Speed_mps")
+                }.map { DiagField(it, values.optString(it)) }.toList())
+            }
+        }
         if (rat != null &&
             (rat != "NR" || state.nrCarriers.count { !it.lastObservation() } < 2)) {
             item("metrics:$rat") {
@@ -321,7 +354,7 @@ internal fun RootSignalScreen(
                 state.cachedMeasureIds, cellChangedAt)
             if (rat == "NR") MeasurementCandidates(records["nr_meas_candidate"].orEmpty())
         }
-        item("trend:$rat") {
+        if (!replayMode) item("trend:$rat") {
             CellularChartComponent(viewModel = chartFor(rat, radioSim), active = isSignalTab)
         }
         item("cell-details:$rat") {
@@ -333,7 +366,7 @@ internal fun RootSignalScreen(
         // Keep the NAS session picker within the SIM selected by the shared signal-page switch.
         // The picker may still choose another PDU/bearer on that SIM, but must not switch cards.
         item("nas:$rat") { NasConfiguration(rat, records) }
-        item("throughput:$rat") { LayerThroughput(rat, records, identity, isSignalTab) }
+        item("throughput:$rat") { LayerThroughput(rat, records, identity, isSignalTab, replayMode) }
         item("scheduling:$rat") { PhysicalScheduling(rat, identity, servingData, records) }
     }
 }
@@ -547,10 +580,11 @@ private fun DiagRecord.matchesLteServing(identity: ServingIdentity?) =
     identity != null && data.channel("pci") == identity.pci && data.channel("earfcn") == identity.arfcn
 
 @Composable
-private fun LayerThroughput(rat: String, records: Map<String, List<DiagRecord>>, identity: ServingIdentity?, active: Boolean) {
+private fun LayerThroughput(rat: String, records: Map<String, List<DiagRecord>>, identity: ServingIdentity?, active: Boolean,
+                            replayMode: Boolean = false) {
     val owner = LocalLifecycleOwner.current
-    val traffic by produceState(MobileThroughput(0, null, null), owner, active, rat) {
-        if (active) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+    val traffic by produceState(MobileThroughput(0, null, null), owner, active, rat, replayMode) {
+        if (active && !replayMode) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var sample = MobileTrafficSample.read()
             value = MobileThroughput(sample.time, null, null)
             while (isActive) {
@@ -561,7 +595,7 @@ private fun LayerThroughput(rat: String, records: Map<String, List<DiagRecord>>,
             }
         }
     }
-    val now = maxOf(traffic.sampledAt, SystemClock.elapsedRealtime())
+    val now = if (replayMode) diagnosticNow() else maxOf(traffic.sampledAt, diagnosticNow())
     fun fresh(record: DiagRecord) = active && now - record.receivedAt in 0..THROUGHPUT_FRESH_MS
     fun recent(type: String) = records.latest(type)?.takeIf {
         fresh(it) && when {
@@ -617,7 +651,7 @@ private fun LayerThroughput(rat: String, records: Map<String, List<DiagRecord>>,
     else reported("lte_dl_sched", "mac_crc_tb_mbps", "cc")
     val macDl = macDlStats ?: macDlTb
     val rows = listOf(
-        row("APP", traffic.ul.takeIf { active }, traffic.dl.takeIf { active }),
+        row("APP", traffic.ul.takeIf { active && !replayMode }, traffic.dl.takeIf { active && !replayMode }),
         row("PDCP", rate("PDCP", "UL"), rate("PDCP", "DL")),
         row("RLC", rate("RLC", "UL"), rate("RLC", "DL")),
         row("MAC", macUlStats ?: macUlTb, macDl),
@@ -653,7 +687,7 @@ private data class MobileTrafficSample(val time: Long, val tx: Long, val rx: Lon
 @Composable
 private fun Map<String, List<DiagRecord>>.servingSchedule(identity: ServingIdentity?): List<DiagRecord> {
     if (identity == null || identity.arfcn < 0 || identity.pci < 0) return emptyList()
-    val now = SystemClock.elapsedRealtime()
+    val now = diagnosticNow()
     return get("schedule_sample").orEmpty().filter {
         it.data.optString("rat") == identity.rat && it.data.channel("serving_pci") == identity.pci &&
             it.data.channel("serving_arfcn") == identity.arfcn && now - it.receivedAt <= LAST_DIAG_MS
@@ -666,7 +700,7 @@ private fun PhysicalScheduling(
 ) {
     val nr = rat == "NR"
     val prefix = if (nr) "nr" else "lte"
-    val now = SystemClock.elapsedRealtime()
+    val now = diagnosticNow()
     val snapshots = records.servingSchedule(identity)
     fun samples(suffix: String) = scheduleByCarrier(snapshots, "${prefix}_$suffix", now)
     val dl = samples("dl_sched")
@@ -906,7 +940,7 @@ private fun servingCellFields(
     val trsSnr = servingSnr.filter { it.data.optString("rs") == "TRS" }.maxByOrNull { it.id }?.data?.number("sinr")
     val ssbChains = records["nr_ssb_rx"].orEmpty().filter {
         it.data.channel("pci") == identity.pci && it.data.channel("arfcn") == identity.arfcn &&
-            SystemClock.elapsedRealtime() - it.receivedAt <= NR_RX_SAMPLE_TIMEOUT
+            diagnosticNow() - it.receivedAt <= NR_RX_SAMPLE_TIMEOUT
     }.sortedWith(compareByDescending<DiagRecord> { it.source == "B8D8" }.thenByDescending { it.id })
     val schedulePrefix = if (identity.isNr) "nr" else "lte"
     val pcellSchedule = records.servingSchedule(identity).filter { it.data.channel("cc") == 0 }
@@ -1308,7 +1342,7 @@ internal fun RootSignalState.mapDiagNeighbors(station: StationInfo): Set<MapNeig
     if (serving.channel("pci") != station.pci || serving.channel("arfcn") != station.earfcn) return null
     val cellId = serving.optLong("cid", -1)
     if (cellId > 0 && station.cellId > 0 && cellId != station.cellId) return null
-    val now = SystemClock.elapsedRealtime()
+    val now = replayElapsedMs ?: SystemClock.elapsedRealtime()
     val seenAge = serving.optLong("seen_age_ms", -1)
     if (seenAge < 0 || now - latestServing.receivedAt + seenAge > 20_000L) return null
     val recent = selected.filter { it.id !in cachedMeasureIds && now - it.receivedAt in 0..30_000L }
@@ -1317,6 +1351,38 @@ internal fun RootSignalState.mapDiagNeighbors(station: StationInfo): Set<MapNeig
         .map { MapNeighborCell(rat == "NR", it.pci, it.channel) }
         .toSet()
         .takeIf { it.isNotEmpty() }
+}
+
+/** Converts the live DIAG serving snapshot into the map model so the map does not
+ * silently replace a DIAG measurement with an Android CellInfo sample. */
+internal fun RootSignalState.mapDiagServingStation(): StationInfo? {
+    if (status != RootDiagStatus.Running) return null
+    val record = records.asSequence()
+        .filter { it.type == "serving" && (selectedSim == 0 || it.data.diagSim() == selectedSim) }
+        .maxByOrNull { it.receivedAt } ?: return null
+    if (!record.hasLiveSignalMeasurement(replayElapsedMs ?: SystemClock.elapsedRealtime())) return null
+    val data = record.data
+    val rat = data.optString("rat").takeIf { it == "LTE" || it == "NR" } ?: return null
+    return StationInfo().apply {
+        setServing(true)
+        setRegistered(true)
+        networkType = rat
+        cellId = data.optLong("cid", data.optLong("cell_id", -1L))
+        gnbId = data.optInt("gnb_id", data.optInt("gnbid", -1))
+        sectorId = data.optInt("sector_id", data.optInt("sector", -1))
+        pci = data.channel("pci") ?: -1
+        earfcn = data.channel("arfcn") ?: data.channel("channel") ?: -1
+        mcc = data.optInt("mcc", -1)
+        mnc = data.optInt("mnc", -1)
+        tac = data.optInt("tac", -1)
+        band = data.optInt("band", -1)
+        bandLabel = data.optString("band_name").takeIf { it.isNotBlank() }
+        rsrp = data.optInt("rsrp", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE } ?: -999
+        signalDbm = rsrp
+        rsrq = data.optInt("rsrq", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE } ?: -999
+        sinr = data.optInt("sinr", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE } ?: -999
+        timestamp = record.receivedAt
+    }
 }
 
 @Composable
@@ -1354,7 +1420,7 @@ internal fun NeighborMeasurements(
                 it.rsrp.reading(), it.rsrq.reading(), it.sinr.reading(), androidSource)
         }
     }
-    val now = SystemClock.elapsedRealtime()
+    val now = diagnosticNow()
     // DIAG readings are newest-first. Only redo the merge when an input changes or a reading expires.
     val expiredThrough = diag.firstOrNull { it.receivedAt > 0 && now - it.receivedAt > NEIGHBOR_FRESH_MS }?.receivedAt
     val neighbors = remember(diag, android, expiredThrough, cellChangedAt) {
@@ -1440,7 +1506,7 @@ internal fun NeighborMeasurementsCard(
  */
 @Composable
 private fun MeasurementCandidates(records: List<DiagRecord>) {
-    val now = SystemClock.elapsedRealtime()
+    val now = diagnosticNow()
     val rows = records
         .filter { now - it.receivedAt in 0..NEIGHBOR_FRESH_MS }
         .mapNotNull { record ->

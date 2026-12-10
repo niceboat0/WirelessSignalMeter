@@ -146,6 +146,7 @@ internal class RecordingLocationCoordinator(
     private val floorPlans: CqtFloorPlanLibrary,
 ) {
     private var activeTaskId: String? = null
+    private val androidRsrp = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, Double>>()
 
     fun onTaskStarted(taskId: String, directory: File) {
         if (activeTaskId == taskId) return
@@ -166,6 +167,7 @@ internal class RecordingLocationCoordinator(
             throw error
         }
         activeTaskId = taskId
+        androidRsrp.clear()
         feed.start(taskId, clock) { fix ->
             if (mode == SurveyLocationMode.DT) sidecar.accept(fix)
         }
@@ -174,7 +176,17 @@ internal class RecordingLocationCoordinator(
         CqtFloorMarks.bind(
             plan = plan,
             onMark = { point ->
-                sidecar.mark(point.copy(clockId = clock, taskId = taskId, gnss = feed.latestFix()))
+                val target = SimSelection.target.value
+                val sample = target.subscriptionId?.let(androidRsrp::get)
+                    ?: androidRsrp.values.singleOrNull()?.takeIf { target.count <= 1 }
+                val fallback = sample?.takeIf {
+                    point.elapsedRealtimeMs - it.first in 0..5_000
+                }?.second
+                val stored = point.copy(clockId = clock, taskId = taskId, gnss = feed.latestFix(),
+                    floorId = CqtFloorMarks.floor.value.floorId,
+                    floorRevision = CqtFloorMarks.floor.value.revision,
+                    rsrpDbm = point.rsrpDbm?.takeIf { it in -160.0..-20.0 } ?: fallback)
+                stored.takeIf { sidecar.mark(it) }
             },
             onUndo = { sidecar.undo() },
             onReplaceFloor = { next, image -> sidecar.replaceFloor(next, image) },
@@ -197,6 +209,9 @@ internal class RecordingLocationCoordinator(
         if (activeTaskId != taskId) return
         val wrapper = records.mapServingCell() ?: return
         val station = wrapper.toStationInfo() ?: return
+        if (station.rsrp in -160..-20) {
+            androidRsrp[subscriptionId] = android.os.SystemClock.elapsedRealtime() to station.rsrp.toDouble()
+        } else androidRsrp.remove(subscriptionId)
         val fix = feed.latestFix()?.takeIf { it.taskId == taskId && it.qualified() }
         val slot = runCatching { SubscriptionManager.getSlotIndex(subscriptionId) }.getOrDefault(-1).takeIf { it >= 0 }
         TaskDiagnosticArchive.append(taskId, JSONObject().put("type", "android_map_sample")

@@ -8,7 +8,7 @@
 #ifndef DIAG_REC_LIMIT
 #define DIAG_REC_LIMIT (128LL * 1024 * 1024)
 #endif
-#define DIAG_REC_SLOTS 64
+#define DIAG_REC_SLOTS 256
 #define DIAG_REC_RECORD 65535
 #define DIAG_REC_BUFFER (256 * 1024)
 
@@ -40,6 +40,19 @@ static int diag_rec_push(struct diag_rec_queue *q, const uint8_t *data, uint16_t
     q->tail = (q->tail + 1) % DIAG_REC_SLOTS;
     if (++q->count > q->high_water) q->high_water = q->count;
     return 1;
+}
+
+/* Session and index IDs are 1/2; callback subscriptions are 0/1. */
+static int diag_rec_push_sim(struct diag_rec_queue *q, const uint8_t *data, uint16_t len,
+                            int64_t wall, int64_t mono, int sim, int recording_sim) {
+    if (recording_sim != -1 &&
+        (recording_sim < 1 || recording_sim > 2 || sim != recording_sim - 1)) return 0;
+    int result = diag_rec_push(q, data, len, wall, mono);
+    if (result > 0) {
+        q->items[(q->tail + DIAG_REC_SLOTS - 1) % DIAG_REC_SLOTS].sim =
+            sim >= 0 && sim < 2 ? (uint8_t)(sim + 1) : 0;
+    }
+    return result;
 }
 
 static int diag_rec_pop(struct diag_rec_queue *q, struct diag_rec_item *out) {
@@ -199,12 +212,14 @@ static int diag_rec_rotate(struct diag_rec_sink *sink, const struct diag_rec_ite
 static int diag_rec_append(struct diag_rec_sink *sink, const struct diag_rec_item *item) {
     if (sink->fd < 0 || sink->error) return 0;
     size_t size = sink->raw ? item->len : diag_rec_frame(item->data, item->len, sink->frame);
-    if (size > sink->limit) { sink->error = 90; return 0; } /* EMSGSIZE */
+    /* A zero limit is the explicit unlimited policy. The file still has normal
+       filesystem and I/O limits, but the recorder will not split or stop by size. */
+    if (sink->limit && size > sink->limit) { sink->error = 90; return 0; } /* EMSGSIZE */
     if (sink->duration_ms && sink->segment.packets + sink->pending_packets > 0 &&
         item->mono_ms >= sink->segment.start_mono_ms &&
         (uint64_t)(item->mono_ms - sink->segment.start_mono_ms) >= sink->duration_ms &&
         !diag_rec_rotate_reason(sink, item, "time")) return 0;
-    if (sink->segment.bytes + sink->pending + size > sink->limit &&
+    if (sink->limit && sink->segment.bytes + sink->pending + size > sink->limit &&
         !diag_rec_rotate(sink, item)) return 0;
     if (size > sizeof sink->buffer - sink->pending && !diag_rec_flush(sink)) return 0;
     if (sink->ops->index) {

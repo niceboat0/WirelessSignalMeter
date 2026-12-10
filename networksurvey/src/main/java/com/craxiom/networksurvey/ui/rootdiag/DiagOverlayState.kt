@@ -9,7 +9,9 @@ internal data class DiagOverlaySnapshot(
     val status: String = "",
     val rat: String = "",
     val pci: Int? = null,
+    val arfcn: Int? = null,
     val rsrp: Double? = null,
+    val rsrq: Double? = null,
     val sinr: Double? = null,
     val imsReg: String = "unknown",
     val imsRegSource: String = "",
@@ -22,4 +24,5 @@ internal object DiagOverlayState {
     private val mutable = MutableStateFlow(DiagOverlaySnapshot())
     val snapshot = mutable.asStateFlow()
     fun publish(value: DiagOverlaySnapshot) { mutable.value = value }
+    val appVisible = MutableStateFlow(false)
 }

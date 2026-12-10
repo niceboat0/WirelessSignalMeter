@@ -1,6 +1,9 @@
 package com.craxiom.networksurvey.ui.tasks
 
+import android.content.Intent
 import android.text.format.DateFormat
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -10,6 +13,7 @@ import androidx.compose.material.icons.automirrored.rounded.ListAlt
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -42,9 +46,10 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.Locale
+import java.util.UUID
 
 @Composable
-internal fun TestPlansScreen(onBack: () -> Unit) {
+internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationMode) -> Unit) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val execution by TestPlanService.state.collectAsStateWithLifecycle()
@@ -54,11 +59,20 @@ internal fun TestPlansScreen(onBack: () -> Unit) {
     var profiles by remember { mutableStateOf(emptyList<SpeedServer>()) }
     var current by remember { mutableStateOf<SpeedServer?>(null) }
     var editing by remember { mutableStateOf<TestPlan?>(null) }
-    var starting by remember { mutableStateOf<TestPlan?>(null) }
+    var starting by remember { mutableStateOf(false) }
+    var selectedPlanIds by remember { mutableStateOf(emptySet<String>()) }
+    var startName by remember { mutableStateOf("") }
+    var startLoops by remember { mutableStateOf("1") }
+    var startInterval by remember { mutableStateOf("5") }
+    var startRecording by remember { mutableStateOf(TaskRecordingFormat.Qmdl) }
+    var startLocation by remember { mutableStateOf(SurveyLocationMode.DT) }
+    var startCsv by remember { mutableStateOf(RootDiagPrefs.signalCsvConfig(context)) }
+    var startCsvSettings by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<TestPlan?>(null) }
     var selectedRun by remember { mutableStateOf<TestRunSummary?>(null) }
     var results by remember { mutableStateOf(emptyList<TestAttempt>()) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showOverlayPermission by rememberSaveable { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(context) {
@@ -98,7 +112,7 @@ internal fun TestPlansScreen(onBack: () -> Unit) {
     Scaffold(
         containerColor = colors.background,
         contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = { TitleBar("测试计划", compact = true, onBackClick = onBack) },
+        topBar = { TitleBar("测试任务", compact = true, onBackClick = onBack) },
     ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
@@ -107,7 +121,8 @@ internal fun TestPlansScreen(onBack: () -> Unit) {
             if (execution.phase != TestExecutionPhase.Idle) item("execution") {
                 PlanCard {
                     Text(execution.planName, style = MaterialTheme.typography.titleMedium)
-                    Text(if (execution.busy) execution.phase.label else execution.outcome?.label.orEmpty())
+                    Text(if (execution.busy) execution.phase.label else
+                        execution.recordingOutcome?.label ?: execution.outcome?.label.orEmpty())
                     if (execution.total > 0) Text("${execution.ordinal} / ${execution.total} · ${execution.stepTitle}",
                         color = colors.onSurfaceVariant)
                     if (execution.phase == TestExecutionPhase.Waiting) Text("${execution.waitSeconds} 秒")
@@ -121,6 +136,31 @@ internal fun TestPlansScreen(onBack: () -> Unit) {
                         ) { Icon(Icons.Rounded.Stop, null); Spacer(Modifier.width(6.dp)); Text("停止测试") }
                     }
                     if (execution.detail.isNotBlank()) Text(execution.detail, color = colors.error)
+                }
+            }
+            item("start") {
+                PlanCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("开始测试", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Button(enabled = loaded && !execution.busy, onClick = {
+                            selectedPlanIds = plans.take(1).map { it.id }.toSet()
+                            val first = plans.firstOrNull()
+                            startName = first?.name ?: "采集 ${DateFormat.format("MM-dd HH:mm:ss", System.currentTimeMillis())}"
+                            startLoops = first?.loops?.toString() ?: "1"
+                            startInterval = first?.steps?.firstOrNull()?.intervalSeconds?.toString() ?: "5"
+                            startRecording = first?.recording?.takeIf { it.records } ?: TaskRecordingFormat.Qmdl
+                            startLocation = first?.locationMode ?: SurveyLocationMode.DT
+                            startCsv = first?.let { SignalCsvConfig(it.csvFields, it.csvIntervalMs) }
+                                ?: RootDiagPrefs.signalCsvConfig(context)
+                            starting = true
+                        }) {
+                            Icon(Icons.Rounded.PlayArrow, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("开始测试")
+                        }
+                    }
                 }
             }
             item("new") {
@@ -138,18 +178,11 @@ internal fun TestPlansScreen(onBack: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(plan.name, style = MaterialTheme.typography.titleMedium)
-                            Text("${plan.steps.count { it.enabled }} 项 · ${plan.loops} 组 · ${plan.attempts} 次",
+                            Text("${plan.steps.count { it.enabled }} 项 · ${plan.steps.filter { it.enabled }.sumOf { it.repeats }} 次",
                                 color = colors.onSurfaceVariant)
                         }
                         IconButton(onClick = { editing = plan }) { Icon(Icons.Rounded.Edit, "编辑计划") }
                         IconButton(onClick = { deleting = plan }) { Icon(Icons.Rounded.DeleteOutline, "删除计划") }
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(listOf(plan.locationMode.name, plan.recording.label).joinToString(" · "),
-                            Modifier.weight(1f), color = colors.onSurfaceVariant)
-                        Button(enabled = !execution.busy, onClick = { starting = plan }) {
-                            Icon(Icons.Rounded.PlayArrow, null); Text("开始测试")
-                        }
                     }
                 }
             }
@@ -161,7 +194,7 @@ internal fun TestPlansScreen(onBack: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(run.name, style = MaterialTheme.typography.titleMedium)
-                            Text("${DateFormat.format("MM-dd HH:mm", run.startedAt)} · ${run.outcome.label}",
+                            Text("${DateFormat.format("MM-dd HH:mm", run.startedAt)} · ${run.recordingOutcome?.label ?: run.outcome.label}",
                                 color = colors.onSurfaceVariant)
                         }
                         IconButton(onClick = { selectedRun = run }) { Icon(Icons.AutoMirrored.Rounded.ListAlt, "查看结果") }
@@ -176,33 +209,139 @@ internal fun TestPlansScreen(onBack: () -> Unit) {
         withContext(Dispatchers.IO) { requireNotNull(store).save(it) }
         editing = null
     }) }
-    starting?.let { plan -> AppDialog(true, "开始 ${plan.name}", { starting = null }, "开始测试", {
-        try {
-            if (!TestPlanService.start(context, plan)) error = "已有测试正在运行，或测试服务启动失败"
-        } catch (failure: IllegalArgumentException) { error = failure.message }
-        starting = null
-    }, dismissText = "取消", confirmEnabled = !execution.busy) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(plan.name, { starting = plan.copy(name = it.take(80)) }, label = { Text("本次名称") }, singleLine = true)
-            OutlinedTextField(plan.loops.toString(), { text ->
-                text.toIntOrNull()?.takeIf { it in 1..20 }?.let { starting = plan.copy(loops = it) }
-            }, label = { Text("本次循环") }, singleLine = true)
-            ChoiceRow(SurveyLocationMode.entries.map { it.name }, plan.locationMode.ordinal) {
-                starting = plan.copy(locationMode = SurveyLocationMode.entries[it])
-            }
-            RecordingChoice(plan, true) { starting = it }
-            if (plan.recording.diagFormat != null) {
-                ChoiceRow(listOf("64 MiB", "128 MiB", "256 MiB", "512 MiB"),
-                    listOf(64, 128, 256, 512).indexOf(plan.volumeMiB).coerceAtLeast(0)) {
-                    starting = plan.copy(volumeMiB = listOf(64, 128, 256, 512)[it])
+    if (starting) AppDialog(true, "开始测试", { starting = false }, "确定", {
+        if (!Settings.canDrawOverlays(context)) {
+            showOverlayPermission = true
+        } else {
+            try {
+                val selected = plans.filter { it.id in selectedPlanIds }
+                check(!TaskReplayController.state.value.active) { "请先退出数据回放" }
+                val loops = startLoops.toIntOrNull() ?: 0
+                val interval = startInterval.toIntOrNull() ?: -1
+                require(loops in 1..20 && interval in 0..120) { "循环次数为 1–20，业务间隔为 0–120 秒" }
+                val steps = selected.flatMap { plan ->
+                    plan.steps.filter { it.enabled }.map { step ->
+                        step.copy(id = UUID.randomUUID().toString(), intervalSeconds = interval)
+                    }
                 }
-                ChoiceRow(listOf("不限时", "5 分钟", "15 分钟", "30 分钟"),
-                    listOf(0, 5, 15, 30).indexOf(plan.volumeMinutes).coerceAtLeast(0)) {
-                    starting = plan.copy(volumeMinutes = listOf(0, 5, 15, 30)[it])
+                val base = selected.firstOrNull() ?: TestPlan()
+                val combined = TestPlan(
+                    name = startName.trim().take(80),
+                    steps = steps,
+                    loops = loops,
+                    stopOnFailure = false,
+                    recording = startRecording,
+                    csvFields = startCsv.fields,
+                    csvIntervalMs = startCsv.intervalMs,
+                    locationMode = startLocation,
+                    volumeMiB = base.volumeMiB,
+                    volumeMinutes = 0,
+                    recordingOnly = selected.isEmpty(),
+                    keepRecordingUntilStopped = true,
+                )
+                combined.validate()
+                if (!TestPlanService.start(context, combined)) error = "已有测试正在运行，或测试服务启动失败"
+                else {
+                    RootDiagPrefs.setOverlayWanted(context, true)
+                    RootDiagCollectorService.refreshOverlay(context)
+                    starting = false
+                    onOpenTaskMap(startLocation)
+                }
+            } catch (failure: IllegalArgumentException) { error = failure.message }
+            catch (failure: IllegalStateException) { error = failure.message }
+        }
+    }, dismissText = "取消", confirmEnabled = !execution.busy, scrollContent = false) {
+        LazyColumn(
+            Modifier.heightIn(max = 520.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Text("选择测试计划（可多选）", style = MaterialTheme.typography.titleSmall)
+                FilterChip(selectedPlanIds.isEmpty(), { selectedPlanIds = emptySet() }, label = { Text("仅录制数据") })
+            }
+            items(plans, key = { "start:${it.id}" }) { plan ->
+                FilterChip(
+                    selected = plan.id in selectedPlanIds,
+                    onClick = {
+                        selectedPlanIds = if (plan.id in selectedPlanIds) {
+                            selectedPlanIds - plan.id
+                        } else {
+                            selectedPlanIds + plan.id
+                        }
+                    },
+                    label = {
+                        Column {
+                            Text(plan.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${plan.steps.count { it.enabled }} 项 · ${plan.attempts} 次",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    leadingIcon = if (plan.id in selectedPlanIds) {
+                        { Icon(Icons.Rounded.Check, null) }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            item {
+                OutlinedTextField(startName, { startName = it.take(80) },
+                    label = { Text("数据名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(startLoops, { startLoops = it.filter(Char::isDigit).take(2) },
+                        label = { Text("循环次数") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(startInterval, { startInterval = it.filter(Char::isDigit).take(3) },
+                        label = { Text("业务间隔（秒）") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true, modifier = Modifier.weight(1f))
+                }
+            }
+            item {
+                Text("数据格式", style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TaskRecordingFormat.entries.filter { it.records }.forEach { format ->
+                        FilterChip(format == startRecording, { startRecording = format },
+                            label = { Text(format.label) })
+                    }
+                }
+                if (startRecording == TaskRecordingFormat.Csv) TextButton(onClick = { startCsvSettings = true }) {
+                    Icon(Icons.Rounded.Tune, null); Text("CSV 参数")
+                }
+            }
+            item {
+                Text("定位模式", style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SurveyLocationMode.entries.forEach { mode ->
+                        FilterChip(mode == startLocation, { startLocation = mode },
+                            label = { Text(mode.label) })
+                    }
                 }
             }
         }
-    } }
+    }
+    SignalCsvSettingsDialog(startCsvSettings, startCsv, { startCsvSettings = false }) { chosen ->
+        startCsv = chosen
+        RootDiagPrefs.setSignalCsvConfig(context, chosen)
+        startCsvSettings = false
+    }
+    AppDialog(
+        show = showOverlayPermission,
+        onDismissRequest = { showOverlayPermission = false },
+        title = "需要悬浮窗权限",
+        confirmText = "打开设置",
+        dismissText = "取消",
+        onConfirm = {
+            showOverlayPermission = false
+            context.startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        },
+    ) {
+        Text("开始测试会自动显示采集悬浮窗。请先允许“显示在其他应用上层”，返回后再次点击开始测试。")
+    }
     deleting?.let { plan -> AppDialog(true, "删除 ${plan.name}？", { deleting = null }, "删除", {
         scope.launch {
             try { withContext(Dispatchers.IO) { store?.delete(plan.id) }; deleting = null }
@@ -242,13 +381,16 @@ private fun PlanCard(content: @Composable ColumnScope.() -> Unit) {
 private fun PlanEditor(initial: TestPlan, profiles: List<SpeedServer>, onDismiss: () -> Unit,
                        onSave: suspend (TestPlan) -> Unit) {
     val scope = rememberCoroutineScope()
-    var plan by remember(initial.id) { mutableStateOf(initial.snapshot()) }
-    var loops by remember(initial.id) { mutableStateOf(initial.loops.toString()) }
+    var plan by remember(initial.id) {
+        mutableStateOf(initial.snapshot().let {
+            if (it.recording == TaskRecordingFormat.None) it.copy(recording = TaskRecordingFormat.Qmdl) else it
+        })
+    }
     var step by remember { mutableStateOf<TestStep?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     AppDialog(step == null, "测试计划", { if (!busy) onDismiss() }, "保存", {
-        val next = plan.copy(name = plan.name.trim(), loops = loops.toIntOrNull() ?: 0)
+        val next = plan.copy(name = plan.name.trim())
         try { next.validate() } catch (failure: IllegalArgumentException) { error = failure.message; return@AppDialog }
         busy = true
         scope.launch {
@@ -261,22 +403,6 @@ private fun PlanEditor(initial: TestPlan, profiles: List<SpeedServer>, onDismiss
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(plan.name, { plan = plan.copy(name = it.take(80)) }, label = { Text("计划名称") }, singleLine = true,
                 enabled = !busy, modifier = Modifier.fillMaxWidth())
-            NumberField(loops, { loops = it }, "整组循环（1–20）", !busy)
-            ChoiceRow(SurveyLocationMode.entries.map { it.name }, plan.locationMode.ordinal, !busy) {
-                plan = plan.copy(locationMode = SurveyLocationMode.entries[it])
-            }
-            ToggleRow("失败后停止", plan.stopOnFailure, !busy) { plan = plan.copy(stopOnFailure = it) }
-            RecordingChoice(plan, !busy) { plan = it }
-            if (plan.recording.diagFormat != null) {
-                ChoiceRow(listOf("64 MiB", "128 MiB", "256 MiB", "512 MiB"),
-                    listOf(64, 128, 256, 512).indexOf(plan.volumeMiB).coerceAtLeast(0), !busy) {
-                    plan = plan.copy(volumeMiB = listOf(64, 128, 256, 512)[it])
-                }
-                ChoiceRow(listOf("不限时", "5 分钟", "15 分钟", "30 分钟"),
-                    listOf(0, 5, 15, 30).indexOf(plan.volumeMinutes).coerceAtLeast(0), !busy) {
-                    plan = plan.copy(volumeMinutes = listOf(0, 5, 15, 30)[it])
-                }
-            }
             plan.steps.forEachIndexed { index, item ->
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -405,16 +531,17 @@ private fun ToggleRow(label: String, checked: Boolean, enabled: Boolean = true, 
     }
 }
 
-/** 不录制 / CSV / QMDL / DLF; CSV shows its fields and interval with a settings button. */
+/** CSV / QMDL / DLF; CSV shows its fields and interval with a settings button. */
 @Composable
 private fun RecordingChoice(plan: TestPlan, enabled: Boolean, change: (TestPlan) -> Unit) {
     val context = LocalContext.current.applicationContext
     var csvSettings by remember { mutableStateOf(false) }
     val config = SignalCsvConfig(plan.csvFields, plan.csvIntervalMs)
+    val formats = listOf(TaskRecordingFormat.Qmdl, TaskRecordingFormat.Dlf, TaskRecordingFormat.Csv)
+    val selected = formats.indexOf(plan.recording).coerceAtLeast(0)
     Text("录制格式")
-    // No check mark, so the four labels keep their width.
-    ChoiceRow(TaskRecordingFormat.entries.map { it.label }, plan.recording.ordinal, enabled, showIcon = false) {
-        change(plan.copy(recording = TaskRecordingFormat.entries[it]))
+    ChoiceRow(formats.map { it.label }, selected, enabled, showIcon = false) {
+        change(plan.copy(recording = formats[it]))
     }
     if (plan.recording == TaskRecordingFormat.Csv) {
         Row(verticalAlignment = Alignment.CenterVertically) {

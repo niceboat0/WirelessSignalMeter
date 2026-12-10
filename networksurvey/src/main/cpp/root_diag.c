@@ -457,6 +457,9 @@ static struct diag_rec_sink g_record_sink;
 static struct {
     char path[1024], session_id[33];
     int raw, segmented;
+    /* -1 keeps all subscriptions for legacy/single-SIM sessions.
+       1/2 selects the verified modem subscription, matching JSON/index IDs. */
+    int recording_sim;
     uid_t uid;
     gid_t gid;
     char label[256];
@@ -489,6 +492,7 @@ static void qmdl_status_locked(void) {
     jb_add(&j, ",\"state\":\"%s\",\"bytes\":%llu,\"persisted_bytes\":%llu"
                ",\"packets\":%llu,\"rc\":%d,\"file_open\":%s"
                ",\"segment\":%u,\"generation\":%u,\"session_id\":\"%s\""
+               ",\"recording_sim\":%d"
                ",\"queued_records\":%u,\"queue_high_water\":%u,\"dropped_records\":%llu"
                ",\"mask_done\":%s,\"mask_accepted\":%d,\"mask_rejected\":%d"
                ",\"gnss_position_records\":%llu",
@@ -497,6 +501,7 @@ static void qmdl_status_locked(void) {
            g_record_status.error ? g_record_status.error : g_record_queue_error,
            g_record_status.file_open ? "true" : "false",
            g_record_status.segment, g_record_generation, g_record_files.session_id,
+           g_record_files.recording_sim,
            g_record_queue.count, g_record_queue.high_water, (unsigned long long)g_record_queue.dropped,
            atomic_load(&g_qmdl_mask_done) ? "true" : "false",
            atomic_load(&g_qmdl_mask_accepted), atomic_load(&g_qmdl_mask_rejected),
@@ -510,16 +515,12 @@ static void qmdl_submit_sim(const uint8_t *rec, uint16_t len, int sim) {
     if (!atomic_load(&g_qmdl_active)) return;
     pthread_mutex_lock(&g_record_mu);
     if (g_record_busy && !g_record_stop) {
-        int pushed = diag_rec_push(&g_record_queue, rec, len, now_ms(), mono_ms());
-        if (pushed > 0) g_record_queue.items[(g_record_queue.tail + DIAG_REC_SLOTS - 1) % DIAG_REC_SLOTS].sim =
-            sim == 1 || sim == 2 ? (uint8_t)sim : 0;
+        int pushed = diag_rec_push_sim(&g_record_queue, rec, len, now_ms(), mono_ms(),
+                                      sim, g_record_files.recording_sim);
         /* Device check for #108: does this modem emit GNSS Position Reports at all? */
         if (pushed > 0 && len >= 4 && (rec[2] | (rec[3] << 8)) == 0x1476) g_record_status.gnss_position++;
-        if (pushed < 0) {
-            g_record_queue_error = ENOBUFS;
-            g_record_stop = 1;
-            atomic_store(&g_qmdl_active, 0);
-        }
+        /* A transient full queue increments dropped; it must not discard the
+           usable recording or stop the task with ENOBUFS. */
     }
     pthread_cond_signal(&g_record_cond);
     pthread_mutex_unlock(&g_record_mu);
@@ -8112,6 +8113,7 @@ static void qmdl_start(const char *path) {
     if (g_record_busy) { pthread_mutex_unlock(&g_record_mu); return; }
     memset(&g_record_files, 0, sizeof g_record_files);
     g_record_files.index_fd = -1;
+    g_record_files.recording_sim = -1;
     g_record_files.limit = DIAG_REC_LIMIT;
     g_record_rotate = 0;
     memset(&g_record_status, 0, sizeof g_record_status);
@@ -8156,8 +8158,29 @@ static void qmdl_start(const char *path) {
                     else {
                         uint64_t limit = 0, duration = 0;
                         for (int i = 0; i < 8; i++) { limit |= (uint64_t)bytes[i] << (8 * i); duration |= (uint64_t)bytes[8 + i] << (8 * i); }
-                        if (limit < 16ULL * 1024 * 1024 || limit > 1024ULL * 1024 * 1024 || duration > 7200000) marker_error = EINVAL;
+                        /* limit=0 and duration=0 are the current unlimited policy.
+                           Non-zero legacy values remain readable for old sessions. */
+                        if ((limit != 0 && (limit < 16ULL * 1024 * 1024 ||
+                                limit > 1024ULL * 1024 * 1024)) || duration > 7200000) marker_error = EINVAL;
                         else { g_record_files.limit = limit; g_record_files.duration_ms = duration; }
+                    }
+                } else if (errno != ENOENT) marker_error = errno;
+                char sim_path[1152];
+                snprintf(sim_path, sizeof sim_path, "%s/recording-sim.bin", g_record_files.path);
+                int sim_fd = open(sim_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+                if (sim_fd >= 0) {
+                    uint8_t sim_bytes[4];
+                    ssize_t sim_size = read(sim_fd, sim_bytes, sizeof sim_bytes);
+                    close(sim_fd);
+                    if (sim_size != 4) marker_error = EINVAL;
+                    else {
+                        int32_t configured = (int32_t)((uint32_t)sim_bytes[0] |
+                            ((uint32_t)sim_bytes[1] << 8) |
+                            ((uint32_t)sim_bytes[2] << 16) |
+                            ((uint32_t)sim_bytes[3] << 24));
+                        if (configured != -1 && configured != 1 && configured != 2)
+                            marker_error = EINVAL;
+                        else g_record_files.recording_sim = configured;
                     }
                 } else if (errno != ENOENT) marker_error = errno;
             }

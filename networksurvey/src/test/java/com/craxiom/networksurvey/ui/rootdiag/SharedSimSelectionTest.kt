@@ -106,6 +106,19 @@ class SharedSimSelectionTest {
     }
 
     @Test
+    fun recordingUsesDefaultDataSlotAfterModemMappingIsVerified() {
+        val active = listOf(subscription(0, 11), subscription(1, 22))
+        SimSelection.refreshSubscriptions(app, active, 22)
+        SimSelection.updateBindings(ModemSimBindings(primarySlot = 1, secondarySlot = 2))
+        assertEquals(2, SimSelection.target.value.defaultDataSlot)
+        assertEquals(2, SimSelection.primaryDataDiagnosticSim(tagged = true))
+        assertNull(SimSelection.primaryDataDiagnosticSim(tagged = false))
+
+        SimSelection.updateBindings(ModemSimBindings(primarySlot = 2, secondarySlot = 1))
+        assertEquals(1, SimSelection.primaryDataDiagnosticSim(tagged = true))
+    }
+
+    @Test
     fun previousTopologyMessagesCannotBeReassignedToAReplacementSim() {
         val previous = SimSelection.target.value
         val message = record("sim" to 2, "subscription_epoch" to previous.epoch)
