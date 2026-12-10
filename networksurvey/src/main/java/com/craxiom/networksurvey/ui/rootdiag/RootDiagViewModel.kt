@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -285,6 +286,10 @@ class RootDiagViewModel internal constructor(
         SimSelection.init(application)
         // The foreground map track stores DIAG serving values from the same snapshot as the signal page.
         viewModelScope.launch { signalState.collect { DiagMapFeed.publish(it) } }
+        UsbDiagHold.init(application)
+        viewModelScope.launch {
+            UsbDiagHold.active.drop(1).distinctUntilChanged().collect { held -> onUsbDiagHoldChanged(held) }
+        }
         viewModelScope.launch {
             combine(SimSelection.target, SimSelection.bindings, simTags) { target, _, tagged ->
                 Triple(target.epoch, SimSelection.diagnosticSim(tagged), tagged)
@@ -1176,6 +1181,12 @@ class RootDiagViewModel internal constructor(
      * which the band-lock helper owns that router.
      */
     private var bandLockDiagHold = false
+    private val rootScripts: RootScriptExecutor = ProcessRootScriptExecutor()
+    private val usbDiagController = UsbDiagPortController(rootScripts)
+    private val usbDiagState = MutableStateFlow(UsbDiagUiState(held = UsbDiagHold.active.value))
+    internal val usbDiagPort: StateFlow<UsbDiagUiState> = usbDiagState.asStateFlow()
+    private val diagRouterRestartState = MutableStateFlow(DiagRouterRestartUiState())
+    internal val diagRouterRestart: StateFlow<DiagRouterRestartUiState> = diagRouterRestartState.asStateFlow()
 
     private enum class CaptureStop(val trace: String, val restart: Boolean) {
         Paused("paused", false),
@@ -1184,6 +1195,7 @@ class RootDiagViewModel internal constructor(
         ModemRestart("modem_restart", true),
         QmdlTimeout("qmdl_deadline", true),
         BandLock("band_lock_diag", true),
+        UsbDiag("usb_diag_port", false),
     }
 
     internal fun enterForeground() {
@@ -1338,6 +1350,151 @@ class RootDiagViewModel internal constructor(
         applyCollectionPolicy(explicitRetry = true)
     }
 
+    /**
+     * USB DIAG port (#113). While a PC tool owns DIAG over USB the app's own
+     * collector stays stopped: it would receive nothing, and every collector
+     * start resets the diag-router masks, which would disturb the PC session.
+     * Automatic recovery is off with it, since it only runs while listening.
+     */
+    private fun onUsbDiagHoldChanged(held: Boolean) {
+        if (held) {
+            modemRecovery?.cancel()
+            modemRecovery = null
+            retryJob?.cancel()
+            retryJob = null
+            recordCollectorRecovery("usb_diag_hold")
+            capture?.requestStop(CaptureStop.UsbDiag)
+            lingeringSession?.requestStop(CaptureStop.UsbDiag)
+            applyCollectionPolicy()
+        } else {
+            recordCollectorRecovery("usb_diag_released")
+            restartAttempt = 0
+            applyCollectionPolicy(explicitRetry = true)
+        }
+    }
+
+    private suspend fun waitForCollectorExit(): Boolean = withTimeoutOrNull(BAND_LOCK_DIAG_STOP_TIMEOUT_MS) {
+        while (withContext(Dispatchers.Main.immediate) { collectorSessionActive() }) delay(BAND_LOCK_DIAG_POLL_MS)
+        true
+    } ?: false
+
+    private fun launchUsbDiagWork(block: suspend () -> UsbDiagOutcome?) {
+        if (usbDiagState.value.busy) return
+        usbDiagState.value = usbDiagState.value.copy(busy = true, outcome = null)
+        viewModelScope.launch {
+            val outcome = try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                UsbDiagOutcome.Failed
+            }
+            usbDiagState.value = usbDiagState.value.copy(
+                busy = false, held = UsbDiagHold.active.value, outcome = outcome,
+            )
+        }
+    }
+
+    /** Reads the USB gadget state through root; releases a hold the gadget no longer needs. */
+    internal fun refreshUsbDiagPort() = launchUsbDiagWork {
+        val probe = usbDiagController.probe()
+        usbDiagState.value = usbDiagState.value.copy(probe = probe, checked = true)
+        if (probe != null && probe.rooted && !probe.diagActive && UsbDiagHold.active.value) {
+            UsbDiagHold.release(app)
+        }
+        null
+    }
+
+    /**
+     * Opens the port: hold the collector, wait until its process is gone, then
+     * switch `sys.usb.config`. The hold is dropped again if the switch fails.
+     */
+    internal fun enableUsbDiagPort() = launchUsbDiagWork {
+        val probe = usbDiagController.probe()
+        usbDiagState.value = usbDiagState.value.copy(probe = probe, checked = true)
+        when {
+            probe == null || !probe.rooted -> return@launchUsbDiagWork UsbDiagOutcome.NoRoot
+            !UsbDiagPort.isQualcomm(probe, DeviceSoc.manufacturer) -> return@launchUsbDiagWork UsbDiagOutcome.NotQualcomm
+        }
+        val restore = UsbDiagPort.restoreTarget(probe.config, probe.persistConfig)
+        UsbDiagHold.acquire(app, restore)
+        if (probe.diagActive) return@launchUsbDiagWork UsbDiagOutcome.Enabled
+        if (!waitForCollectorExit()) {
+            UsbDiagHold.release(app)
+            return@launchUsbDiagWork UsbDiagOutcome.CollectorBusy
+        }
+        when (val result = usbDiagController.enable(restore)) {
+            is UsbDiagSwitch.Applied -> {
+                usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
+                UsbDiagOutcome.Enabled
+            }
+            is UsbDiagSwitch.NotApplied -> {
+                UsbDiagHold.release(app)
+                usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
+                UsbDiagOutcome.NotApplied
+            }
+            UsbDiagSwitch.NoRoot -> {
+                UsbDiagHold.release(app)
+                UsbDiagOutcome.NoRoot
+            }
+        }
+    }
+
+    /** Closes the port, restoring the configuration read before it was opened; then collection resumes. */
+    internal fun disableUsbDiagPort() = launchUsbDiagWork {
+        val probe = usbDiagController.probe()
+        val restore = UsbDiagPort.restoreTarget(UsbDiagHold.restoreConfig(app), probe?.persistConfig)
+        when (val result = usbDiagController.disable(restore)) {
+            is UsbDiagSwitch.Applied -> {
+                usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
+                UsbDiagHold.release(app)
+                UsbDiagOutcome.Disabled
+            }
+            is UsbDiagSwitch.NotApplied -> {
+                usbDiagState.value = usbDiagState.value.copy(probe = result.probe ?: probe)
+                UsbDiagOutcome.DisableFailed
+            }
+            UsbDiagSwitch.NoRoot -> UsbDiagOutcome.NoRoot
+        }
+    }
+
+    internal fun consumeUsbDiagOutcome() {
+        usbDiagState.value = usbDiagState.value.copy(outcome = null)
+    }
+
+    /**
+     * Manual replacement for the automatic diag-router restart that recovery
+     * used to run (#113). Afterwards the usual post-restart watch restarts the
+     * collector only if packets do not come back.
+     */
+    internal fun restartBasebandDiag() {
+        if (diagRouterRestartState.value.busy) return
+        diagRouterRestartState.value = DiagRouterRestartUiState(busy = true)
+        viewModelScope.launch {
+            val outcome = try {
+                val output = rootScripts.run(DiagRouterRestart.script(), DiagRouterRestart.TIMEOUT_MS)
+                if (output == null) DiagRouterRestart.Outcome.NoRoot
+                else DiagRouterRestart.parse(output.text, output.exitCode)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                DiagRouterRestart.Outcome.Failed("", null)
+            }
+            recordCollectorRecovery(when (outcome) {
+                is DiagRouterRestart.Outcome.Restarted -> "manual_router_restart_ok"
+                DiagRouterRestart.Outcome.NoService -> "manual_router_restart_no_service"
+                DiagRouterRestart.Outcome.NoRoot -> "manual_router_restart_no_root"
+                is DiagRouterRestart.Outcome.Failed -> "manual_router_restart_failed"
+            })
+            if (outcome is DiagRouterRestart.Outcome.Restarted) recoverAfterModemRestart()
+            diagRouterRestartState.value = DiagRouterRestartUiState(busy = false, outcome = outcome)
+        }
+    }
+
+    internal fun consumeDiagRouterRestartOutcome() {
+        diagRouterRestartState.value = diagRouterRestartState.value.copy(outcome = null)
+    }
+
     private fun modemPacketAge(now: Long): Long? {
         val statusAt = lastCollectorStatusAtElapsed.takeIf { it != 0L } ?: return null
         val packetAgeSeconds = lastCollectorStatus?.optLong("last_pkt_age_s", -1)?.takeIf { it >= 0 }
@@ -1376,7 +1533,7 @@ class RootDiagViewModel internal constructor(
         capture != null || lingeringSession != null || lingeringProcess?.isAlive == true
 
     private fun currentMode(): DiagRecordingPolicy.Mode {
-        if (bandLockDiagHold) return DiagRecordingPolicy.Mode.Idle
+        if (bandLockDiagHold || UsbDiagHold.active.value) return DiagRecordingPolicy.Mode.Idle
         return DiagRecordingPolicy.mode(
             taskRunning = activeTask != null,
             foreground = foreground,

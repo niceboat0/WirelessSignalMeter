@@ -33,8 +33,10 @@ static inline int diag_recovery_due(int64_t silent_ms, int attempts) {
     return silent_ms >= DIAG_RECOVERY_FIRST_MS + attempts * DIAG_RECOVERY_RETRY_MS;
 }
 
-static inline int diag_router_restart_allowed(int attempt, unsigned long callbacks, int state) {
-    /* A quiet live session can be a RAT/idle transition, not a broken router. */
+static inline int diag_client_rebuild_allowed(int attempt, unsigned long callbacks, int state) {
+    /* A quiet live session can be a RAT/idle transition, not a broken client.
+     * The rebuild stays inside this process; diag-router is never restarted
+     * automatically (#113). */
     return attempt == 1 && callbacks == 0 && state != DIAG_CHANNEL_CLOSED;
 }
 

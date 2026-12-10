@@ -33,7 +33,7 @@ if ($LASTEXITCODE) { throw 'Health production extraction failed' }
     'health' = (Block 'static pthread_mutex_t g_health_mu' 'static void dci_health_start(')
     'drain' = (Block 'static int dci_drain_notifications(' 'static int recording_open(')
     'event' = (Block 'static void on_event(' 'static void emit_serving_locked(')
-    'reopen' = (Block 'static void dci_resubscribe_open(' 'static int run_diag_router_restart_command(')
+    'reopen' = (Block 'static void dci_resubscribe_open(' 'static int dci_reregister_client(')
     'recover' = (Block 'static void dci_resubscribe_base(' 'static void dci_stop(')
 }.GetEnumerator() | ForEach-Object {
     [IO.File]::WriteAllText((Join-Path $target "diag_dci_$($_.Key)_under_test.inc"), $_.Value)

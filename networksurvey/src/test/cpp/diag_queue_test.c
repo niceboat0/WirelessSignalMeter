@@ -127,12 +127,12 @@ static int run_queue_tests(void) {
     CHECK(diag_channel_recovery_allowed(DIAG_CHANNEL_CLOSED, 100, 30100));
     CHECK(diag_channel_recovery_allowed(DIAG_CHANNEL_UNKNOWN, 100, 101));
     CHECK(diag_channel_recovery_allowed(DIAG_CHANNEL_OPEN, 100, 101));
-    CHECK(diag_router_restart_allowed(1, 0, DIAG_CHANNEL_UNKNOWN));
-    CHECK(diag_router_restart_allowed(1, 0, DIAG_CHANNEL_OPEN));
-    CHECK(!diag_router_restart_allowed(1, 0, DIAG_CHANNEL_CLOSED));
-    CHECK(!diag_router_restart_allowed(2, 0, DIAG_CHANNEL_OPEN));
-    CHECK(!diag_router_restart_allowed(1, 1137, DIAG_CHANNEL_OPEN));
-    CHECK(!diag_router_restart_allowed(1, 1137, DIAG_CHANNEL_UNKNOWN));
+    CHECK(diag_client_rebuild_allowed(1, 0, DIAG_CHANNEL_UNKNOWN));
+    CHECK(diag_client_rebuild_allowed(1, 0, DIAG_CHANNEL_OPEN));
+    CHECK(!diag_client_rebuild_allowed(1, 0, DIAG_CHANNEL_CLOSED));
+    CHECK(!diag_client_rebuild_allowed(2, 0, DIAG_CHANNEL_OPEN));
+    CHECK(!diag_client_rebuild_allowed(1, 1137, DIAG_CHANNEL_OPEN));
+    CHECK(!diag_client_rebuild_allowed(1, 1137, DIAG_CHANNEL_UNKNOWN));
     struct diag_dci_health before = {2, 3, 100, 200, 0}, after = {5, 4, 150, 250, 0}, delta;
     CHECK(diag_dci_health_delta(&before, &after, &delta));
     CHECK(delta.log_dropped == 3 && delta.event_dropped == 1 && delta.log_received == 50 &&

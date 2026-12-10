@@ -3,7 +3,7 @@ package com.craxiom.networksurvey.ui.rootdiag
 /**
  * Limited reconnect policy for the root DIAG collector.
  * Denied root or a missing libdiag is not retried automatically.
- * Transient drops after a successful start, or diag-router init/register
+ * Transient drops after a successful start, or DCI init/register
  * failures, back off instead of spinning.
  */
 internal object CollectorRestartPolicy {
@@ -58,7 +58,7 @@ internal object CollectorRestartPolicy {
             4 -> "diag_lsm_init_failed"
             5 -> "dci_register_failed"
             6 -> "dci_stream_or_mask_failed"
-            7 -> "diag_router_restarted"
+            7 -> "dci_client_rebuild_failed"
             else -> "collector_stopped"
         }
         RootDiagStatus.Stopped -> "stopped"
