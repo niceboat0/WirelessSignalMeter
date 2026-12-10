@@ -59,6 +59,7 @@ internal data class CqtCanvasPoint(
     val gnss: RecordedFix?,
     val floorId: String = "floor-1",
     val floorRevision: Int = 1,
+    val rsrpDbm: Double? = null,
 ) {
     fun fits(plan: CqtFloorPlan): Boolean =
         canvasWidthPx == plan.widthPx && canvasHeightPx == plan.heightPx &&
@@ -228,13 +229,13 @@ internal object CqtFloorMarks {
     val sessionActive = MutableStateFlow(false)
     val points = MutableStateFlow<List<CqtCanvasPoint>>(emptyList())
     val floor = MutableStateFlow(CqtFloorPlan.blank())
-    private var onMark: ((CqtCanvasPoint) -> Boolean)? = null
+    private var onMark: ((CqtCanvasPoint) -> CqtCanvasPoint?)? = null
     private var onUndo: (() -> Boolean)? = null
     private var onReplaceFloor: ((CqtFloorPlan, ByteArray?) -> Boolean)? = null
 
-    fun bind(
+    @Synchronized fun bind(
         plan: CqtFloorPlan,
-        onMark: (CqtCanvasPoint) -> Boolean,
+        onMark: (CqtCanvasPoint) -> CqtCanvasPoint?,
         onUndo: () -> Boolean,
         onReplaceFloor: (CqtFloorPlan, ByteArray?) -> Boolean,
     ) {
@@ -246,7 +247,7 @@ internal object CqtFloorMarks {
         sessionActive.value = true
     }
 
-    fun clear() {
+    @Synchronized fun clear() {
         onMark = null
         onUndo = null
         onReplaceFloor = null
@@ -260,19 +261,19 @@ internal object CqtFloorMarks {
         if (!sessionActive.value) points.value = emptyList()
     }
 
-    fun mark(point: CqtCanvasPoint): Boolean {
-        val ok = onMark?.invoke(point) == true
-        if (ok) points.value = points.value + point.copy(floorId = floor.value.floorId, floorRevision = floor.value.revision)
-        return ok
+    @Synchronized fun mark(point: CqtCanvasPoint): Boolean {
+        val stored = onMark?.invoke(point) ?: return false
+        points.value = points.value + stored
+        return true
     }
 
-    fun undo(): Boolean {
+    @Synchronized fun undo(): Boolean {
         val ok = onUndo?.invoke() == true
         if (ok && points.value.isNotEmpty()) points.value = points.value.dropLast(1)
         return ok
     }
 
-    fun replaceFloor(plan: CqtFloorPlan, image: ByteArray?): Boolean {
+    @Synchronized fun replaceFloor(plan: CqtFloorPlan, image: ByteArray?): Boolean {
         val callback = onReplaceFloor ?: return !sessionActive.value
         val ok = callback(plan, image)
         if (ok) { floor.value = plan; points.value = emptyList() }

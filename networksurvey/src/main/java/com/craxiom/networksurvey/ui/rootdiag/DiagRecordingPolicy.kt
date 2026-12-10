@@ -28,9 +28,25 @@ internal object DiagRecordingPolicy {
 
     fun shouldRecord(mode: Mode): Boolean = mode == Mode.TaskRecording
 
-    fun recordingTaskId(mode: Mode, task: SurveyTask?, manual: Boolean, blockedTaskId: String?): String? =
-        task?.takeIf { shouldRecord(mode) && it.endedAt == null &&
-            (manual || (it.needLog && it.id != blockedTaskId)) }?.id
+    fun recordingTaskId(mode: Mode, task: SurveyTask?, manual: Boolean, blockedTaskId: String?,
+                        standaloneTaskId: String? = null): String? {
+        if (manual) {
+            // A raw recording is a live collector session, not a test-task side effect.
+            // Without a task it is owned by its own standalone task row (a fresh ID per recording).
+            return if (shouldListen(mode)) task?.id ?: standaloneTaskId else null
+        }
+        return task?.takeIf {
+            shouldRecord(mode) && it.endedAt == null && it.needLog && it.id != blockedTaskId
+        }?.id
+    }
+
+    /** Owner ID used by recordings made before standalone recordings had their own task rows. */
+    const val LEGACY_MANUAL_RECORDING_TASK_ID = "manual-recording"
+
+    /** Name of the task row that owns a recording started without a task. */
+    fun standaloneRecordingName(nowMs: Long, format: DiagLogFormat, locale: java.util.Locale = java.util.Locale.getDefault()): String =
+        "手动录制 ${if (format == DiagLogFormat.Dlf) "DLF" else "QMDL"} " +
+            java.text.SimpleDateFormat("MM-dd HH:mm:ss", locale).format(java.util.Date(nowMs))
 
     fun shouldHoldService(mode: Mode): Boolean = shouldListen(mode)
 
@@ -50,8 +66,8 @@ internal object DiagRecordingPolicy {
     }
 
     /**
-     * A needLog task opens a file only after QMDL or DLF was chosen for that task.
-     * An unknown name does not fall back to QMDL.
+     * A needLog task opens a DIAG file only after QMDL or DLF was chosen for that task.
+     * A CSV task and an unknown name never open one; an unknown name does not fall back to QMDL.
      */
     fun automaticRecordingFormat(needLog: Boolean, savedName: String?): DiagLogFormat? {
         if (!needLog) return null
@@ -62,11 +78,8 @@ internal object DiagRecordingPolicy {
         }
     }
 
-    fun recordingFormatLabel(savedName: String?): String? = when (savedName) {
-        DiagLogFormat.Dlf.name -> "DLF"
-        DiagLogFormat.Qmdl.name -> "QMDL"
-        else -> null
-    }
+    fun recordingFormatLabel(savedName: String?): String? =
+        TaskRecordingFormat.fromStorage(savedName)?.label
 }
 
 /** QMDL is the default; DLF is the same log items without HDLC. */
@@ -145,10 +158,12 @@ internal class DiagRecordingSession(
     }
 
     fun startSegmented(taskId: String, logFormat: DiagLogFormat, clockId: String,
-                       policy: com.craxiom.networksurvey.db.RecordingVolumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy()): File {
+                       policy: com.craxiom.networksurvey.db.RecordingVolumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy(),
+                       taskMetadata: org.json.JSONObject? = null,
+                       recordingSim: Int = -1): File {
         check(openTaskId == null) { "Previous recording session is still open" }
         recoverLeftoverActive()
-        val next = SegmentedRecordingFiles.start(root, taskId, logFormat, clockId, policy)
+        val next = SegmentedRecordingFiles.start(root, taskId, logFormat, clockId, policy, taskMetadata, recordingSim)
         segmented = next
         format = logFormat
         openTaskId = taskId

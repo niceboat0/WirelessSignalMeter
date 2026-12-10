@@ -77,6 +77,9 @@ jobs:
           python3 networksurvey/src/test/cpp/extract_dci_test.py /tmp/wsm-dci-test
           cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -O2 -I /tmp/wsm-dci-test -o diag_dci_test networksurvey/src/test/cpp/diag_dci_test.c
           ./diag_dci_test
+          python3 networksurvey/src/test/cpp/extract_record_mask_test.py /tmp/wsm-mask-test
+          cc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -O2 -I /tmp/wsm-mask-test -o diag_record_mask_test networksurvey/src/test/cpp/diag_record_mask_test.c
+          ./diag_record_mask_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -o nr_csf_window_test networksurvey/src/test/cpp/nr_csf_window_test.c
           ./nr_csf_window_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -o signal_hex_test networksurvey/src/test/cpp/signal_hex_test.c

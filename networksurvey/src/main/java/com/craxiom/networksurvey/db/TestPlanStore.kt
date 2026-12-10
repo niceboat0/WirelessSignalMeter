@@ -6,6 +6,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.craxiom.networksurvey.model.*
 import com.craxiom.networksurvey.ui.rootdiag.DiagLogFormat
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvFormat
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
 import com.craxiom.networksurvey.ui.speedtest.*
 import com.craxiom.networksurvey.util.CryptoManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,21 +20,23 @@ internal class TestPlanStore internal constructor(
     context: Context,
     private val encrypt: (String) -> String?,
     private val decrypt: (String) -> String?,
-) : SQLiteOpenHelper(context.applicationContext, "test_plans.db", null, 1) {
+) : SQLiteOpenHelper(context.applicationContext, "test_plans.db", null, 2) {
     private val revisionState = MutableStateFlow(0L)
     val revision = revisionState.asStateFlow()
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE test_plan(id TEXT PRIMARY KEY,name TEXT NOT NULL,payload TEXT NOT NULL,updated_at INTEGER NOT NULL)")
         db.execSQL("""CREATE TABLE test_run(task_id TEXT PRIMARY KEY,name TEXT NOT NULL,snapshot TEXT NOT NULL,
-            started_at INTEGER NOT NULL,ended_at INTEGER,outcome TEXT NOT NULL,detail TEXT NOT NULL)""")
+            started_at INTEGER NOT NULL,ended_at INTEGER,outcome TEXT NOT NULL,detail TEXT NOT NULL,recording_outcome TEXT)""")
         db.execSQL("""CREATE TABLE test_attempt(task_id TEXT NOT NULL,step_id TEXT NOT NULL,title TEXT NOT NULL,
             ordinal INTEGER NOT NULL,loop INTEGER NOT NULL,repeat INTEGER NOT NULL,started_at INTEGER NOT NULL,
             ended_at INTEGER,outcome TEXT NOT NULL,bytes INTEGER,seconds REAL,peak INTEGER,detail TEXT NOT NULL,upload INTEGER NOT NULL,
             PRIMARY KEY(task_id,ordinal))""")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE test_run ADD COLUMN recording_outcome TEXT")
+    }
 
     @Synchronized fun save(plan: TestPlan) {
         plan.validate()
@@ -80,10 +84,27 @@ internal class TestPlanStore internal constructor(
         revisionState.value++
     }
 
-    @Synchronized fun finish(taskId: String, outcome: TestRunOutcome, detail: String) {
+    @Synchronized fun finish(taskId: String, outcome: TestRunOutcome, detail: String,
+                             recordingOutcome: TestRecordingOutcome? = null) {
         writableDatabase.update("test_run", ContentValues().apply {
             put("ended_at", System.currentTimeMillis()); put("outcome", outcome.name); put("detail", detail)
+            put("recording_outcome", recordingOutcome?.name)
         }, "task_id=? AND ended_at IS NULL", arrayOf(taskId))
+        revisionState.value++
+    }
+
+    @Synchronized fun deleteRun(taskId: String) {
+        writableDatabase.delete("test_attempt", "task_id=?", arrayOf(taskId))
+        writableDatabase.delete("test_run", "task_id=?", arrayOf(taskId))
+        revisionState.value++
+    }
+
+    @Synchronized fun markSaveFailure(taskId: String, detail: String) {
+        writableDatabase.update("test_run", ContentValues().apply {
+            put("outcome", TestRunOutcome.Failed.name)
+            put("recording_outcome", TestRecordingOutcome.Failed.name)
+            put("detail", detail)
+        }, "task_id=?", arrayOf(taskId))
         revisionState.value++
     }
 
@@ -110,10 +131,11 @@ internal class TestPlanStore internal constructor(
     }
 
     fun runs(): List<TestRunSummary> = readableDatabase.rawQuery(
-        "SELECT task_id,name,started_at,ended_at,outcome,detail FROM test_run ORDER BY started_at DESC LIMIT 50", null,
+        "SELECT task_id,name,started_at,ended_at,outcome,detail,recording_outcome FROM test_run ORDER BY started_at DESC LIMIT 50", null,
     ).use { c -> buildList {
         while (c.moveToNext()) add(TestRunSummary(c.getString(0), c.getString(1), c.getLong(2),
-            if (c.isNull(3)) null else c.getLong(3), TestRunOutcome.valueOf(c.getString(4)), c.getString(5)))
+            if (c.isNull(3)) null else c.getLong(3), TestRunOutcome.valueOf(c.getString(4)), c.getString(5),
+            c.getString(6)?.let { value -> TestRecordingOutcome.entries.firstOrNull { it.name == value } }))
     } }
 
     fun attempts(taskId: String): List<TestAttempt> = readableDatabase.rawQuery(
@@ -129,7 +151,7 @@ internal class TestPlanStore internal constructor(
 
     /** Export execution settings and results without server credentials or raw endpoint paths. */
     fun taskExport(taskId: String): JSONObject? = readableDatabase.rawQuery(
-        "SELECT name,snapshot,started_at,ended_at,outcome,detail FROM test_run WHERE task_id=?",
+        "SELECT name,snapshot,started_at,ended_at,outcome,detail,recording_outcome FROM test_run WHERE task_id=?",
         arrayOf(taskId),
     ).use { c ->
         if (!c.moveToFirst()) return null
@@ -139,6 +161,7 @@ internal class TestPlanStore internal constructor(
             .put("started_at_ms", c.getLong(2))
             .put("ended_at_ms", if (c.isNull(3)) JSONObject.NULL else c.getLong(3))
             .put("outcome", c.getString(4)).put("detail", archiveSafeText(c.getString(5)))
+            .put("recording_outcome", c.getString(6) ?: JSONObject.NULL)
             .put("plan", plan.toArchiveJson())
             .put("attempts", JSONArray(attempts(taskId).map { attempt ->
                 JSONObject().put("step_id", attempt.stepId).put("title", stepNames[attempt.stepId] ?: attempt.title)
@@ -166,7 +189,12 @@ internal class TestPlanStore internal constructor(
 
 private fun TestPlan.toArchiveJson(): JSONObject = JSONObject()
     .put("id", id).put("name", name).put("loops", loops).put("stop_on_failure", stopOnFailure)
-    .put("need_log", needLog).put("recording_format", recordingFormat.name)
+    .put("recording_only", recordingOnly)
+    .put("keep_recording_until_stopped", keepRecordingUntilStopped)
+    .put("need_log", needLog).put("recording", recording.name)
+    .put("recording_format", recording.diagFormat?.name ?: JSONObject.NULL)
+    .put("csv_fields", if (recording == TaskRecordingFormat.Csv) SignalCsvFormat.serializeFields(csvFields) else JSONObject.NULL)
+    .put("csv_interval_ms", if (recording == TaskRecordingFormat.Csv) csvIntervalMs else JSONObject.NULL)
     .put("location_mode", locationMode.name)
     .put("volume_mib", volumeMiB).put("volume_minutes", volumeMinutes)
     .put("steps", JSONArray(steps.map { step ->
@@ -182,9 +210,18 @@ private fun archiveSafeText(value: String): String =
         .replace(Regex("(?i)([?&](?:token|key|password|passwd|secret|auth|user)=)[^&#\\s]*"), "$1[redacted]")
         .take(2_000)
 
+/**
+ * `recording` is the task recording (None, Csv, Qmdl, Dlf). `need_log` and `recording_format` are still
+ * written in their old meaning (a QMDL/DLF recording) so an older app reads a CSV plan as not recording.
+ */
 internal fun TestPlan.toJson(): JSONObject = JSONObject().put("version", 1).put("id", id).put("name", name)
-    .put("loops", loops).put("stop_on_failure", stopOnFailure).put("need_log", needLog)
-    .put("recording_format", recordingFormat.name).put("location_mode", locationMode.name)
+    .put("loops", loops).put("stop_on_failure", stopOnFailure)
+    .put("recording_only", recordingOnly)
+    .put("keep_recording_until_stopped", keepRecordingUntilStopped)
+    .put("recording", recording.name).put("need_log", recording.diagFormat != null)
+    .put("recording_format", (recording.diagFormat ?: DiagLogFormat.Qmdl).name)
+    .put("csv_fields", SignalCsvFormat.serializeFields(csvFields)).put("csv_interval_ms", csvIntervalMs)
+    .put("location_mode", locationMode.name)
     .put("volume_mib", volumeMiB).put("volume_minutes", volumeMinutes)
     .put("steps", JSONArray(steps.map { step -> JSONObject().put("id", step.id).put("name", step.name)
         .put("enabled", step.enabled).put("upload", step.upload).put("seconds", step.seconds)
@@ -208,7 +245,16 @@ internal fun testPlanFromJson(json: JSONObject): TestPlan {
             server.getString("name"), server.getBoolean("upload_mode"), server.getInt("timeout"),
             IpFamily.valueOf(server.getString("ip_family"))), step.getBoolean("upload"), step.getInt("seconds"),
             step.getInt("streams"), step.getInt("upload_mb"), step.getInt("repeats"), step.getInt("interval"))
-    }, json.getInt("loops"), json.getBoolean("stop_on_failure"), json.getBoolean("need_log"),
-        DiagLogFormat.valueOf(json.getString("recording_format")), SurveyLocationMode.valueOf(json.getString("location_mode")),
-        json.optInt("volume_mib", 128), json.optInt("volume_minutes", 0))
+    }, json.getInt("loops"), json.getBoolean("stop_on_failure"),
+        TaskRecordingFormat.fromPlanJson(
+            json.optString("recording").takeIf { json.has("recording") && !json.isNull("recording") },
+            json.optBoolean("need_log", false),
+            json.optString("recording_format").takeIf { json.has("recording_format") && !json.isNull("recording_format") },
+        ),
+        if (json.has("csv_fields") && !json.isNull("csv_fields")) SignalCsvFormat.parseFields(json.getString("csv_fields"))
+        else com.craxiom.networksurvey.ui.rootdiag.SignalCsvField.DEFAULTS,
+        SignalCsvFormat.clampInterval(json.optLong("csv_interval_ms", SignalCsvFormat.DEFAULT_INTERVAL_MS)),
+        SurveyLocationMode.valueOf(json.getString("location_mode")),
+        json.optInt("volume_mib", 128), json.optInt("volume_minutes", 0), json.optBoolean("recording_only", false),
+        json.optBoolean("keep_recording_until_stopped", false))
 }

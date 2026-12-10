@@ -8,6 +8,8 @@ import android.os.SystemClock
 import com.craxiom.networksurvey.model.SurveyEvent
 import com.craxiom.networksurvey.model.SurveyLocationMode
 import com.craxiom.networksurvey.model.SurveyTask
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvConfig
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
@@ -28,8 +30,15 @@ internal class SurveyTaskStore private constructor(context: Context) :
     private var activeMission: String? = null
 
     init {
+        // A standalone recording interrupted by process death is closed, never resumed as the active task.
+        runCatching {
+            writableDatabase.execSQL("UPDATE survey_task SET ended_at=? WHERE ended_at IS NULL AND execution_plan_id=?",
+                arrayOf<Any>(System.currentTimeMillis(), STANDALONE_RECORDING_MARKER))
+        }.onFailure { timber.log.Timber.w(it, "Could not close interrupted standalone recordings") }
         readableDatabase.rawQuery(
-            "SELECT id,name,started_at,started_elapsed_ms,clock_id,need_log FROM survey_task WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1", null,
+            "SELECT id,name,started_at,started_elapsed_ms,clock_id,need_log FROM survey_task WHERE ended_at IS NULL " +
+                "AND (execution_plan_id IS NULL OR execution_plan_id != ?) ORDER BY started_at DESC LIMIT 1",
+            arrayOf(STANDALONE_RECORDING_MARKER),
         ).use { if (it.moveToFirst()) activeState.value = SurveyTask(it.getString(0), it.getString(1), it.getLong(2),
             startedElapsedMs = it.getLong(3), clockId = it.getString(4), needLog = it.getInt(5) != 0) }
         activeState.value?.let { active ->
@@ -64,7 +73,8 @@ internal class SurveyTaskStore private constructor(context: Context) :
     @Synchronized fun observationTask(): SurveyTask? = activeState.value
 
     /**
-     * [locationMode] and [recordingFormat] are stored by task id, not as survey_task columns.
+     * [locationMode], [recordingFormat] and the CSV setup are stored by task id, not as survey_task columns.
+     * [needLog] means the task records something; [recordingFormat] says what (QMDL, DLF or Csv).
      * Blank names may show DT or CQT. The format is written before the active task is published.
      */
     @Synchronized fun start(
@@ -75,6 +85,7 @@ internal class SurveyTaskStore private constructor(context: Context) :
         requireIdle: Boolean = false,
         executionPlanId: String? = null,
         volumePolicy: RecordingVolumePolicy = RecordingVolumePolicy(),
+        csvConfig: SignalCsvConfig? = null,
     ): SurveyTask {
         check(!requireIdle || activeState.value == null) { "请先结束当前测试任务" }
         val previousTask = activeState.value
@@ -124,6 +135,12 @@ internal class SurveyTaskStore private constructor(context: Context) :
                 }.getOrDefault(false)
                 if (!remembered) timber.log.Timber.w("Could not remember air-interface format for this task")
             }
+            if (formatName == TaskRecordingFormat.CSV_STORAGE_NAME) {
+                val remembered = runCatching {
+                    rememberTaskCsvConfig(appContext, task.id, csvConfig ?: SignalCsvConfig())
+                }.getOrDefault(false)
+                if (!remembered) timber.log.Timber.w("Could not remember CSV fields for this task")
+            }
         }
         activeState.value = task
         runCatching { TaskDiagnosticArchive.start(appContext, taskMetadata(task.id)) }
@@ -146,11 +163,71 @@ internal class SurveyTaskStore private constructor(context: Context) :
             insertEvent(db, lifecycle(task, now, "task_end", "任务结束"))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        runCatching { TaskDiagnosticArchive.finish(appContext, task.id, taskMetadata(task.id)) }
+        val archive = runCatching { TaskDiagnosticArchive.finish(appContext, task.id, taskMetadata(task.id)) }
             .onFailure { timber.log.Timber.w(it, "Could not flush task diagnostic archive") }
-        runCatching { TaskLocationCapture.finish(task.id) }
+        val location = runCatching { TaskLocationCapture.finish(task.id) }
             .onFailure { timber.log.Timber.w(it, "Could not finish task location capture") }
         activeState.value = null
+        revisionState.value++
+        val failures = listOfNotNull(archive.exceptionOrNull(), location.exceptionOrNull())
+        if (failures.isNotEmpty()) throw java.io.IOException("任务日志或位置数据未完整保存", failures.first()).apply {
+            failures.drop(1).forEach(::addSuppressed)
+        }
+    }
+
+    /**
+     * A QMDL/DLF recording started without a task gets its own task row, so data
+     * management can list, export and delete it like any other dataset. It never
+     * becomes the active task (no map track, CSV or task UI); [closeRecordingTask] ends it.
+     */
+    @Synchronized fun createRecordingTask(name: String, recordingFormat: String): SurveyTask {
+        val now = System.currentTimeMillis()
+        val task = SurveyTask(UUID.randomUUID().toString(), name.trim().take(80), now,
+            startedElapsedMs = SystemClock.elapsedRealtime(), clockId = CLOCK_ID, needLog = true)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertOrThrow("survey_task", null, ContentValues().apply {
+                put("id", task.id); put("name", task.name); put("started_at", now)
+                put("started_elapsed_ms", task.startedElapsedMs); put("clock_id", task.clockId)
+                put("need_log", 1)
+                put("execution_plan_id", STANDALONE_RECORDING_MARKER)
+            })
+            insertEvent(db, lifecycle(task, now, "task_start", "录制开始"))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        runCatching { rememberSurveyRecordingFormat(appContext, task.id, recordingFormat) }
+        revisionState.value++
+        return task
+    }
+
+    /** Ends a standalone recording task; a no-op for any other task or one already ended. */
+    @Synchronized fun closeRecordingTask(taskId: String) {
+        val task = task(taskId) ?: return
+        val now = System.currentTimeMillis()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val updated = db.update("survey_task", ContentValues().apply { put("ended_at", now) },
+                "id=? AND ended_at IS NULL AND execution_plan_id=?", arrayOf(taskId, STANDALONE_RECORDING_MARKER))
+            if (updated > 0) insertEvent(db, lifecycle(task, now, "task_end", "录制结束"))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        revisionState.value++
+    }
+
+    /** Permanently remove a completed task and its timeline rows. */
+    @Synchronized fun deleteFinished(taskId: String) {
+        require(taskId.isNotBlank())
+        check(activeState.value?.id != taskId) { "请先结束当前测试任务" }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("survey_event", "task_id=?", arrayOf(taskId))
+            db.delete("task_mission", "task_id=?", arrayOf(taskId))
+            check(db.delete("survey_task", "id=?", arrayOf(taskId)) > 0) { "测试任务不存在" }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
         revisionState.value++
     }
 
@@ -235,6 +312,11 @@ internal class SurveyTaskStore private constructor(context: Context) :
         readableDatabase.rawQuery("SELECT mission_id FROM task_mission WHERE task_id=? ORDER BY mission_id", arrayOf(taskId))
             .use { while (it.moveToNext()) missions.put(it.getString(0)) }
         val volume = recallVolumePolicy(appContext, taskId)
+        runCatching { TestPlanStore.get(appContext).taskExport(taskId) }
+            .onSuccess { it?.let { execution -> result.put("execution", execution) } }
+            .onFailure { result.put("execution_unavailable", true) }
+        result.put("location_mode", recallSurveyLocationMode(appContext, taskId)?.name ?: JSONObject.NULL)
+            .put("recording_format", recallSurveyRecordingFormat(appContext, taskId) ?: JSONObject.NULL)
         return result.put("mission_ids", missions).put("recording_volume_mib", volume.mebibytes)
             .put("recording_volume_minutes", volume.minutes)
     }
@@ -244,6 +326,10 @@ internal class SurveyTaskStore private constructor(context: Context) :
         arrayOf(taskId),
     ).use { c -> if (!c.moveToFirst()) null else SurveyTask(c.getString(0), c.getString(1), c.getLong(2),
         if (c.isNull(3)) null else c.getLong(3), c.getLong(4), c.getString(5), c.getInt(6) != 0) }
+
+    fun eventCount(taskId: String): Long = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM survey_event WHERE task_id=?", arrayOf(taskId),
+    ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
 
     fun recentTasks(): List<SurveyTask> = readableDatabase.rawQuery(
         "SELECT id,name,started_at,ended_at,started_elapsed_ms,clock_id,need_log FROM survey_task ORDER BY started_at DESC LIMIT 200", null,
@@ -269,6 +355,8 @@ internal class SurveyTaskStore private constructor(context: Context) :
 
     companion object {
         const val EVENT_LIMIT = 10_000
+        /** execution_plan_id of a task row that only owns a recording started without a task. */
+        const val STANDALONE_RECORDING_MARKER = "standalone-recording"
         val CLOCK_ID: String = UUID.randomUUID().toString()
         @JvmStatic fun peekActiveTaskId(): String? = instance?.active?.value?.id
         @JvmStatic fun clockId(): String = CLOCK_ID

@@ -62,7 +62,12 @@ class DiagRecordingPolicyTest {
         assertEquals(DiagRecordingPolicy.Mode.LiveView, noTask)
         assertTrue(DiagRecordingPolicy.shouldListen(noTask))
         assertFalse(DiagRecordingPolicy.shouldRecord(noTask))
+        assertNull(DiagRecordingPolicy.recordingTaskId(noTask, null, manual = false, blockedTaskId = null))
+        // Without a task, a manual recording is owned by its own standalone task row.
         assertNull(DiagRecordingPolicy.recordingTaskId(noTask, null, manual = true, blockedTaskId = null))
+        assertEquals("standalone-1",
+            DiagRecordingPolicy.recordingTaskId(noTask, null, manual = true, blockedTaskId = null,
+                standaloneTaskId = "standalone-1"))
         assertTrue(DiagRecordingPolicy.shouldHoldService(noTask))
     }
 
@@ -426,5 +431,12 @@ class DiagnosticEventTitleTest {
             "nas_mm",
             formatDiagnosticEventTitle("nas_mm", "NR", "NR", "", "", -1, -1, ":::", false),
         )
+    }
+
+    @Test
+    fun standaloneRecordingNameSaysFormatAndTime() {
+        val name = DiagRecordingPolicy.standaloneRecordingName(0L, DiagLogFormat.Dlf, java.util.Locale.ROOT)
+        assertTrue(name.startsWith("手动录制 DLF "))
+        assertTrue(DiagRecordingPolicy.standaloneRecordingName(0L, DiagLogFormat.Qmdl).startsWith("手动录制 QMDL "))
     }
 }

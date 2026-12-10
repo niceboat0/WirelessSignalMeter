@@ -1,0 +1,320 @@
+package com.craxiom.networksurvey.services
+
+import android.content.Context
+import android.net.Uri
+import android.os.SystemClock
+import com.craxiom.networksurvey.model.MapPointRecord
+import com.craxiom.networksurvey.model.SurveyLocationMode
+import com.craxiom.networksurvey.ui.rootdiag.DiagRecord
+import com.craxiom.networksurvey.ui.rootdiag.RootDiagStatus
+import com.craxiom.networksurvey.ui.rootdiag.RootSignalState
+import com.craxiom.networksurvey.ui.rootdiag.RootNrCarriers
+import com.craxiom.networksurvey.ui.rootdiag.diagSim
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+internal data class TaskReplayState(
+    val name: String = "",
+    val taskId: String? = null,
+    val active: Boolean = false,
+    val loading: Boolean = false,
+    val playing: Boolean = false,
+    val time: Long = 0,
+    val start: Long = 0,
+    val end: Long = 0,
+    val mode: SurveyLocationMode = SurveyLocationMode.DT,
+    val signal: RootSignalState = RootSignalState(RootDiagStatus.Running),
+    val signaling: List<DiagRecord> = emptyList(),
+    val position: JSONObject? = null,
+    val route: List<MapPointRecord> = emptyList(),
+    val indoor: Pair<JSONObject, List<JSONObject>>? = null,
+    val floorImage: ByteArray? = null,
+    val error: String? = null,
+)
+
+/** One cursor for all screens. Historical records never enter the live collector or task archive. */
+internal object TaskReplayController {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val ioLock = Mutex()
+    private val mutable = MutableStateFlow(TaskReplayState())
+    val state = mutable.asStateFlow()
+    private var replay: TaskDatasetReplay? = null
+    private var playback: Job? = null
+    private var seekJob: Job? = null
+    @Volatile private var generation = 0L
+
+    suspend fun openTask(context: Context, taskId: String) = open(context) {
+        TaskDatasetPackage.prepare(context.applicationContext, taskId, includeRaw = false)
+    }
+
+    suspend fun openFile(context: Context, uri: Uri) = open(context) {
+        TaskDatasetPackage.import(context.applicationContext, uri)
+    }
+
+    private suspend fun open(context: Context, source: suspend () -> TaskDatasetSource) {
+        check(!TestPlanService.state.value.busy) { "请先停止当前测试" }
+        check(withContext(Dispatchers.IO) {
+            com.craxiom.networksurvey.db.SurveyTaskStore.get(context).observationTask() == null
+        }) { "请先结束当前录制" }
+        playback?.cancel()
+        seekJob?.cancel()
+        val ticket = ++generation
+        mutable.value = TaskReplayState(active = true, loading = true)
+        try {
+            withContext(Dispatchers.IO) {
+                ioLock.withLock {
+                    replay?.close()
+                    replay = null
+                    val prepared = source()
+                    val opened = try { TaskDatasetReplay(prepared) }
+                    catch (error: Exception) { prepared.close(); throw error }
+                    if (opened.rows == 0L) { opened.close(); error("文件中没有可回放的数据") }
+                    if (ticket != generation) { opened.close(); return@withLock }
+                    replay = opened
+                    val begin = opened.source.task.optLong("started_at", opened.startTime)
+                        .takeIf { it > 0 } ?: opened.startTime
+                    val end = maxOf(opened.endTime, opened.source.task.optLong("ended_at", begin), begin)
+                    val base = TaskReplayState(
+                        active = true,
+                        name = opened.source.task.optString("name", "数据回放"),
+                        taskId = opened.source.task.optString("task_id"),
+                        start = begin, end = end, time = begin,
+                        mode = SurveyLocationMode.fromPreference(opened.source.task.optString("location_mode"))
+                            ?: SurveyLocationMode.DT,
+                    )
+                    val first = frame(opened, base, begin)
+                    if (ticket == generation) mutable.value = first
+                    else { opened.close(); if (replay === opened) replay = null }
+                }
+            }
+        } catch (error: Exception) {
+            if (ticket == generation) {
+                mutable.value = TaskReplayState(error = error.message ?: "无法打开录制数据")
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    ioLock.withLock {
+                        if (ticket == generation) { replay?.close(); replay = null }
+                    }
+                }
+            }
+            throw error
+        }
+    }
+
+    fun seek(time: Long) {
+        pause()
+        seekJob?.cancel()
+        val ticket = generation
+        seekJob = scope.launch {
+            // Coalesce slider drags; only committed frames are published to the other screens.
+            delay(60)
+            loadFrame(time, ticket)
+        }
+    }
+
+    fun togglePlayback() {
+        if (mutable.value.playing) { pause(); return }
+        if (!mutable.value.active || mutable.value.loading) return
+        val ticket = generation
+        seekJob?.cancel()
+        playback = scope.launch {
+            if (mutable.value.time >= mutable.value.end) loadFrame(mutable.value.start, ticket)
+            mutable.value = mutable.value.copy(playing = true)
+            while (ticket == generation && mutable.value.playing) {
+                val tick = SystemClock.elapsedRealtime()
+                val next = (mutable.value.time + 500).coerceAtMost(mutable.value.end)
+                loadFrame(next, ticket)
+                if (next >= mutable.value.end) { pause(); break }
+                delay((500 - (SystemClock.elapsedRealtime() - tick)).coerceAtLeast(1))
+            }
+        }
+    }
+
+    fun pause() {
+        playback?.cancel()
+        playback = null
+        mutable.value = mutable.value.copy(playing = false)
+    }
+
+    fun close() {
+        val ticket = ++generation
+        pause()
+        seekJob?.cancel()
+        mutable.value = TaskReplayState()
+        scope.launch(Dispatchers.IO) {
+            ioLock.withLock {
+                if (ticket == generation) { replay?.close(); replay = null }
+            }
+        }
+    }
+
+    private suspend fun loadFrame(time: Long, ticket: Long) {
+        try {
+            withContext(Dispatchers.IO) {
+                ioLock.withLock {
+                    val current = replay ?: return@withLock
+                    if (ticket != generation) return@withLock
+                    val base = mutable.value
+                    val next = frame(current, base, time.coerceIn(base.start, base.end))
+                    if (ticket == generation) mutable.value = next.copy(playing = mutable.value.playing)
+                }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {
+            if (ticket == generation) mutable.value = mutable.value.copy(playing = false, error = "无法读取回放数据")
+        }
+    }
+
+    internal fun frame(index: TaskDatasetReplay, base: TaskReplayState, time: Long,
+                       now: Long = SystemClock.elapsedRealtime()): TaskReplayState {
+        fun record(row: TaskReplayRow): DiagRecord {
+            val data = JSONObject(row.data.toString())
+            if (row.category == "events" && data.optString("type") == "task_event") {
+                data.put("type", "event").put("display_msg", data.optString("title"))
+                    .put("msg", data.optString("title")).put("event", data.optString("kind"))
+                    .put("timeline_event", true)
+            }
+            return DiagRecord(row.id, now - (time - row.time).coerceAtLeast(0), data)
+        }
+        val parameters = index.parametersAt(time, since = time - 30_000).map(::record).toMutableList()
+        val nas = linkedMapOf<String, DiagRecord>()
+        for (row in index.nasStateAt(time)) {
+            val item = record(row)
+            val data = item.data
+            val session = data.optString("psi", data.optString("ebi"))
+            val owner = "${data.diagSim()}:${data.optString("rat")}:$session"
+            when (item.type) {
+                "nas_pdu", "nas_qos" -> nas["${item.type}:$owner"] = item
+                "nas_mm" -> nas["nas_mm:$owner"] = item
+                "nas_release", "nas_reject" -> {
+                    if (item.type == "nas_release" || data.optString("reject") in setOf("establishment", "default_bearer")) {
+                        nas.remove("nas_pdu:$owner")
+                        nas.remove("nas_qos:$owner")
+                        if (data.optString("rat") == "LTE") nas.entries.removeAll { (_, entry) ->
+                            entry.type == "nas_qos" && entry.data.diagSim() == data.diagSim() &&
+                                entry.data.optString("rat") == "LTE" && entry.data.optString("linked_ebi") == session
+                        }
+                    } else if (data.optString("reject") == "dedicated_bearer") {
+                        nas.remove("nas_qos:$owner")
+                    }
+                }
+            }
+        }
+        parameters += nas.values
+        parameters += replayScheduling(parameters)
+        val position = index.positionAt(time)
+        if (parameters.none { it.type == "serving" } && position != null) {
+            val serving = JSONObject(position.toString()).put("type", "serving")
+                .put("rsrp", position.opt("rsrp_dbm")).put("rsrq", position.opt("rsrq_db"))
+                .put("sinr", position.opt("sinr_db")).put("cid", position.opt("cell_id"))
+                .put("seen_age_ms", 0).put("meas_age_ms", 0)
+            parameters += DiagRecord(-1, now, serving)
+        }
+        val messages = (index.recent(time, "signaling") + index.recent(time, "events", 100))
+            .sortedWith(compareByDescending<TaskReplayRow> { it.time }.thenByDescending { it.id }).map(::record)
+        val radioSim = parameters.filter { it.type == "serving" }.maxByOrNull { it.receivedAt }?.data?.diagSim() ?: 0
+        val carriers = RootNrCarriers()
+        parameters.filter { it.data.diagSim() == radioSim }.sortedBy { it.receivedAt }.forEach {
+            if (it.type == "nr_ca_state") carriers.acceptCaState(it.data, it.receivedAt)
+            else carriers.accept(it.data, it.receivedAt)
+        }
+        val indoor = index.indoorAt(time)
+        return base.copy(
+            loading = false, time = time, position = position,
+            signal = RootSignalState(RootDiagStatus.Running, parameters.sortedBy { it.id },
+                nrCarriers = carriers.snapshot(now),
+                hasModemPackets = parameters.isNotEmpty(), selectedSim = radioSim,
+                simTagged = radioSim > 0, replayElapsedMs = now),
+            signaling = messages,
+            route = index.routeRows(time).mapNotNull { it.data.toReplayMapPoint(it.id) },
+            indoor = indoor,
+            floorImage = indoor?.first?.let(index::indoorImage), error = null,
+        )
+    }
+}
+
+private fun replayScheduling(records: List<DiagRecord>): List<DiagRecord> = buildList {
+    for (record in records) {
+        val data = record.data
+        val type = record.type
+        if (type !in replaySchedulingTypes) continue
+        val rat = if (type.startsWith("nr_")) "NR" else "LTE"
+        val serving = records.filter {
+            it.type == "serving" && it.data.optString("rat") == rat && it.data.diagSim() == data.diagSim()
+        }.maxByOrNull { it.receivedAt }?.data
+        val pci = data.optInt("pci", serving?.optInt("pci", -1) ?: -1)
+        val channel = data.optInt(if (rat == "NR") "arfcn" else "earfcn", serving?.optInt("arfcn", -1) ?: -1)
+        if (pci < 0 || channel < 0) continue
+        fun keep(row: JSONObject, group: String) {
+            val cc = row.optInt("cc", -1)
+            if (cc !in 0..15) return
+            val sample = JSONObject(row.toString()).put("type", "schedule_sample")
+                .put("sim", data.diagSim()).put("rat", rat).put("group", group)
+                .put("serving_pci", pci).put("serving_arfcn", channel)
+                .put("dt_ms", data.optLong("dt_ms", -1)).put("tentative", data.optInt("tentative"))
+            add(record.copy(data = sample))
+        }
+        if (type.endsWith("_csf")) {
+            keep(data, type)
+            continue
+        }
+        val rows = data.optJSONArray(if (type == "nr_pdsch") "recs" else "cc") ?: continue
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            when {
+                type.endsWith("_ul_pwr") || type.startsWith("lte_pucch_") -> {
+                    if (row.has("pusch_dbm")) keep(row, "$type:pusch")
+                    if (row.has("pucch_dbm")) keep(row, "$type:pucch")
+                }
+                type == "lte_ul_tx" -> {
+                    if (row.has("mcs_avg") || row.has("retx_pct")) keep(row, type)
+                    if (row.has("pucch_dbm")) keep(row, "$type:pucch")
+                }
+                type == "nr_pdsch" -> {
+                    if (row.has("bler_pct") || row.has("retx_pct") || row.has("phy_tb_mbps")) keep(row, type)
+                }
+                type == "lte_rank" -> {
+                    if (row.has("rank_avg") || row.has("tx") || row.has("rx")) keep(row, type)
+                }
+                type.endsWith("_grants") -> {
+                    if (data.optLong("dt_ms") > 0 && row.optLong("ul_grants", -1) >= 0 &&
+                        row.optLong("dl_grants", -1) >= 0) keep(row, type)
+                }
+                row.optInt("tb") > 0 -> keep(row, type)
+            }
+        }
+    }
+}
+
+private val replaySchedulingTypes = setOf(
+    "nr_dl_sched", "nr_ul_sched", "nr_csf", "lte_csf", "nr_ul_pwr", "nr_pdsch",
+    "lte_dl_sched", "lte_ul_sched", "lte_ul_pwr", "lte_ul_tx", "lte_pucch_power", "lte_pucch_tx",
+    "lte_rank", "lte_grants", "nr_grants",
+)
+
+internal fun JSONObject.toReplayMapPoint(id: Long): MapPointRecord? {
+    val lat = optDouble("latitude")
+    val lon = optDouble("longitude")
+    if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
+    return MapPointRecord().also {
+        it.id = id
+        it.latitude = lat; it.longitude = lon
+        it.timestamp = optLong("time_ms", optLong("wall_time_ms"))
+        it.rsrp = optInt("rsrp_dbm", -999); it.rsrq = optInt("rsrq_db", -999); it.sinr = optInt("sinr_db", -999)
+        it.pci = optInt("pci", -1); it.earfcn = optInt("arfcn", -1)
+        it.cellId = optLong("cell_id", -1); it.tac = optInt("tac", -1)
+        it.mcc = optInt("mcc", -1); it.mnc = optInt("mnc", -1)
+        it.netType = optString("rat"); it.subscriptionId = optInt("subscription_id", -1)
+        it.simSlot = optInt("sim_slot", -1)
+    }
+}

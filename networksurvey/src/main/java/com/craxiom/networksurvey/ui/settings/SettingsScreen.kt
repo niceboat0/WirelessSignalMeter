@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
@@ -23,7 +22,6 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.SignalCellularAlt
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,12 +46,7 @@ import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
 import com.craxiom.networksurvey.ui.rootdiag.capabilityLine
 import com.craxiom.networksurvey.ui.rootdiag.imsStatusLine
-import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import com.craxiom.networksurvey.ui.rootdiag.RootDiagPrefs
-import com.craxiom.networksurvey.services.RootDiagCollectorService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -64,7 +57,6 @@ import com.craxiom.networksurvey.ui.common.AppDialog
 import com.craxiom.networksurvey.ui.common.PreferenceGroup
 import com.craxiom.networksurvey.ui.common.PreferenceLink
 import top.yukonga.miuix.kmp.basic.Checkbox
-import top.yukonga.miuix.kmp.preference.SwitchPreference
 
 @Composable
 fun SettingsScreen(
@@ -96,7 +88,7 @@ fun SettingsScreen(
             }
             if (rootDiag != null) item("diag") {
                 SettingsGroup(stringResource(R.string.diag_settings_group)) {
-                    DiagCollectionSettings(rootDiag)
+                    DiagCollectionSettings()
                     SettingsDivider()
                     DeviceCapabilitySummary(rootDiag)
                     SettingsDivider()
@@ -200,78 +192,17 @@ private fun DeviceCapabilitySummary(rootDiag: RootDiagViewModel) {
 }
 
 @Composable
-private fun DiagCollectionSettings(rootDiag: RootDiagViewModel? = null) {
-    val context = LocalContext.current
-    var overlay by remember { mutableStateOf(RootDiagPrefs.overlayWanted(context) && Settings.canDrawOverlays(context)) }
-    var showRf by remember { mutableStateOf(RootDiagPrefs.showRf(context)) }
-    var showIms by remember { mutableStateOf(RootDiagPrefs.showIms(context)) }
-    var showQueue by remember { mutableStateOf(RootDiagPrefs.showQueue(context)) }
-    var showOverlayHelp by rememberSaveable { mutableStateOf(false) }
-    SwitchPreference(
-        title = stringResource(R.string.diag_overlay_title),
-        summary = stringResource(R.string.diag_overlay_subtitle),
-        startAction = {
-            Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(24.dp),
-                tint = MaterialTheme.colorScheme.primary)
-        },
-        checked = overlay,
-        onCheckedChange = { enabled ->
-            if (enabled && !Settings.canDrawOverlays(context)) {
-                RootDiagPrefs.setOverlayWanted(context, false)
-                overlay = false
-                showOverlayHelp = true
-            } else {
-                RootDiagPrefs.setOverlayWanted(context, enabled)
-                overlay = enabled
-                rootDiag?.onCollectionPreferenceChanged()
-                RootDiagCollectorService.refreshOverlay(context)
-            }
-        },
-    )
-    if (overlay) {
-        OverlayFieldToggle(stringResource(R.string.diag_overlay_show_rf), showRf) {
-            RootDiagPrefs.store(context).edit().putBoolean(RootDiagPrefs.OVERLAY_SHOW_RF, it).apply()
-            showRf = it
-            RootDiagCollectorService.refreshOverlay(context)
-        }
-        OverlayFieldToggle(stringResource(R.string.diag_overlay_show_ims), showIms) {
-            RootDiagPrefs.store(context).edit().putBoolean(RootDiagPrefs.OVERLAY_SHOW_IMS, it).apply()
-            showIms = it
-            RootDiagCollectorService.refreshOverlay(context)
-        }
-        OverlayFieldToggle(stringResource(R.string.diag_overlay_show_queue), showQueue) {
-            RootDiagPrefs.store(context).edit().putBoolean(RootDiagPrefs.OVERLAY_SHOW_QUEUE, it).apply()
-            showQueue = it
-            RootDiagCollectorService.refreshOverlay(context)
-        }
-    }
-    AppDialog(
-        show = showOverlayHelp,
-        onDismissRequest = { showOverlayHelp = false },
-        title = stringResource(R.string.diag_overlay_title),
-        dismissText = stringResource(android.R.string.cancel),
-        confirmText = stringResource(R.string.diag_overlay_open_settings),
-        onConfirm = {
-            showOverlayHelp = false
-            context.startActivity(
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        },
+private fun DiagCollectionSettings() {
+    var showOverlayFields by rememberSaveable { mutableStateOf(false) }
+    SettingsLink(
+        Icons.AutoMirrored.Rounded.OpenInNew,
+        stringResource(R.string.diag_overlay_title),
+        stringResource(R.string.diag_overlay_subtitle),
     ) {
-        Text(stringResource(R.string.diag_overlay_need_permission), letterSpacing = 0.sp)
+        showOverlayFields = true
     }
-}
-
-@Composable
-private fun OverlayFieldToggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange)
-            .padding(start = 68.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Checkbox(state = ToggleableState(checked), onClick = null)
-        Text(label, Modifier.padding(start = 10.dp), letterSpacing = 0.sp)
+    if (showOverlayFields) {
+        com.craxiom.networksurvey.ui.tasks.OverlayFieldsDialog { showOverlayFields = false }
     }
 }
 

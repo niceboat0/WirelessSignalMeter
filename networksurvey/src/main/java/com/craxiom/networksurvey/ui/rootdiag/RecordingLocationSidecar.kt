@@ -708,6 +708,7 @@ private fun cqtPoint(point: CqtCanvasPoint): String = buildString {
     append(",\"task_id\":").append(jsonString(point.taskId))
     append(",\"floor_id\":").append(jsonString(point.floorId))
     append(",\"floor_revision\":").append(point.floorRevision)
+    append(",\"rsrp_dbm\":").append(point.rsrpDbm?.takeIf { it in -160.0..-20.0 }?.let(::jsonNumber) ?: "null")
     append(",\"gnss\":").append(gnssJson(point.gnss))
     append("}")
 }

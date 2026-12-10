@@ -306,6 +306,20 @@ class RecordingLocationSidecarTest {
         side.discard()
     }
 
+    @Test fun rsrpIsPersistedInBothJournalAndSnapshotAndInvalidSamplesStayMissing() {
+        val dir = temp()
+        val side = RecordingLocationSidecar(dir)
+        side.open("task-1", SurveyLocationMode.CQT, "clock-a")
+        assertTrue(side.mark(tap().copy(rsrpDbm = -97.5)))
+        assertTrue(side.mark(tap(x = 30.0).copy(rsrpDbm = -999.0)))
+        val journal = File(dir, RecordingLocationSidecar.ACTIVE_CQT_JOURNAL).readLines()
+        assertEquals(-97.5, org.json.JSONObject(journal[1]).getJSONObject("point").getDouble("rsrp_dbm"), 0.0)
+        assertTrue(org.json.JSONObject(journal[2]).getJSONObject("point").isNull("rsrp_dbm"))
+        val snapshot = org.json.JSONObject(side.finish()!!.readText()).getJSONArray("points")
+        assertEquals(-97.5, snapshot.getJSONObject(0).getDouble("rsrp_dbm"), 0.0)
+        assertTrue(snapshot.getJSONObject(1).isNull("rsrp_dbm"))
+    }
+
     private fun tap(
         x: Double = 10.0,
         y: Double = 20.0,

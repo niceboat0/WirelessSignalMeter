@@ -9,9 +9,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.material.icons.rounded.Assignment
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -28,7 +29,8 @@ import com.craxiom.networksurvey.ui.common.PreferenceLink
 internal fun ToolsScreen(
     bottomPadding: Dp,
     onOpenMap: () -> Unit,
-    onOpenRoadCoverage: () -> Unit,
+    onOpenTestPlans: () -> Unit,
+    onOpenDataManagement: () -> Unit,
     onOpenBandLock: () -> Unit,
     onOpenSpeedTest: () -> Unit,
     onOpenSignaling: () -> Unit,
@@ -48,13 +50,18 @@ internal fun ToolsScreen(
                     )
                     PreferenceDivider()
                     PreferenceLink(
-                        Icons.Rounded.Timeline, stringResource(R.string.tool_road_coverage_title),
-                        onClick = onOpenRoadCoverage,
+                        Icons.Rounded.Assignment, stringResource(R.string.tool_test_plans_title),
+                        onClick = onOpenTestPlans,
                     )
                     PreferenceDivider()
                     PreferenceLink(
                         Icons.Rounded.Speed, stringResource(R.string.tool_speed_test_title),
                         onClick = onOpenSpeedTest,
+                    )
+                    PreferenceDivider()
+                    PreferenceLink(
+                        Icons.Rounded.Folder, stringResource(R.string.tool_data_management_title),
+                        onClick = onOpenDataManagement,
                     )
                 }
             }

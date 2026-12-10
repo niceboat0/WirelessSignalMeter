@@ -94,6 +94,18 @@ internal object CaptureServiceNotification {
             ?.notify(ID, build(context, surveyText, diagPresence, testPresent))
     }
 
+    internal enum class StopAction { Recording, Diag, Test }
+
+    /**
+     * A recording outside a test plan gets its own stop action; a test plan's
+     * stop ends its recording too, so it does not get a second one.
+     */
+    internal fun stopActions(diag: String?, test: Boolean): List<StopAction> = buildList {
+        if (diag == "recording" && !test) add(StopAction.Recording)
+        if (diag != null) add(StopAction.Diag)
+        if (test) add(StopAction.Test)
+    }
+
     private fun build(context: Context, survey: String?, diag: String?, test: Boolean) =
         NotificationCompat.Builder(context, NetworkSurveyConstants.NOTIFICATION_CHANNEL_ID).apply {
             setSmallIcon(R.drawable.logging_thick_icon)
@@ -117,18 +129,29 @@ internal object CaptureServiceNotification {
             setSilent(true)
             setOnlyAlertOnce(true)
             setPriority(NotificationCompat.PRIORITY_LOW)
-            if (diag != null) {
-                val stop = PendingIntent.getService(context, 1,
-                    Intent(context, RootDiagCollectorService::class.java).setAction(RootDiagCollectorService.ACTION_STOP),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                addAction(0, context.getString(R.string.diag_bg_stop), stop)
-            }
-            if (test) {
-                val stop = PendingIntent.getService(context, 2,
-                    TestPlanService.stopIntent(context),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                addAction(0, context.getString(R.string.test_plan_stop), stop)
+            for (action in stopActions(diag, test)) when (action) {
+                StopAction.Recording -> {
+                    // Without overlay permission the notification is the out-of-app way to stop a recording.
+                    val stop = PendingIntent.getService(context, 3,
+                        Intent(context, RootDiagCollectorService::class.java)
+                            .setAction(RootDiagCollectorService.ACTION_STOP_RECORDING),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    addAction(0, context.getString(R.string.diag_bg_stop_recording), stop)
+                }
+                StopAction.Diag -> {
+                    val stop = PendingIntent.getService(context, 1,
+                        Intent(context, RootDiagCollectorService::class.java).setAction(RootDiagCollectorService.ACTION_STOP),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    addAction(0, context.getString(R.string.diag_bg_stop), stop)
+                }
+                StopAction.Test -> {
+                    val stop = PendingIntent.getService(context, 2,
+                        TestPlanService.stopIntent(context),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                    addAction(0, context.getString(R.string.test_plan_stop), stop)
+                }
             }
         }.build()
 

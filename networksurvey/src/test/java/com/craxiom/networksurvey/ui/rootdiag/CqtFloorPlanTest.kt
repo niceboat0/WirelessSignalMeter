@@ -83,5 +83,36 @@ class CqtFloorPlanTest {
         assertTrue(shouldRetainLocationSidecar(sessionOpen = true, airBytes = 20))
     }
 
+    @Test fun liveMarksPublishTheExactPersistedSignalAndUndoImmediately() {
+        val floor = CqtFloorPlan.blank().copy(floorId = "second-floor", revision = 3)
+        var written: CqtCanvasPoint? = null
+        CqtFloorMarks.bind(floor, onMark = {
+            it.copy(clockId = "recording-clock", floorId = floor.floorId,
+                floorRevision = floor.revision, rsrpDbm = -97.0).also { stored -> written = stored }
+        }, onUndo = { true }, onReplaceFloor = { _, _ -> true })
+        try {
+            val point = CqtCanvasPoint(10.0, 20.0, 1000, 1000, 1234, 5678, "", "task", null)
+            assertTrue(CqtFloorMarks.mark(point))
+            assertEquals(written, CqtFloorMarks.points.value.single())
+            assertEquals(-97.0, CqtFloorMarks.points.value.single().rsrpDbm!!, 0.0)
+            assertTrue(CqtFloorMarks.undo())
+            assertTrue(CqtFloorMarks.points.value.isEmpty())
+            assertTrue(CqtFloorMarks.mark(point))
+            assertTrue(CqtFloorMarks.replaceFloor(CqtFloorPlan.blank(), null))
+            assertTrue(CqtFloorMarks.points.value.isEmpty())
+        } finally { CqtFloorMarks.clear() }
+    }
+
+    @Test fun cqtColorsUseTheSameRsrpThresholdsAsTheMapAndMissingIsNeutral() {
+        for (rsrp in listOf(-120, -110, -101, -100, -90, -80, -70, -60)) {
+            val expected = com.craxiom.networksurvey.util.SignalGrade.hexOf(
+                com.craxiom.networksurvey.util.SignalGrade.fromRsrp(rsrp))
+            assertEquals(android.graphics.Color.parseColor(expected), com.craxiom.networksurvey.ui.cqtRsrpColor(rsrp.toDouble()))
+        }
+        assertEquals(0xFF9E9E9E.toInt(), com.craxiom.networksurvey.ui.cqtRsrpColor(null))
+        assertEquals(0xFF9E9E9E.toInt(), com.craxiom.networksurvey.ui.cqtRsrpColor(Double.NaN))
+        assertEquals(0xFF9E9E9E.toInt(), com.craxiom.networksurvey.ui.cqtRsrpColor(-999.0))
+    }
+
     private fun temp(): File = createTempDirectory("cqt-floor-").toFile().also { it.deleteOnExit() }
 }

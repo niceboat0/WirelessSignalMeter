@@ -9,6 +9,7 @@ import com.craxiom.networksurvey.ui.rootdiag.CqtFloorPlanLibrary
 import com.craxiom.networksurvey.ui.rootdiag.RecordingLocationCoordinator
 import com.craxiom.networksurvey.ui.rootdiag.RecordingLocationFeed
 import com.craxiom.networksurvey.ui.rootdiag.RecordingLocationSidecar
+import com.craxiom.networksurvey.ui.rootdiag.RecordedFix
 import java.io.File
 import java.util.UUID
 
@@ -50,6 +51,10 @@ internal object TaskLocationCapture {
             coordinator = null; activeId = null; appContext = null; serviceRequested = false
         }
     }
+
+    /** The newest fix of [taskId]'s location feed (or a qualified cached one); null for any other task. */
+    @Synchronized fun latestFix(taskId: String): RecordedFix? =
+        if (taskId == activeId) coordinator?.latestFix(taskId) else null
 
     @JvmStatic @Synchronized fun recordCellularBatch(taskId: String?, records: List<CellularRecordWrapper>, subscriptionId: Int) {
         if (taskId != null && taskId == activeId)

@@ -105,4 +105,48 @@ class TaskDatasetPackageTest {
             }
         } finally { root.deleteRecursively() }
     }
+
+    @Test fun csvRowsReplayAsSignalSnapshotsAndPositionsOnTheSameCursor() {
+        val root = createTempDirectory("task-csv-replay").toFile()
+        try {
+            val csv = File(root, "capture.csv").apply {
+                writeText(
+                    "Timestamp,Latitude,Longitude,Altitude_m,Accuracy_m,Speed_mps,RAT,SIM,PCI,ARFCN,RSRP_dBm,RSRQ_dB,SINR_dB,DL_MCS\n" +
+                        "2026-12-09T10:00:00.000+08:00,31.2,121.5,,,,NR,1,100,635000,-95,-10,16,24\n" +
+                        "2026-12-09T10:00:01.000+08:00,31.2,121.5,,,,NR,1,100,635000,-93,-9,18,25\n",
+                )
+            }
+            val source = TaskDatasetSource(
+                root, mapOf("captures/capture.csv" to csv),
+                JSONObject().put("task_id", "csv-import").put("name", "csv").put("started_at", 0),
+            )
+            TaskDatasetReplay(source).use { replay ->
+                val at = replay.startTime + 500
+                assertEquals(1, replay.parametersAt(at).count { it.data.optString("type") == "serving" })
+                assertEquals("-95", replay.parametersAt(at).single { it.data.optString("type") == "serving" }
+                    .data.optString("rsrp"))
+                assertEquals(1, replay.routeRows(at).size)
+                assertEquals(0, replay.routeRows(replay.startTime - 1).size)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun cqtRsrpSurvivesReplayAndSeekRebuildsTheCorrectColoredPoints() {
+        val root = createTempDirectory("cqt-signal-replay").toFile()
+        try {
+            val journal = File(root, "track.cqt.jsonl").apply { writeText(listOf(
+                """{"type":"session","wall_time_ms":1000,"floor_plan":{"width_px":1000,"height_px":1000}}""",
+                """{"type":"mark","point":{"wall_time_ms":1500,"x_px":10,"y_px":20,"rsrp_dbm":-85}}""",
+                """{"type":"mark","point":{"wall_time_ms":2000,"x_px":30,"y_px":40,"rsrp_dbm":-115}}""",
+                """{"type":"undo","wall_time_ms":2500}""",
+            ).joinToString("\n", postfix = "\n")) }
+            TaskDatasetReplay(TaskDatasetSource(root, mapOf("task-data/track.cqt.jsonl" to journal),
+                JSONObject().put("task_id", "test").put("started_at", 1000))).use { replay ->
+                assertEquals(listOf(-85.0), replay.indoorAt(1750)!!.second.map { it.getDouble("rsrp_dbm") })
+                assertEquals(listOf(-85.0, -115.0), replay.indoorAt(2250)!!.second.map { it.getDouble("rsrp_dbm") })
+                assertEquals(1, replay.indoorAt(3000)!!.second.size)
+                assertEquals(2, replay.indoorAt(2250)!!.second.size)
+            }
+        } finally { root.deleteRecursively() }
+    }
 }

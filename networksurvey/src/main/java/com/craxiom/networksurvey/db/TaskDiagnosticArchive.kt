@@ -33,7 +33,7 @@ internal object TaskDiagnosticArchive {
         val directory = directory(context, id)
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Unable to create task archive")
         atomicDatasetText(File(directory, "task.json"), task.toString())
-        writer = TaskArchiveWriter(id, directory).also { it.start() }
+        writer = TaskArchiveWriter(id, directory, taskMetadata = task).also { it.start() }
     }
 
     fun append(taskId: String?, value: JSONObject) {
@@ -47,7 +47,7 @@ internal object TaskDiagnosticArchive {
         if (current != null) {
             writer = null
             finishing[taskId] = current
-            try { current.finish() }
+            try { current.finish(metadata = metadata) }
             finally { if (current.isFinished) finishing.remove(taskId, current) }
         }
         atomicDatasetText(File(directory(context, taskId), "task.json"), metadata.toString())
@@ -63,6 +63,7 @@ internal class TaskArchiveWriter(
     private val directory: File,
     private val capacity: Int = 64,
     private val maxRowBytes: Int = 1_200_000,
+    taskMetadata: JSONObject? = null,
 ) {
     private data class Entry(val sequence: Long, val text: String, val budget: Long)
     private val queue = ArrayBlockingQueue<Entry>(capacity)
@@ -76,6 +77,8 @@ internal class TaskArchiveWriter(
     private var written = 0L
     @Volatile private var stopping = false
     @Volatile private var failure: Throwable? = null
+    private val initialMetadata = taskMetadata?.toString()
+    @Volatile private var finalMetadata: String? = null
     val file = File(directory, "diagnostics-$id.jsonl")
     val healthFile = File(directory, "archive-$id.json")
     private val thread = Thread(::run, "task-dataset").apply { isDaemon = true }
@@ -100,8 +103,11 @@ internal class TaskArchiveWriter(
         true
     }
 
-    fun finish(timeoutMs: Long = 10_000) {
-        synchronized(admission) { stopping = true }
+    fun finish(timeoutMs: Long = 10_000, metadata: JSONObject? = null) {
+        synchronized(admission) {
+            if (!stopping) finalMetadata = metadata?.toString()
+            stopping = true
+        }
         if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) throw IOException("Task archive flush timed out")
         failure?.let { throw IOException("Task archive write failed", it) }
     }
@@ -123,6 +129,14 @@ internal class TaskArchiveWriter(
                     var pending = 0
                     var lastSync = System.nanoTime()
                     atomicDatasetText(healthFile, health("recording").toString())
+                    fun writeMetadata(phase: String, text: String?) {
+                        if (text == null) return
+                        output.write(JSONObject().put("type", "task_metadata").put("schema", 1)
+                            .put("task_id", taskId).put("phase", phase)
+                            .put("task", JSONObject(text)).toString().toByteArray(Charsets.UTF_8))
+                        output.write('\n'.code)
+                    }
+                    writeMetadata("start", initialMetadata)
                     while (true) {
                         val row = queue.poll(100, TimeUnit.MILLISECONDS)
                         if (row != null) {
@@ -150,6 +164,7 @@ internal class TaskArchiveWriter(
                         }
                         if (stopping && queue.isEmpty()) break
                     }
+                    writeMetadata("end", finalMetadata)
                     output.write(JSONObject().put("type", "task_archive_end").put("task_id", taskId)
                         .put("archive_session_id", id).put("received_rows", sequence)
                         .put("accepted_rows", accepted).put("written_rows", written).put("dropped_rows", dropped)

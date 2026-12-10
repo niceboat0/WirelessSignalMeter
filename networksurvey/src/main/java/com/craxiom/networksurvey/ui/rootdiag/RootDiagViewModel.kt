@@ -10,9 +10,11 @@ import androidx.lifecycle.viewModelScope
 import com.craxiom.networksurvey.BuildConfig
 import com.craxiom.networksurvey.db.SurveyTaskStore
 import com.craxiom.networksurvey.db.TaskDiagnosticArchive
+import com.craxiom.networksurvey.db.TaskLocationCapture
 import com.craxiom.networksurvey.db.TestTaskRecovery
 import com.craxiom.networksurvey.db.recallSurveyLocationMode
 import com.craxiom.networksurvey.db.recallSurveyRecordingFormat
+import com.craxiom.networksurvey.db.recallTaskCsvConfig
 import com.craxiom.networksurvey.db.rememberSurveyRecordingFormat
 import com.craxiom.networksurvey.db.toJson
 import com.craxiom.networksurvey.model.SurveyEvent
@@ -40,6 +42,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -51,6 +54,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -164,6 +168,7 @@ internal data class RootSignalState(
     val simTagged: Boolean = false,
     val simReception: Map<Int, DiagSimReception> = emptyMap(),
     val subscriptionEpoch: Long = 0,
+    val replayElapsedMs: Long? = null,
 ) {
     fun hasLiveServingCell(protocol: String?, now: Long): Boolean =
         records.any { matchesLiveServing(it, protocol, now) && it.hasLiveSignalMeasurement(now) }
@@ -224,6 +229,12 @@ internal data class QmdlState(
     val maskAccepted: Int = 0,
     val maskRejected: Int = 0,
     val currentSegment: Int = 0,
+    /** Dual-SIM recording opened unfiltered because the default data card's modem subscription was unknown. */
+    val allSimsFallback: Boolean = false,
+    /** Stopped automatically because free space fell below RecordingSpaceMonitor.THRESHOLD_BYTES. */
+    val lowSpaceStopped: Boolean = false,
+    /** Native raw-recording queue drops (dropped_records) in this recording. */
+    val droppedRecords: Long = 0,
 ) {
     val ready: Boolean get() = phase == QmdlPhase.Recording && fileOpen &&
         packets > 0 && persistedBytes > 0 && errorCode == null
@@ -261,9 +272,19 @@ class RootDiagViewModel internal constructor(
     internal val collectorSimTags: StateFlow<Boolean> = simTags.asStateFlow()
     private var subscriptionEpoch = SimSelection.target.value.epoch
     private val simMappingMutex = Mutex()
+    /* The sim-map query runs on captureIo, never inside the DIAG read loop. */
+    private val recordingSimGate by lazy {
+        RecordingSimGate(
+            scope = CoroutineScope(viewModelScope.coroutineContext + captureIo),
+            clock = SystemClock::elapsedRealtime,
+            resolveMapping = { epoch -> refreshSimBindings(epoch) },
+        )
+    }
 
     init {
         SimSelection.init(application)
+        // The foreground map track stores DIAG serving values from the same snapshot as the signal page.
+        viewModelScope.launch { signalState.collect { DiagMapFeed.publish(it) } }
         viewModelScope.launch {
             combine(SimSelection.target, SimSelection.bindings, simTags) { target, _, tagged ->
                 Triple(target.epoch, SimSelection.diagnosticSim(tagged), tagged)
@@ -286,6 +307,11 @@ class RootDiagViewModel internal constructor(
                     }
                 }
         }
+    }
+
+    override fun onCleared() {
+        DiagMapFeed.publish(null)
+        super.onCleared()
     }
 
     private suspend fun refreshSimBindings(epoch: Long): ModemSimBindings? = simMappingMutex.withLock {
@@ -384,10 +410,37 @@ class RootDiagViewModel internal constructor(
     private var qmdlAutoStartBlockedTask: String? = null
     private var recordingFormat = DiagLogFormat.Qmdl
     private var resumeRecordingTask: String? = null
+    /* Task row owning a recording started without a task; null when none is open. */
+    private var standaloneRecordingTaskId: String? = null
     private var resumeRecordingFormat = DiagLogFormat.Qmdl
     private var pendingExport: RecordingExportPlan? = null
     private val qmdlState = MutableStateFlow(QmdlState())
     internal val qmdl = qmdlState.asStateFlow()
+
+    init {
+        // Free-space guard for the whole recording, checked off the DIAG read loop.
+        viewModelScope.launch {
+            qmdlState.map { it.phase == QmdlPhase.Recording }.distinctUntilChanged().collectLatest { recording ->
+                if (!recording) return@collectLatest
+                RecordingSpaceMonitor(
+                    freeBytes = { withContext(captureIo) { runCatching { recordingDirectory.usableSpace }.getOrNull() } },
+                    onLowSpace = ::stopRecordingForLowSpace,
+                ).run()
+            }
+        }
+    }
+
+    private fun stopRecordingForLowSpace(freeBytes: Long) {
+        if (qmdlState.value.phase != QmdlPhase.Recording) return
+        timber.log.Timber.w("Free space %d bytes below recording threshold; stopping recording", freeBytes)
+        DiagJournal.append(app, JSONObject().put("type", "recording_low_space")
+            .put("t", System.currentTimeMillis()).put("elapsed_ms", SystemClock.elapsedRealtime())
+            .put("clock_id", SurveyTaskStore.CLOCK_ID).put("task_id", qmdlTaskId ?: JSONObject.NULL)
+            .put("free_bytes", freeBytes).put("threshold_bytes", RecordingSpaceMonitor.THRESHOLD_BYTES))
+        qmdlState.value = qmdlState.value.copy(lowSpaceStopped = true)
+        blockQmdlAutoStart()
+        requestQmdlStop()
+    }
     private val qmdlExport = MutableStateFlow<Int?>(null)
     private var lastQmdlStatus: JSONObject? = null
     internal val qmdlExportProgress = qmdlExport.asStateFlow()
@@ -440,6 +493,9 @@ class RootDiagViewModel internal constructor(
     internal val collectionMode = collectionModeState.asStateFlow()
     private var taskExecutionHold = 0
     private var completedTaskRecording: Pair<String, QmdlResult>? = null
+    private val taskCsvMutex = Mutex()
+    /** A task whose CSV was closed by its test plan; it is not reopened while the task winds down. */
+    @Volatile private var taskCsvStopped: String? = null
 
     internal fun recordSignalMode(root: Boolean, androidProtocol: String?, simCount: Int, reason: String = "") {
         val mode = if (root) "root_diag" else "android"
@@ -514,6 +570,14 @@ class RootDiagViewModel internal constructor(
             }
         }
         viewModelScope.launch {
+            RootDiagCollectorService.stopRecordingRequested.collect { requested ->
+                if (requested) {
+                    RootDiagCollectorService.stopRecordingRequested.value = false
+                    stopQmdl()
+                }
+            }
+        }
+        viewModelScope.launch {
             RootDiagCollectorService.state.collect {
                 if (!RootDiagCollectorService.isMaintained && !foreground && capture != null) applyCollectionPolicy()
             }
@@ -532,6 +596,7 @@ class RootDiagViewModel internal constructor(
                 activeTask = task
                 if (qmdlAutoStartBlockedTask != task?.id) qmdlAutoStartBlockedTask = null
                 applyCollectionPolicy()
+                syncTaskCsv()
             }
         }
     }
@@ -539,15 +604,48 @@ class RootDiagViewModel internal constructor(
     internal fun startQmdl(format: DiagLogFormat = DiagLogFormat.Qmdl,
                            policy: com.craxiom.networksurvey.db.RecordingVolumePolicy? = null) {
         recordingFormat = format
-        activeTask?.id?.let { id ->
-            runCatching { rememberSurveyRecordingFormat(app, id, format.name) }
-            if (policy != null) runCatching { com.craxiom.networksurvey.db.rememberVolumePolicy(app, id, policy) }
+        val task = activeTask
+        if (task != null) {
+            runCatching { rememberSurveyRecordingFormat(app, task.id, format.name) }
+            if (policy != null) runCatching { com.craxiom.networksurvey.db.rememberVolumePolicy(app, task.id, policy) }
+            requestQmdlStart(manual = true)
+            return
         }
-        requestQmdlStart(manual = true)
+        // No task: the recording gets its own task row so data management can list, export and delete it.
+        if (standaloneRecordingTaskId != null || qmdlState.value.phase != QmdlPhase.Idle) return
+        viewModelScope.launch {
+            val created = withContext(captureIo) {
+                runCatching {
+                    SurveyTaskStore.get(app).createRecordingTask(
+                        DiagRecordingPolicy.standaloneRecordingName(System.currentTimeMillis(), format), format.name).id
+                }.onFailure { timber.log.Timber.w(it, "Could not create standalone recording task") }.getOrNull()
+            } ?: return@launch
+            standaloneRecordingTaskId = created
+            requestQmdlStart(manual = true)
+            if (qmdlTaskId != created) {
+                // The recording did not start; leave no empty dataset behind.
+                standaloneRecordingTaskId = null
+                discardStandaloneRecordingTask(created)
+            }
+        }
+    }
+
+    private suspend fun closeStandaloneRecordingTask(taskId: String) = withContext(captureIo + NonCancellable) {
+        runCatching { SurveyTaskStore.get(app).closeRecordingTask(taskId) }
+            .onFailure { timber.log.Timber.w(it, "Could not close standalone recording task") }
+    }
+
+    private suspend fun discardStandaloneRecordingTask(taskId: String) = withContext(captureIo + NonCancellable) {
+        runCatching {
+            val store = SurveyTaskStore.get(app)
+            store.closeRecordingTask(taskId)
+            store.deleteFinished(taskId)
+        }.onFailure { timber.log.Timber.w(it, "Could not discard standalone recording task") }
     }
 
     private fun eligibleQmdlTask(): String? =
-        DiagRecordingPolicy.recordingTaskId(currentMode(), activeTask, manual = true, blockedTaskId = null)
+        DiagRecordingPolicy.recordingTaskId(currentMode(), activeTask, manual = true, blockedTaskId = null,
+            standaloneTaskId = standaloneRecordingTaskId)
 
     private fun requestQmdlStart(manual: Boolean) {
         if (!manual) {
@@ -559,8 +657,8 @@ class RootDiagViewModel internal constructor(
             ) ?: return
             recordingFormat = chosen
         }
-        val taskId = DiagRecordingPolicy.recordingTaskId(currentMode(), activeTask, manual, qmdlAutoStartBlockedTask)
-            ?: return
+        val taskId = DiagRecordingPolicy.recordingTaskId(currentMode(), activeTask, manual, qmdlAutoStartBlockedTask,
+            standaloneRecordingTaskId) ?: return
         if (capture?.isStopping != false || signalState.value.status != RootDiagStatus.Running ||
             qmdlState.value.phase != QmdlPhase.Idle || qmdlState.value.recovering || qmdlExport.value != null) return
         qmdlTaskId = taskId
@@ -568,7 +666,7 @@ class RootDiagViewModel internal constructor(
         qmdlState.value = qmdlState.value.copy(phase = QmdlPhase.Starting, packets = 0, bytes = 0,
             result = null, errorCode = null, format = recordingFormat, sessionId = null,
             fileOpen = false, persistedBytes = 0, maskDone = false, maskAccepted = 0, maskRejected = 0,
-            currentSegment = 0)
+            currentSegment = 0, allSimsFallback = false, lowSpaceStopped = false, droppedRecords = 0)
     }
 
     internal fun stopQmdl() {
@@ -585,7 +683,10 @@ class RootDiagViewModel internal constructor(
 
     /** File-open alone is insufficient: require a valid raw record written by this session. */
     internal suspend fun awaitTaskRecording(taskId: String) {
-        val ready = withTimeoutOrNull(20_000) {
+        // Cold starts on newer devices can spend several seconds bringing up the
+        // DIAG helper and modem router. Keep the plan from failing before the
+        // collector has a chance to publish its first persisted packet.
+        val ready = withTimeoutOrNull(45_000) {
             while (true) {
                 check(taskStore?.active?.value?.id == taskId || taskStore == null) { "测试任务已变更" }
                 check(!pausedByUser) { "DIAG 采集已暂停" }
@@ -616,18 +717,105 @@ class RootDiagViewModel internal constructor(
             }
             if (done != true) return "录制收尾超时，已有文件保留，待采集器退出后恢复"
         }
+        if (qmdlState.value.lowSpaceStopped) return "剩余空间不足 500 MB，已自动停止录制，已录数据已保留"
         return when (completedTaskRecording?.takeIf { it.first == taskId }?.second) {
             QmdlResult.Saved -> null
             QmdlResult.Limited -> "录制达到单文件上限"
             QmdlResult.Empty -> "录制没有收到数据"
             QmdlResult.Interrupted -> "录制意外中断，已有数据已保留"
-            QmdlResult.Error -> "录制文件保存失败"
+            QmdlResult.Error -> buildString {
+                append("录制文件保存失败")
+                qmdlState.value.errorCode?.let { append("（错误码 ").append(it).append("）") }
+                if (qmdlState.value.packets == 0L) append("，未收到有效基带数据")
+            }
             null -> null
+        }
+    }
+
+    /**
+     * Starts or stops the task CSV recording to match the running task. Each call reconciles with
+     * the task that is active when it runs, so calls arriving out of order still end consistent.
+     */
+    private fun syncTaskCsv() {
+        viewModelScope.launch(captureIo) {
+            taskCsvMutex.withLock {
+                val task = taskStore?.active?.value
+                val running = SignalCsvCapture.runningTaskId()
+                if (running != null && running != task?.id) SignalCsvCapture.stopAndJoin(running)
+                if (task == null || !task.needLog || task.endedAt != null || task.id == taskCsvStopped) return@withLock
+                val format = TaskRecordingFormat.fromStorage(recallSurveyRecordingFormat(app, task.id))
+                if (format != TaskRecordingFormat.Csv) return@withLock
+                val config = recallTaskCsvConfig(app, task.id) ?: RootDiagPrefs.signalCsvConfig(app)
+                val taskId = task.id
+                runCatching {
+                    SignalCsvCapture.start(taskId, TaskCsvFiles.next(recordingDirectory, taskId), config, signal) {
+                        TaskLocationCapture.latestFix(taskId)?.toCsvLocation()
+                    }
+                }.onFailure { timber.log.Timber.w(it, "Could not start task CSV recording") }
+            }
+        }
+    }
+
+    /** The CSV file is open with its header written; rows follow at the chosen interval. */
+    internal suspend fun awaitTaskCsv(taskId: String) {
+        syncTaskCsv()
+        val ready = withTimeoutOrNull(10_000) {
+            while (true) {
+                check(taskStore?.active?.value?.id == taskId || taskStore == null) { "测试任务已变更" }
+                if (SignalCsvCapture.isWriting(taskId)) break
+                if (SignalCsvCapture.failedFor(taskId)) error("CSV 文件创建失败")
+                delay(100)
+            }
+            true
+        }
+        check(ready == true) { "等待 CSV 采集启动超时，未开始流量测试" }
+    }
+
+    internal fun isTaskCsvRecording(taskId: String): Boolean = SignalCsvCapture.isWriting(taskId)
+
+    /** Stops the task CSV recording and waits until the file is closed. Null when it ended cleanly. */
+    internal suspend fun finishTaskCsv(taskId: String): String? = taskCsvMutex.withLock {
+        taskCsvStopped = taskId
+        val result = withTimeoutOrNull(15_000) { SignalCsvCapture.stopAndJoin(taskId) }
+        when {
+            result == null && SignalCsvCapture.runningTaskId() == taskId -> "CSV 收尾超时，已写入的行已保留"
+            result == null -> null
+            result.failed -> "CSV 写入中断，已写入 ${result.rows} 行"
+            result.rows == 0L -> "CSV 没有写入数据"
+            else -> null
         }
     }
 
     private fun blockQmdlAutoStart() {
         if (qmdlTaskId != null && qmdlTaskId == activeTask?.id) qmdlAutoStartBlockedTask = qmdlTaskId
+    }
+
+    /**
+     * Raw recording follows Android's default data subscription. Single-SIM
+     * devices and untagged DIAG streams record every card; dual-SIM devices wait
+     * at most [RecordingSimGate.WAIT_LIMIT_MS] for a verified modem mapping and
+     * otherwise record every card. Reads cached state only, never runs root commands.
+     */
+    private fun recordingSimInputs(): RecordingSimInputs {
+        val target = SimSelection.target.value
+        return RecordingSimInputs(
+            simCount = target.count,
+            tagged = simTags.value,
+            defaultDataSlot = target.defaultDataSlot,
+            epoch = target.epoch,
+            primary = SimSelection.primaryDataDiagnosticSim(simTags.value),
+        )
+    }
+
+    private fun noteRecordingSimFallback(taskId: String, fallback: RecordingSimFallback, inputs: RecordingSimInputs) {
+        timber.log.Timber.w("未能确定默认数据卡，本次录制包含所有卡 (reason=%s)", fallback.wire)
+        DiagJournal.append(app, JSONObject().put("type", "recording_sim_fallback")
+            .put("t", System.currentTimeMillis()).put("elapsed_ms", SystemClock.elapsedRealtime())
+            .put("clock_id", SurveyTaskStore.CLOCK_ID).put("task_id", taskId)
+            .put("reason", fallback.wire).put("recording_sim", -1)
+            .put("sim_count", inputs.simCount).put("dci_sim_tags", inputs.tagged)
+            .put("default_data_slot", inputs.defaultDataSlot).put("subscription_epoch", inputs.epoch)
+            .put("message", "未能确定默认数据卡，本次录制包含所有卡"))
     }
 
     private fun requestQmdlStop() {
@@ -652,12 +840,18 @@ class RootDiagViewModel internal constructor(
         }
         if (saved.first in setOf(QmdlResult.Empty, QmdlResult.Limited, QmdlResult.Error)) blockQmdlAutoStart()
         qmdlTaskId?.let { completedTaskRecording = it to saved.first }
+        val finishedTask = qmdlTaskId
         qmdlTaskId = null
         qmdlState.value = qmdlState.value.copy(
             phase = QmdlPhase.Idle, result = saved.first, hasRecording = saved.second.isNotEmpty(),
             segments = saved.second.size, recovering = false, bytes = saved.third,
             fileOpen = false,
         )
+        val standalone = standaloneRecordingTaskId
+        if (standalone != null && (finishedTask == null || finishedTask == standalone)) {
+            standaloneRecordingTaskId = null
+            closeStandaloneRecordingTask(standalone)
+        }
     }
 
     internal fun prepareRecordingExport(stamp: String, taskId: String? = null, onReady: (String) -> Unit) {
@@ -872,7 +1066,20 @@ class RootDiagViewModel internal constructor(
         nrCaObservations.addLast(entry)
     }
 
+    /**
+     * Keep the live decoder multi-SIM, but persist only records belonging to
+     * Android's default data card. Untagged/global records remain diagnostics,
+     * and everything is kept while the card mapping is not verified.
+     */
+    private fun shouldPersistPrimaryData(value: JSONObject): Boolean {
+        val sim = value.diagSim()
+        if (sim !in 1..2) return true
+        return persistPrimaryDataRecord(sim, SimSelection.target.value.count,
+            SimSelection.primaryDataDiagnosticSim(simTags.value))
+    }
+
     private fun recordDiagnostic(value: JSONObject) {
+        if (!shouldPersistPrimaryData(value)) return
         val type = value.optString("type")
         when (type) {
             "status" -> {
@@ -1213,6 +1420,7 @@ class RootDiagViewModel internal constructor(
         retryJob = null
         simTags.value = false
         SimSelection.updateBindings(null)
+        recordingSimGate.reset()
         val session = CaptureSession()
         capture = session
         signalState.value = RootSignalState(
@@ -1348,18 +1556,21 @@ class RootDiagViewModel internal constructor(
         val recording = qmdlState.value.phase == QmdlPhase.Recording || qmdlState.value.phase == QmdlPhase.Starting
         DiagOverlayState.publish(
             DiagOverlaySnapshot(
-                collecting = recording,
+                collecting = status == RootDiagStatus.Running,
                 recording = recording,
                 status = DiagRecordingPolicy.overlayStatus(mode, recording),
                 rat = serving?.optString("rat").orEmpty(),
                 pci = serving?.optInt("pci", -1)?.takeIf { it >= 0 },
+                arfcn = serving?.optInt("arfcn", -1)?.takeIf { it >= 0 },
                 rsrp = serving?.optDouble("rsrp")?.takeIf { it.isFinite() },
+                rsrq = serving?.optDouble("rsrq")?.takeIf { it.isFinite() },
                 sinr = serving?.optDouble("sinr")?.takeIf { it.isFinite() },
                 imsReg = ims.headlineKey,
                 imsRegSource = ims.evidenceSource.orEmpty(),
                 imsAvailable = if (ims.registration == ImsRegistrationUi.Unavailable) false else null,
                 imsCall = ims.call ?: overlayImsCall,
                 decodeDropped = overlayDropped,
+                recordingDropped = qmdlState.value.droppedRecords,
             )
         )
     }
@@ -1797,7 +2008,8 @@ class RootDiagViewModel internal constructor(
             )
             val timelineEvent = type in setOf("event", "cell_change", "nas_release", "nr_rach", "lte_rach") || isStateChange || completion
             if (timelineEvent) value.put("timeline_event", true)
-            if (tasks != null && task != null && timelineEvent && type != "nr_rach") {
+            val persistPrimary = shouldPersistPrimaryData(value)
+            if (persistPrimary && tasks != null && task != null && timelineEvent && type != "nr_rach") {
                 appendTaskEvent(tasks, task, value, type, messageRat, state, receivedTime, now)
             }
             if (type == "status") {
@@ -1827,7 +2039,7 @@ class RootDiagViewModel internal constructor(
                 if (previous?.first == provider && now - previous.second < 60_000) return
                 providerNotices[provider.name] = provider to now
             }
-            recordDiagnostic(value)
+            if (persistPrimary) recordDiagnostic(value)
             if (contextEpoch != receivedEpoch) return
             // A native serving snapshot can outlive a SIM replacement; wait for a new observation.
             if (type == "serving" && contextChangedAt > 0 &&
@@ -2182,6 +2394,7 @@ class RootDiagViewModel internal constructor(
                 maskAccepted = value.optInt("mask_accepted"),
                 maskRejected = value.optInt("mask_rejected"),
                 currentSegment = value.optInt("segment"),
+                droppedRecords = value.optLong("dropped_records", current.droppedRecords),
             )
             val result = when (value.optString("state")) {
                 "stopped" -> QmdlResult.Saved
@@ -3163,10 +3376,29 @@ class RootDiagViewModel internal constructor(
         private suspend fun prepareQmdl(running: Process) {
             val taskId = qmdlTaskId
             val format = recordingFormat
+            var selectedRecordingSim = -1
+            if (taskId != null && taskId == eligibleQmdlTask()) {
+                // Non-blocking: the mapping query runs on captureIo, so this loop
+                // keeps draining DIAG output while the decision is pending.
+                val inputs = recordingSimInputs()
+                when (val decision = recordingSimGate.poll(taskId, inputs)) {
+                    RecordingSimDecision.Wait -> return
+                    is RecordingSimDecision.Ready -> {
+                        selectedRecordingSim = decision.recordingSim
+                        val fallback = decision.fallback
+                        if (fallback != null) {
+                            noteRecordingSimFallback(taskId, fallback, inputs)
+                            qmdlState.value = qmdlState.value.copy(allSimsFallback = true)
+                        }
+                    }
+                }
+            }
             val prepared = taskId != null && taskId == eligibleQmdlTask() && withContext(captureIo) {
                 runCatching {
                     recordingSession.startSegmented(taskId, format, SurveyTaskStore.CLOCK_ID,
-                        com.craxiom.networksurvey.db.recallVolumePolicy(app, taskId))
+                        com.craxiom.networksurvey.db.recallVolumePolicy(app, taskId),
+                        SurveyTaskStore.get(app).taskMetadata(taskId),
+                        selectedRecordingSim)
                 }.onFailure {
                     timber.log.Timber.w(it, "Could not prepare QMDL file")
                 }.isSuccess
@@ -3248,7 +3480,9 @@ class RootDiagViewModel internal constructor(
                 if (receiveCost > PERFORMANCE_BUDGET_MS) receiveWallOverBudget++
             }
             val archivedTaskId = value.optString("task_id").takeIf { !value.isNull("task_id") && it.isNotBlank() }
-            if (archivedTaskId != null) TaskDiagnosticArchive.append(archivedTaskId, value)
+            if (archivedTaskId != null && shouldPersistPrimaryData(value)) {
+                TaskDiagnosticArchive.append(archivedTaskId, value)
+            }
             val lineCost = SystemClock.elapsedRealtime() - entered
             linesSinceStatus++
             if (type.isNotEmpty()) lastLineType = type

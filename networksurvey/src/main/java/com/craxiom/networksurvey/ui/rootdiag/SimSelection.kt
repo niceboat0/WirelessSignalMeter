@@ -13,6 +13,7 @@ internal data class SimTarget(
     val topology: String = "",
     val epoch: Long = 0,
     val defaultDataSubscriptionId: Int? = null,
+    val defaultDataSlot: Int = 0,
 ) {
     fun isActive(context: Context): Boolean = subscriptionId != null && slot in 1..2 && runCatching {
         val active = context.getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList.orEmpty()
@@ -75,7 +76,8 @@ internal object SimSelection {
         val previous = state.value
         val changed = previous.count != count || previous.topology != topology
         val next = SimTarget(slot.takeIf { it in 1..2 } ?: 0, subscriptionId?.takeIf { it >= 0 },
-            count, topology, previous.epoch + if (changed) 1 else 0, previous.defaultDataSubscriptionId)
+            count, topology, previous.epoch + if (changed) 1 else 0,
+            previous.defaultDataSubscriptionId, previous.defaultDataSlot)
         if (state.value == next) return
         if (changed) modem.value = null
         state.value = next
@@ -97,11 +99,13 @@ internal object SimSelection {
         set(context, selected?.simSlotIndex?.plus(1) ?: previous.slot,
             selected?.subscriptionId, active.size, topology)
         val dataId = defaultDataId.takeIf { it >= 0 }
-        if (previous.defaultDataSubscriptionId != dataId) {
+        val dataSlot = active.firstOrNull { it.subscriptionId == dataId }?.simSlotIndex?.plus(1) ?: 0
+        if (previous.defaultDataSubscriptionId != dataId || previous.defaultDataSlot != dataSlot) {
             modem.value = null
             state.value = state.value.copy(
                 epoch = state.value.epoch + if (previous.epoch == state.value.epoch) 1 else 0,
                 defaultDataSubscriptionId = dataId,
+                defaultDataSlot = dataSlot,
             )
         }
     }
@@ -120,6 +124,18 @@ internal object SimSelection {
         val selected = state.value
         if (!tagged) return if (selected.count > 1) -1 else 0
         return modem.value?.subscription(selected.slot) ?: if (selected.count > 1) -1 else 0
+    }
+
+    /**
+     * Returns the modem subscription used by Android's default data card.
+     * A null result means the device is single-SIM or the dual-SIM modem mapping
+     * is not verified yet; callers must not silently assign another card.
+     */
+    fun primaryDataDiagnosticSim(tagged: Boolean): Int? {
+        val selected = state.value
+        if (selected.count <= 1) return null
+        if (!tagged || selected.defaultDataSlot !in 1..2) return null
+        return modem.value?.subscription(selected.defaultDataSlot)
     }
 
     /** A pinned or unresolved subscription must never fall back to the other card. */

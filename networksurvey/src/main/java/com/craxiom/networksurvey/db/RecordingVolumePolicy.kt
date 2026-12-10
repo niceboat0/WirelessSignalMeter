@@ -2,10 +2,14 @@ package com.craxiom.networksurvey.db
 
 import android.content.Context
 
-internal data class RecordingVolumePolicy(val mebibytes: Int = 128, val minutes: Int = 0) {
-    init { require(mebibytes in 16..1024 && minutes in 0..120) }
-    val bytes: Long get() = mebibytes * 1024L * 1024
-    val durationMs: Long get() = minutes * 60_000L
+/**
+ * Recording volumes are intentionally unlimited. The native recorder still rotates when the
+ * user requests a manual split, but it never stops because of a UI-selected size or duration.
+ */
+internal data class RecordingVolumePolicy(val mebibytes: Int = 0, val minutes: Int = 0) {
+    init { require(mebibytes == 0 && minutes == 0) }
+    val bytes: Long get() = 0L
+    val durationMs: Long get() = 0L
 }
 
 internal fun rememberVolumePolicy(context: Context, taskId: String, policy: RecordingVolumePolicy) {
@@ -14,7 +18,7 @@ internal fun rememberVolumePolicy(context: Context, taskId: String, policy: Reco
 }
 
 internal fun recallVolumePolicy(context: Context, taskId: String): RecordingVolumePolicy {
-    val prefs = context.getSharedPreferences("task-volume-policy", Context.MODE_PRIVATE)
-    return RecordingVolumePolicy(prefs.getInt("$taskId.size", 128).coerceIn(16, 1024),
-        prefs.getInt("$taskId.minutes", 0).coerceIn(0, 120))
+    // Older installs stored a limit per task. Ignore it so resumed recordings follow the
+    // current unlimited policy as well.
+    return RecordingVolumePolicy()
 }

@@ -121,4 +121,28 @@ class CaptureServiceNotificationTest {
             CaptureServiceNotification.stopDiag(diag)
         }
     }
+
+    @Test
+    fun recordingWithoutTestPlanCanBeStoppedFromTheNotification() {
+        val stop = CaptureServiceNotification.StopAction.Recording
+        assertEquals(listOf(stop, CaptureServiceNotification.StopAction.Diag),
+            CaptureServiceNotification.stopActions("recording", test = false))
+        // A test plan's own stop ends its recording; no duplicate action.
+        assertEquals(listOf(CaptureServiceNotification.StopAction.Diag, CaptureServiceNotification.StopAction.Test),
+            CaptureServiceNotification.stopActions("recording", test = true))
+        assertEquals(listOf(CaptureServiceNotification.StopAction.Diag),
+            CaptureServiceNotification.stopActions("listening", test = false))
+        assertEquals(emptyList<CaptureServiceNotification.StopAction>(),
+            CaptureServiceNotification.stopActions(null, test = false))
+
+        val diag = Robolectric.buildService(DiagService::class.java).create().get()
+        val manager = diag.getSystemService(NotificationManager::class.java)!!
+        try {
+            CaptureServiceNotification.startDiag(diag, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, "recording")
+            val titles = manager.activeNotifications.single().notification.actions.map { it.title.toString() }
+            assertTrue(diag.getString(R.string.diag_bg_stop_recording) in titles)
+        } finally {
+            CaptureServiceNotification.stopDiag(diag)
+        }
+    }
 }

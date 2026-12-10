@@ -1,0 +1,435 @@
+package com.craxiom.networksurvey.services
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import android.os.Build
+import com.craxiom.networksurvey.BuildConfig
+import com.craxiom.networksurvey.ui.rootdiag.RecordIndexSim
+import com.craxiom.networksurvey.ui.rootdiag.readAtMost
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Experimental CU 7.x export. Source recordings are never modified or replaced. */
+internal object CuTaskExport {
+    data class Source(val sim: Int) {
+        val label: String get() = if (sim == 0) "未标记订阅" else "DIAG 订阅 $sim"
+    }
+
+    suspend fun sources(context: Context, taskId: String): List<Source> = withContext(Dispatchers.IO) {
+        val files = TaskDatasetStore.recordingFiles(context, taskId).filter { it.extension in setOf("qmdl", "dlf") }
+        check(files.isNotEmpty()) { "请先录制 QMDL 或 DLF，再导出 CU" }
+        val found = sortedSetOf<Int>()
+        val job = currentCoroutineContext()
+        for (directory in files.mapNotNull(File::getParentFile).distinct()) {
+            val index = File(directory, "record-index.bin")
+            check(index.isFile) { "这份旧录制缺少原始记录索引，请重新录一段后导出 CU" }
+            val legacy = RecordIndexSim.isLegacy(directory)
+            indexRows(index) { entry -> job.ensureActive(); found += RecordIndexSim.normalize(entry.sim, legacy) }
+        }
+        check(found.isNotEmpty()) { "录制索引没有有效记录" }
+        found.map(::Source)
+    }
+
+    fun fileName(name: String, mode: String?, startedAt: Long, sim: Int): String {
+        val clean = name.filter { it.code >= 32 && it !in "\\/:*?\"<>|_" }.trim().take(45)
+        val time = SimpleDateFormat("yyyyMMddHHmmss", Locale.ROOT).format(Date(startedAt))
+        return "${if (mode == "CQT") "CQT" else "DT"}___WSM___${time}_${clean}-D${sim}_MS1.CU"
+    }
+
+    suspend fun export(context: Context, taskId: String, sim: Int, destination: Uri) = withContext(Dispatchers.IO) {
+        require(sim in 0..2)
+        TaskDatasetPackage.prepare(context, taskId).use { source ->
+            val stage = File(source.directory, "export.CU")
+            stage.outputStream().buffered(256 * 1024).use { write(source, sim, it, Build.MODEL, Build.getRadioVersion().orEmpty()) }
+            val output = context.contentResolver.openOutputStream(destination, "wt") ?: throw IOException("无法创建 CU 文件")
+            output.use { TaskRecordingExport.copy(stage, it) }
+        }
+    }
+
+    internal suspend fun write(source: TaskDatasetSource, sim: Int, output: OutputStream,
+                               model: String = "", baseband: String = ""): Long {
+        val job = currentCoroutineContext()
+        val task = source.task
+        val start = task.optLong("started_at")
+        check(start > 0) { "缺少任务开始时间" }
+        val end = task.optLong("ended_at", start).coerceAtLeast(start)
+        val indoor = task.optString("location_mode") == "CQT"
+        val dbFile = File(source.directory, "cu-frames-${java.util.UUID.randomUUID()}.db")
+        val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        try {
+            db.execSQL("CREATE TABLE cu(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,kind INTEGER NOT NULL,payload BLOB,path TEXT,offset INTEGER,bytes INTEGER,indoor INTEGER NOT NULL DEFAULT 0)")
+            fun put(time: Long, kind: Int, payload: ByteArray, mark: Boolean = false): Long {
+                require(payload.size <= 65535) { "CU 帧内容超过 65535 字节" }
+                return db.insertOrThrow("cu", null, ContentValues().apply {
+                    put("t", time); put("kind", kind); put("payload", payload); put("indoor", if (mark) 1 else 0)
+                })
+            }
+            var rawCount = 0L
+            var network = ""
+            var operator = 0
+            var firstPosition: JSONObject? = null
+            val hasTaskGpx = source.files.keys.any { it.startsWith("task-data/") && it.endsWith(".gpx") }
+            val hasTaskCqt = source.files.keys.any { it.startsWith("task-data/") && it.endsWith(".cqt.jsonl") }
+            val rawFiles = source.files.filter { (path, file) -> path.startsWith("raw/") && file.extension in setOf("qmdl", "dlf") }
+            check(rawFiles.isNotEmpty()) { "没有 QMDL/DLF 原始记录，无法生成 CU" }
+            db.beginTransaction()
+            try {
+                val indexedDirectories = rawFiles.values.mapNotNull(File::getParentFile).distinct()
+                for (directory in indexedDirectories) {
+                    job.ensureActive()
+                    val index = File(directory, "record-index.bin")
+                    check(index.isFile) { "这份旧录制缺少原始记录索引，请重新录一段后导出 CU" }
+                    val volumes = rawFiles.entries.filter { it.value.parentFile == directory }.associateBy {
+                        it.value.name.substringAfter("part-").substringBefore('.').toIntOrNull()
+                    }
+                    // Old recordings stored 0/1 for SIM1/SIM2 and 2 for untagged.
+                    val legacy = RecordIndexSim.isLegacy(directory)
+                    indexRows(index) { row ->
+                        job.ensureActive()
+                        if (RecordIndexSim.normalize(row.sim, legacy) != sim) return@indexRows
+                        val volume = volumes[row.segment] ?: throw IOException("CU 原始卷缺失：${row.segment}")
+                        val original = volume.value
+                        val path = volume.key
+                        check(row.offset <= original.length() && row.bytes <= original.length() - row.offset) {
+                            "原始记录尾部尚未完整保存，无法导出 CU"
+                        }
+                        db.insertOrThrow("cu", null, ContentValues().apply {
+                            put("t", row.time); put("kind", 3); put("path", path)
+                            put("offset", row.offset); put("bytes", row.bytes)
+                        })
+                        rawCount++
+                    }
+                }
+                check(rawCount > 0) { "该订阅没有有效原始记录" }
+                val metadata = JSONObject(task.toString()).apply { remove("execution") }
+                    .put("format", "WirelessSignalMeter CU experimental")
+                    .put("diag_subscription", sim).put("subscription_identity", if (sim == 0) "unknown" else "modem_tag")
+                    .put("raw_event_packets_included", false).put("non_modem_ims_included", false)
+                    .put("identity_fields", "not collected").put("cu_version", "7.2")
+                source.files["execution.json"]?.let { file ->
+                    val execution = JSONObject(file.readText())
+                    metadata.put("execution", JSONObject(execution.toString()).apply { remove("attempts") })
+                    val steps = execution.optJSONObject("plan")?.optJSONArray("steps")
+                    val types = (0 until (steps?.length() ?: 0)).mapNotNull { n -> steps?.optJSONObject(n) }
+                        .associateBy { it.optString("id") }
+                    val attempts = execution.optJSONArray("attempts")
+                    for (i in 0 until (attempts?.length() ?: 0)) {
+                        job.ensureActive()
+                        val attempt = attempts?.optJSONObject(i) ?: continue
+                        val step = types[attempt.optString("step_id")] ?: continue
+                        val code = when (step.optString("protocol")) {
+                            "FTP" -> if (step.optBoolean("upload")) 0x1011 else 0x100f
+                            "HTTP", "WebDAV" -> if (step.optBoolean("upload")) 0x100d else 0x100b
+                            else -> null
+                        }
+                        val began = attempt.optLong("started_at_ms", start)
+                        val ended = attempt.optLong("ended_at_ms", began).coerceAtLeast(began)
+                        if (code != null) {
+                            put(began, 13, le(2).putShort(code.toShort()).array())
+                            put(ended, 13, le(2).putShort((code + 1).toShort()).array())
+                        }
+                        put(ended, 19, JSONObject().put("schema", "wsm-test-result-1").put("task_id", task.opt("task_id"))
+                            .put("attempt", attempt).toString().toByteArray(Charsets.UTF_8))
+                    }
+                }
+                val encoded = metadata.toString().toByteArray(Charsets.UTF_8)
+                check(encoded.size <= 65535) { "任务信息超过 CU 单帧上限，请减少测试项目后重试" }
+                put(start, 19, encoded)
+                put(end, 13, le(2).putShort(0x1019).array())
+
+                for ((path, file) in source.files) {
+                    job.ensureActive()
+                    when {
+                        path == "events.jsonl" -> scanDatasetLines(file) { _, _, text ->
+                            job.ensureActive()
+                            val event = JSONObject(text)
+                            put(event.optLong("time_ms", start), 19, JSONObject()
+                                .put("schema", "wsm-task-event-1").put("event", event)
+                                .toString().toByteArray(Charsets.UTF_8))
+                        }
+                        file.name.startsWith("diagnostics-") && file.extension == "jsonl" -> scanDatasetLines(file) { _, _, text ->
+                            job.ensureActive()
+                            val value = JSONObject(text)
+                            val row = value.optJSONObject("record") ?: value
+                            if (row.optString("type") == "serving" && row.optInt("sim") == sim) {
+                                val rat = row.optString("rat")
+                                if (rat in setOf("LTE", "NR") && rat !in network.split('/')) network = listOf(network, rat).filter(String::isNotBlank).joinToString("/")
+                                val mcc = row.optInt("mcc", -1)
+                                val mnc = row.optInt("mnc", -1)
+                                if (mcc == 460) operator = when (mnc) {
+                                    1, 6, 9, 10 -> 1
+                                    0, 2, 4, 7, 8, 13 -> 2
+                                    3, 5, 11, 12 -> 3
+                                    else -> 0
+                                }
+                            }
+                        }
+                        !indoor && file.extension == "gpx" && (!hasTaskGpx || path.startsWith("task-data/")) -> cuGpx(file) { time, point ->
+                            job.ensureActive()
+                            if (firstPosition == null) firstPosition = point
+                            put(time, 1, gps(point))
+                        }
+                        indoor && path.endsWith(".cqt.jsonl") && (!hasTaskCqt || path.startsWith("task-data/")) -> {
+                            var floor: JSONObject? = null
+                            val marks = mutableListOf<List<Long>>()
+                            scanDatasetLines(file) { _, _, text ->
+                                job.ensureActive()
+                                val row = JSONObject(text)
+                                val time = row.optLong("wall_time_ms", start)
+                                when (row.optString("type")) {
+                                    "session", "floor_plan" -> {
+                                        floor = row.optJSONObject("floor_plan")
+                                        marks.clear()
+                                        floor?.let { plan ->
+                                            val scale = plan.optDouble("meters_per_pixel").takeIf { it.isFinite() && it > 0 } ?: 0.0
+                                            val name = plan.optString("file")
+                                            val imagePath = path.substringBeforeLast('/') + "/" + name
+                                            val image = source.files[imagePath]?.takeIf { name.matches(Regex("[A-Za-z0-9_.-]{1,120}")) }
+                                                ?.inputStream()?.use { readAtMost(it, 4 * 1024 * 1024) }
+                                            val imageType = when {
+                                                image?.take(2) == listOf(0x42.toByte(), 0x4d.toByte()) -> 0
+                                                image?.take(4) == listOf(0x89.toByte(), 0x50.toByte(), 0x4e.toByte(), 0x47.toByte()) -> 2
+                                                else -> 1
+                                            }
+                                            val planFrame = le(145).putFloat(scale.toFloat()).put(imageType.toByte())
+                                            fixed(planFrame, plan.optString("source_name").takeUnless { it == "null" }.orEmpty(), 128)
+                                            planFrame.putInt(plan.optInt("width_px")).putInt(plan.optInt("height_px")).putInt(image?.size ?: 0)
+                                            put(time, 16, planFrame.array())
+                                            if (image != null) {
+                                                val count = (image.size + 59_999) / 60_000
+                                                check(count <= 255)
+                                                for (i in 0 until count) {
+                                                    val from = i * 60_000
+                                                    val size = minOf(60_000, image.size - from)
+                                                    job.ensureActive()
+                                                    put(time, 20, le(2 + size).put((i + 1).toByte())
+                                                        .put((if (i + 1 == count) 0 else 1).toByte())
+                                                        .put(image, from, size).array())
+                                                }
+                                            }
+                                        }
+                                    }
+                                    "mark" -> row.optJSONObject("point")?.let { point ->
+                                        val plan = floor ?: return@let
+                                        val scale = plan.optDouble("meters_per_pixel")
+                                        val x = point.optDouble("x_px")
+                                        val y = point.optDouble("y_px")
+                                        val height = plan.optDouble("height_px")
+                                        val ids = mutableListOf<Long>()
+                                        ids += put(point.optLong("wall_time_ms", time), 19, JSONObject()
+                                            .put("schema", "wsm-cqt-mark-1").put("point", point)
+                                            .put("floor_plan", plan).put("coordinate_unit", "pixels")
+                                            .toString().toByteArray(Charsets.UTF_8), true)
+                                        if (scale.isFinite() && scale > 0 && x in 0.0..plan.optDouble("width_px") && y in 0.0..height) {
+                                            ids += put(point.optLong("wall_time_ms", time), 1, le(22).putFloat((x * scale).toFloat())
+                                                .putFloat(((height - y) * scale).toFloat()).putFloat(0f).putFloat(0f).putFloat(0f).putShort(0).array(), true)
+                                        }
+                                        marks += ids
+                                    }
+                                    "undo" -> {
+                                        if (marks.isNotEmpty()) marks.removeAt(marks.lastIndex).forEach {
+                                            db.delete("cu", "id=?", arrayOf(it.toString()))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            db.execSQL("CREATE INDEX cu_time ON cu(t,id)")
+            val services = source.files["execution.json"]?.let { JSONObject(it.readText()).optJSONObject("plan")?.optJSONArray("steps") }
+            val serviceCodes = (0 until (services?.length() ?: 0)).mapNotNull { i ->
+                val item = services?.optJSONObject(i) ?: return@mapNotNull null
+                when (item.optString("protocol")) {
+                    "FTP" -> if (item.optBoolean("upload")) "4" else "3"
+                    "HTTP", "WebDAV" -> if (item.optBoolean("upload")) "10" else "9"
+                    else -> null
+                }
+            }.distinct().joinToString("/")
+            output.write(header(task, model, baseband, indoor, network, operator, serviceCodes, firstPosition))
+            val inputs = object : LinkedHashMap<String, RandomAccessFile>(8, 0.75f, true), Closeable {
+                fun input(path: String): RandomAccessFile {
+                    val opened = getOrPut(path) { RandomAccessFile(source.files.getValue(path), "r") }
+                    if (size > 4) remove(keys.first())?.close()
+                    return opened
+                }
+                override fun close() { values.forEach { runCatching { it.close() } }; clear() }
+            }
+            inputs.use {
+                db.rawQuery("SELECT t,kind,payload,path,offset,bytes FROM cu ORDER BY t,CASE WHEN kind=19 THEN 0 ELSE 1 END,id", null).use { rows ->
+                    while (rows.moveToNext()) {
+                        job.ensureActive()
+                        val kind = rows.getInt(1)
+                        val payload = if (kind != 3) rows.getBlob(2) else {
+                            val path = rows.getString(3)
+                            val size = rows.getInt(5)
+                            check(size in 12..131083) { "原始帧长度无效" }
+                            val bytes = ByteArray(size)
+                            inputs.input(path).apply { seek(rows.getLong(4)); readFully(bytes) }
+                            if (path.endsWith(".qmdl")) validateQmdl(bytes) else frameDlf(bytes)
+                        }
+                        frame(output, kind, rows.getLong(0), payload)
+                    }
+                }
+            }
+            output.flush()
+            return rawCount
+        } finally { db.close(); dbFile.delete() }
+    }
+
+    internal data class IndexRow(val time: Long, val offset: Long, val segment: Int, val bytes: Int, val sim: Int)
+
+    private fun indexRows(file: File, consume: (IndexRow) -> Unit) {
+        check(file.length() % 48 == 0L) { "原始录制索引不完整" }
+        file.inputStream().buffered(64 * 1024).use { input ->
+            val bytes = ByteArray(48)
+            var sequence = 0L
+            while (true) {
+                val first = input.read()
+                if (first < 0) break
+                bytes[0] = first.toByte()
+                var at = 1
+                while (at < bytes.size) {
+                    val count = input.read(bytes, at, bytes.size - at)
+                    check(count > 0) { "原始索引尾部不完整" }
+                    at += count
+                }
+                val row = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                val next = row.long; val offset = row.long; val time = row.long
+                row.long
+                val segment = row.int; val size = row.int; val sim = row.int
+                check(next > sequence && offset >= 0 && time > 0 && segment > 0 && size > 0 && sim in 0..2) { "原始索引内容无效" }
+                sequence = next
+                consume(IndexRow(time, offset, segment, size, sim))
+            }
+        }
+    }
+
+    internal fun header(task: JSONObject, model: String, baseband: String, indoor: Boolean,
+                        network: String, operator: Int, services: String, position: JSONObject?): ByteArray {
+        val data = le(228).put(0x72)
+        fixed(data, "WSM", 4); fixed(data, "WSM${BuildConfig.VERSION_NAME}", 8)
+        time(data, task.getLong("started_at"))
+        data.putFloat(position?.optDouble("longitude")?.toFloat() ?: 0f)
+            .putFloat(position?.optDouble("latitude")?.toFloat() ?: 0f).put((if (indoor) 2 else 1).toByte())
+            .putFloat(position?.optDouble("altitude", 0.0)?.toFloat() ?: 0f)
+            .put((if (indoor) 1 else 0).toByte()).put(1)
+        fixed(data, baseband, 20)
+        data.put(1).putInt(0).put(ByteArray(3)).put(1)
+        fixed(data, model, 32); data.put(operator.toByte()); fixed(data, network, 20); fixed(data, services, 30)
+        data.put(ByteArray(80))
+        check(data.position() == 228)
+        return data.array()
+    }
+
+    internal fun frame(output: OutputStream, kind: Int, timeMs: Long, payload: ByteArray) {
+        require(kind in 1..255 && payload.size <= 65535)
+        val header = le(11).put(kind.toByte()); time(header, timeMs); header.putShort(payload.size.toShort())
+        output.write(header.array()); output.write(payload)
+    }
+
+    private fun time(buffer: ByteBuffer, timeMs: Long) {
+        require(timeMs >= 0 && timeMs / 1000 <= 0xffffffffL)
+        buffer.putInt((timeMs / 1000).toInt()).putInt((timeMs % 1000 * 1000).toInt())
+    }
+
+    private fun fixed(buffer: ByteBuffer, text: String, size: Int) {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        var length = minOf(size, bytes.size)
+        if (length < bytes.size) while (length > 0 && (bytes[length].toInt() and 0xc0) == 0x80) length--
+        buffer.put(bytes, 0, length).put(ByteArray(size - length))
+    }
+
+    internal fun validateQmdl(bytes: ByteArray): ByteArray {
+        check(bytes.lastOrNull()?.toInt()?.and(255) == 0x7e) { "QMDL 存在不完整帧" }
+        val decoded = java.io.ByteArrayOutputStream()
+        var escape = false
+        for (i in 0 until bytes.lastIndex) {
+            val b = bytes[i].toInt() and 255
+            check(b != 0x7e) { "QMDL 索引跨越多个帧" }
+            if (escape) { decoded.write(b xor 0x20); escape = false }
+            else if (b == 0x7d) escape = true else decoded.write(b)
+        }
+        val raw = decoded.toByteArray()
+        check(!escape && raw.size >= 18 && raw[0] == 0x10.toByte() && raw[1] == 0.toByte()) { "QMDL 帧封装无效" }
+        val length = (raw[2].toInt() and 255) or ((raw[3].toInt() and 255) shl 8)
+        check(length + 6 == raw.size && length == ((raw[4].toInt() and 255) or ((raw[5].toInt() and 255) shl 8))) { "QMDL 帧长度不一致" }
+        var crc = 0xffff
+        for (b in raw) crc = crcByte(crc, b.toInt() and 255)
+        check(crc == 0xf0b8) { "QMDL 帧 CRC 校验失败" }
+        check(bytes.size <= 65535) { "芯片原始帧超过 CU 单帧上限" }
+        return bytes
+    }
+
+    internal fun frameDlf(record: ByteArray): ByteArray {
+        check(record.size in 12..65535 && ((record[0].toInt() and 255) or ((record[1].toInt() and 255) shl 8)) == record.size) { "DLF 原始记录长度无效" }
+        val out = java.io.ByteArrayOutputStream(record.size + 8)
+        var crc = 0xffff
+        fun escaped(b: Int) { if (b == 0x7d || b == 0x7e) { out.write(0x7d); out.write(b xor 0x20) } else out.write(b) }
+        for (b in byteArrayOf(0x10, 0, record.size.toByte(), (record.size shr 8).toByte()) + record) {
+            val value = b.toInt() and 255; crc = crcByte(crc, value); escaped(value)
+        }
+        crc = crc xor 0xffff
+        escaped(crc and 255); escaped(crc shr 8); out.write(0x7e)
+        check(out.size() <= 65535) { "芯片原始帧超过 CU 单帧上限" }
+        return out.toByteArray()
+    }
+
+    private fun crcByte(before: Int, byte: Int): Int {
+        var crc = before xor byte
+        repeat(8) { crc = (crc ushr 1) xor if (crc and 1 != 0) 0x8408 else 0 }
+        return crc
+    }
+
+    private fun gps(point: JSONObject): ByteArray = le(22).putFloat(point.getDouble("longitude").toFloat())
+        .putFloat(point.getDouble("latitude").toFloat()).putFloat(point.optDouble("altitude", 0.0).toFloat())
+        .putFloat(0f).putFloat((point.optDouble("speed_mps", 0.0) * 3.6).toFloat()).putShort(0).array()
+
+    private fun cuGpx(file: File, consume: (Long, JSONObject) -> Unit) {
+        val parser = org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser()
+        parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+        file.inputStream().use { input ->
+            parser.setInput(input, "UTF-8")
+            var point: JSONObject? = null
+            while (parser.eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                when (parser.eventType) {
+                    org.xmlpull.v1.XmlPullParser.START_TAG -> when (parser.name) {
+                        "trkpt" -> point = JSONObject().put("latitude", parser.getAttributeValue(null, "lat").toDouble())
+                            .put("longitude", parser.getAttributeValue(null, "lon").toDouble())
+                        "time", "wall_time_ms", "ele", "speed_mps" -> if (point != null) {
+                            point.put(if (parser.name == "ele") "altitude" else parser.name, parser.nextText())
+                        }
+                    }
+                    org.xmlpull.v1.XmlPullParser.END_TAG -> if (parser.name == "trkpt") {
+                        point?.let {
+                            val time = it.optLong("wall_time_ms").takeIf { t -> t > 0 }
+                                ?: java.time.Instant.parse(it.getString("time")).toEpochMilli()
+                            if (it.optDouble("latitude") in -90.0..90.0 && it.optDouble("longitude") in -180.0..180.0) consume(time, it)
+                        }
+                        point = null
+                    }
+                }
+                parser.next()
+            }
+        }
+    }
+
+    private fun le(size: Int) = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
+}

@@ -7,9 +7,9 @@ import android.location.LocationManager
 import android.os.Looper
 import android.os.SystemClock
 import android.telephony.SubscriptionManager
-import androidx.preference.PreferenceManager
 import com.craxiom.networksurvey.db.MapPointDbHelper
 import com.craxiom.networksurvey.db.SurveyTaskStore
+import com.craxiom.networksurvey.db.recallSurveyLocationMode
 import com.craxiom.networksurvey.listeners.ICellularSurveyRecordListener
 import com.craxiom.networksurvey.model.CellularRecordWrapper
 import com.craxiom.networksurvey.model.MapPointRecord
@@ -18,7 +18,9 @@ import com.craxiom.networksurvey.model.ObservedCell
 import com.craxiom.networksurvey.model.ObservedCellEvents
 import com.craxiom.networksurvey.model.ObservedServiceEvents
 import com.craxiom.networksurvey.model.ObservedServiceState
+import com.craxiom.networksurvey.model.StationInfo
 import com.craxiom.networksurvey.services.NetworkSurveyService
+import com.craxiom.networksurvey.ui.rootdiag.DiagMapFeed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,7 +28,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,18 +38,15 @@ import timber.log.Timber
 import java.util.concurrent.atomic.AtomicLong
 
 internal object MapTrack {
-    private const val ENABLED_KEY = "map_automatic_tracking"
     private val lock = Mutex()
     private val generation = AtomicLong()
     private val revisionState = MutableStateFlow(0L)
     val revision = revisionState.asStateFlow()
     val currentGeneration: Long get() = generation.get()
 
-    fun isEnabled(context: Context) =
-        PreferenceManager.getDefaultSharedPreferences(context).getBoolean(ENABLED_KEY, true)
+    fun isEnabled(@Suppress("UNUSED_PARAMETER") context: Context) = true
 
-    fun setEnabled(context: Context, enabled: Boolean) {
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean(ENABLED_KEY, enabled).apply()
+    fun setEnabled(@Suppress("UNUSED_PARAMETER") context: Context, @Suppress("UNUSED_PARAMETER") enabled: Boolean) {
         generation.incrementAndGet()
     }
 
@@ -75,6 +76,7 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
     private var writer: Job? = null
     private var gpsListener: LocationListener? = null
     @Volatile private var foregroundFix: Location? = null
+    @Volatile private var latestPoint: MapPointRecord? = null
     @Volatile private var tasks: SurveyTaskStore? = null
     private sealed interface Capture {
         val generation: Long
@@ -82,13 +84,18 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
 
         data class Cell(
             val cell: ObservedCell,
-            val point: MapPointRecord?,
             override val generation: Long,
             override val mission: String?,
         ) : Capture
 
         data class Service(
             val state: ObservedServiceState,
+            override val generation: Long,
+            override val mission: String?,
+        ) : Capture
+
+        data class Tick(
+            val point: MapPointRecord,
             override val generation: Long,
             override val mission: String?,
         ) : Capture
@@ -117,6 +124,36 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
             }
         }
         val samples = Channel<Capture>(64)
+        val throttle = MapTickThrottle(500L)
+        val tickJob = scope.launch {
+            while (isActive) {
+                delay(500L)
+                val point = latestPoint ?: continue
+                val currentTask = tasks?.observationTask()
+                if (currentTask?.id != point.taskId ||
+                    currentTask?.let { recallSurveyLocationMode(app, it.id) } == com.craxiom.networksurvey.model.SurveyLocationMode.CQT ||
+                    System.currentTimeMillis() - point.timestamp !in 0..10_000L) {
+                    latestPoint = null
+                    continue
+                }
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val choice = MapPointSourcePolicy.choose(
+                    diagRunning = DiagMapFeed.running,
+                    diag = DiagMapFeed.servingStation()?.toMapSample(MapPointSource.Diag),
+                    android = point.toAndroidSample(),
+                    nowElapsedMs = nowElapsed,
+                ) ?: continue
+                // Time-throttled and de-duplicated: an unchanged sample is not written again.
+                if (!throttle.shouldWrite(nowElapsed, choice.sample)) continue
+                samples.trySend(
+                    Capture.Tick(
+                        point = pointForTick(point, choice),
+                        generation = MapTrack.currentGeneration,
+                        mission = point.missionId,
+                    ),
+                )
+            }
+        }
         writer = scope.launch {
             val store = try { withContext(Dispatchers.IO) { SurveyTaskStore.get(app) } }
             catch (error: android.database.SQLException) {
@@ -124,13 +161,11 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                 return@launch
             }
             tasks = store
-            val lastSaved = mutableMapOf<String, MapPointRecord>()
             var cellEvents = ObservedCellEvents()
             var serviceEvents = ObservedServiceEvents()
             var savedGeneration: Long? = null
             for (sample in samples) {
                 if (savedGeneration != sample.generation) {
-                    lastSaved.clear()
                     cellEvents = ObservedCellEvents()
                     serviceEvents = ObservedServiceEvents()
                     savedGeneration = sample.generation
@@ -145,29 +180,14 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                             store.bindMission(sample.state.taskId, sample.mission)
                             serviceEvents.accept(sample.state).forEach(store::append)
                         }
+                        is Capture.Tick -> Unit
                     }
                 } catch (error: android.database.SQLException) {
                     Timber.w(error, "Could not save survey event")
                 }
-                val cell = (sample as? Capture.Cell)?.cell ?: continue
-                val point = sample.point
-                if (point == null) continue
-                val source = "${point.taskId}:${point.subscriptionId}:${point.simSlot}:${point.plmnDisplay}"
-                val previous = lastSaved[source]
-                if (previous != null && previous.cellId == point.cellId &&
-                    previous.netType == point.netType && previous.rsrp == point.rsrp &&
-                    previous.sinr == point.sinr && previous.rsrq == point.rsrq &&
-                    point.timestamp - previous.timestamp in 0L..14_999L
-                ) {
-                    val distance = FloatArray(1)
-                    Location.distanceBetween(previous.latitude, previous.longitude, point.latitude, point.longitude, distance)
-                    if (distance[0] < 3f) continue
-                }
-                try {
-                    if (MapTrack.save(app, point, sample.generation)) {
-                        lastSaved[source] = point
-                    }
-                } catch (error: android.database.SQLException) {
+                val point = (sample as? Capture.Tick)?.point ?: continue
+                try { MapTrack.save(app, point, sample.generation) }
+                catch (error: android.database.SQLException) {
                     Timber.w(error, "Could not save map point")
                 }
             }
@@ -181,6 +201,7 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                     Timber.w(error, "Could not start survey task")
                     null
                 } ?: return
+                val indoor = recallSurveyLocationMode(app, task.id) == com.craxiom.networksurvey.model.SurveyLocationMode.CQT
                 val now = SystemClock.elapsedRealtimeNanos()
                 val stamp = System.currentTimeMillis()
                 val slot = SubscriptionManager.getSlotIndex(subscriptionId).takeIf { it >= 0 }
@@ -194,7 +215,7 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                         BaiduMapArea.isValid(it.latitude, it.longitude) }
                     .minByOrNull { if (it.hasAccuracy()) it.accuracy else Float.MAX_VALUE }
                 val mission = service.missionIdForRecords.takeIf { service.isMissionSessionActive }
-                val point = if (location == null || station.rsrp !in -160..-20 && station.sinr !in -40..50) null
+                val point = if (indoor || location == null || station.rsrp !in -160..-20 && station.sinr !in -40..50) null
                 else MapPointRecord().apply {
                     taskId = task.id
                     missionId = mission
@@ -222,7 +243,8 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                     netType = station.networkType
                     remark = "自动打点"
                 }
-                samples.trySend(Capture.Cell(cell, point, generation, mission))
+                latestPoint = point
+                samples.trySend(Capture.Cell(cell, generation, mission))
             }
 
             override fun onNetworkType(technologyInfo: NetworkTechnologyInfo, subscriptionId: Int) {
@@ -246,16 +268,71 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
         listener = recordListener
         service.registerCellularSurveyRecordListener(recordListener)
         service.runSingleCellularScan()
+        writer?.invokeOnCompletion { tickJob.cancel() }
     }
 
     fun detach() {
         gpsListener?.let { app.getSystemService(LocationManager::class.java)?.removeUpdates(it) }
         gpsListener = null
         foregroundFix = null
+        latestPoint = null
         writer?.cancel()
         writer = null
         listener?.let { connection?.unregisterCellularSurveyRecordListener(it) }
         listener = null
         connection = null
     }
+
+    private fun pointForTick(base: MapPointRecord, choice: MapSampleChoice): MapPointRecord {
+        val sample = choice.sample
+        val nowElapsed = SystemClock.elapsedRealtimeNanos()
+        val nowWall = System.currentTimeMillis()
+        val fix = foregroundFix?.takeIf {
+            it.isRecent() && BaiduMapArea.isValid(it.latitude, it.longitude)
+        }
+        return MapPointRecord().apply {
+            taskId = base.taskId
+            missionId = base.missionId
+            subscriptionId = base.subscriptionId
+            timestamp = nowWall
+            elapsedRealtimeMs = nowElapsed / 1_000_000L
+            clockId = base.clockId
+            locationAgeMs = if (fix != null) {
+                (nowElapsed - fix.elapsedRealtimeNanos) / 1_000_000L
+            } else {
+                base.locationAgeMs + (nowWall - base.timestamp).coerceAtLeast(0L)
+            }
+            locationAccuracyM = fix?.takeIf { it.hasAccuracy() }?.accuracy ?: base.locationAccuracyM
+            locationProvider = fix?.provider ?: base.locationProvider
+            latitude = fix?.latitude ?: base.latitude
+            longitude = fix?.longitude ?: base.longitude
+            rsrp = sample.rsrp
+            sinr = sample.sinr
+            rsrq = sample.rsrq
+            gnbId = sample.gnbId
+            cellId = sample.cellId
+            sectorId = sample.sectorId
+            pci = sample.pci
+            earfcn = sample.earfcn
+            mcc = sample.mcc
+            mnc = sample.mnc
+            tac = sample.tac
+            simSlot = base.simSlot
+            netType = sample.netType ?: base.netType
+            remark = choice.remark
+        }
+    }
+
+    /** The Android CellInfo values captured with this base point; elapsedRealtimeMs identifies the sample. */
+    private fun MapPointRecord.toAndroidSample() = MapSignalSample(
+        source = MapPointSource.Android, updatedAtMs = elapsedRealtimeMs, netType = netType,
+        rsrp = rsrp, sinr = sinr, rsrq = rsrq, cellId = cellId, gnbId = gnbId, sectorId = sectorId,
+        pci = pci, earfcn = earfcn, mcc = mcc, mnc = mnc, tac = tac,
+    )
 }
+
+internal fun StationInfo.toMapSample(source: MapPointSource) = MapSignalSample(
+    source = source, updatedAtMs = timestamp, netType = networkType,
+    rsrp = rsrp, sinr = sinr, rsrq = rsrq, cellId = cellId, gnbId = gnbId, sectorId = sectorId,
+    pci = pci, earfcn = earfcn, mcc = mcc, mnc = mnc, tac = tac,
+)

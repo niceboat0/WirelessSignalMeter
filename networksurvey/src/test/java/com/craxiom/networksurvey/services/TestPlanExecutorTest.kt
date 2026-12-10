@@ -1,6 +1,7 @@
 package com.craxiom.networksurvey.services
 
 import com.craxiom.networksurvey.model.*
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
 import com.craxiom.networksurvey.ui.speedtest.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -19,6 +20,7 @@ class TestPlanExecutorTest {
         val order = mutableListOf<String>()
         var outcome: TestRunOutcome? = null
         var detail = ""
+        var recordingOutcome: TestRecordingOutcome? = null
         var prepareAction: suspend () -> Unit = {}
         var readyAction: suspend () -> Unit = {}
         var transferAction: suspend (TestStep) -> Unit = {}
@@ -34,8 +36,8 @@ class TestPlanExecutorTest {
         }
         override suspend fun save(attempt: TestAttempt) { saved[attempt.ordinal] = attempt; saveAction(attempt) }
         override suspend fun finalizeRecording(): String? { order += "finalize"; return finalizeAction() }
-        override suspend fun complete(outcome: TestRunOutcome, detail: String) {
-            order += "complete"; this.outcome = outcome; this.detail = detail
+        override suspend fun complete(outcome: TestRunOutcome, detail: String, recordingOutcome: TestRecordingOutcome?) {
+            order += "complete"; this.outcome = outcome; this.detail = detail; this.recordingOutcome = recordingOutcome
         }
         override fun errorMessage(error: Exception) = error.message.orEmpty()
     }
@@ -109,7 +111,7 @@ class TestPlanExecutorTest {
     @Test fun recordingPreparationFailureNeverSendsTrafficAndStillCleansUp() = runTest {
         val hooks = Hooks()
         hooks.readyAction = { error("recording unavailable") }
-        TestPlanExecutor(hooks, {}).execute(TestPlan(steps = listOf(step("never")), needLog = true))
+        TestPlanExecutor(hooks, {}).execute(TestPlan(steps = listOf(step("never")), recording = TaskRecordingFormat.Qmdl))
         assertTrue(hooks.transfers.isEmpty())
         assertEquals(TestRunOutcome.Failed, hooks.outcome)
         assertEquals(listOf("finalize", "complete"), hooks.order)
@@ -162,6 +164,95 @@ class TestPlanExecutorTest {
             TestPlanExecutor(hooks, {}).execute(TestPlan(steps = steps))
             assertTrue(hooks.transfers.isEmpty())
             assertEquals(TestRunOutcome.Failed, hooks.outcome)
+        }
+    }
+
+    @Test fun recordingOnlyWaitsForExplicitStopAndNeverStartsTraffic() = runTest {
+        val hooks = Hooks()
+        val states = mutableListOf<TestExecutionState>()
+        val job = launch { TestPlanExecutor(hooks, states::add).execute(
+            TestPlan(name = "recording", recording = TaskRecordingFormat.Csv, recordingOnly = true)) }
+        runCurrent()
+        advanceTimeBy(60_000)
+        assertTrue(job.isActive)
+        assertTrue(hooks.transfers.isEmpty())
+        assertTrue(hooks.saved.isEmpty())
+        assertEquals(TestExecutionPhase.Running, states.last().phase)
+        job.cancelAndJoin()
+        assertEquals(TestRunOutcome.Cancelled, hooks.outcome)
+        assertEquals(listOf("finalize", "complete"), hooks.order)
+    }
+
+    @Test fun recordingOnlyStillRequiresARecordingFormat() = runTest {
+        val hooks = Hooks()
+        TestPlanExecutor(hooks, {}).execute(TestPlan(recordingOnly = true))
+        assertEquals(TestRunOutcome.Failed, hooks.outcome)
+        assertTrue(hooks.transfers.isEmpty())
+    }
+
+    @Test fun finishingBusinessItemsDoesNotStopRecordingUntilUserStops() = runTest {
+        val hooks = Hooks()
+        val states = mutableListOf<TestExecutionState>()
+        val job = launch { TestPlanExecutor(hooks, states::add).execute(TestPlan(
+            steps = listOf(step("download")), recording = TaskRecordingFormat.Qmdl,
+            keepRecordingUntilStopped = true)) }
+        runCurrent()
+        advanceTimeBy(60_000)
+        assertTrue(job.isActive)
+        assertEquals(listOf("download"), hooks.transfers)
+        assertEquals(TestRunOutcome.Completed, hooks.saved[1]?.outcome)
+        assertTrue(hooks.order.isEmpty())
+        assertEquals("数据录制", states.last().stepTitle)
+        job.cancelAndJoin()
+        assertEquals(listOf("finalize", "complete"), hooks.order)
+    }
+
+    @Test fun explicitStopOfHealthyRecordingReportsCompletedOnlyAfterArchiving() = runTest {
+        val hooks = Hooks()
+        val states = mutableListOf<TestExecutionState>()
+        hooks.finalizeAction = { delay(1_000); null }
+        val job = launch { TestPlanExecutor(hooks, states::add).execute(
+            TestPlan(recording = TaskRecordingFormat.Csv, recordingOnly = true)) }
+        runCurrent()
+        job.cancel(TestExecutionCancellation("user stop", TestRunOutcome.Cancelled, userRequested = true))
+        runCurrent()
+        assertEquals(TestExecutionPhase.Finalizing, states.last().phase)
+        assertNull(states.last().recordingOutcome)
+        assertNull(hooks.outcome)
+        advanceUntilIdle()
+        assertEquals(TestRunOutcome.Completed, hooks.outcome)
+        assertEquals(TestRecordingOutcome.Completed, hooks.recordingOutcome)
+        assertEquals("", hooks.detail)
+        assertEquals("完成录制", states.last().recordingOutcome?.label)
+    }
+
+    @Test fun userCanFinishRecordingWithoutClaimingTheLastBusinessAttemptSucceeded() = runTest {
+        val hooks = Hooks()
+        hooks.transferAction = { awaitCancellation() }
+        val job = launch { TestPlanExecutor(hooks, {}).execute(TestPlan(steps = listOf(step("last")),
+            recording = TaskRecordingFormat.Qmdl, keepRecordingUntilStopped = true)) }
+        runCurrent()
+        job.cancel(TestExecutionCancellation("user stop", TestRunOutcome.Cancelled, userRequested = true))
+        job.join()
+        assertEquals(TestRunOutcome.Cancelled, hooks.saved[1]?.outcome)
+        assertEquals(TestRunOutcome.Cancelled, hooks.outcome)
+        assertEquals(TestRecordingOutcome.Completed, hooks.recordingOutcome)
+        assertEquals("", hooks.detail)
+    }
+
+    @Test fun failedFinalizationAndSystemInterruptionNeverClaimCompletedRecording() = runTest {
+        for (system in listOf(false, true)) {
+            val hooks = Hooks()
+            if (!system) hooks.finalizeAction = { "recording save failed" }
+            val job = launch { TestPlanExecutor(hooks, {}).execute(
+                TestPlan(recording = TaskRecordingFormat.Qmdl, recordingOnly = true)) }
+            runCurrent()
+            job.cancel(TestExecutionCancellation(if (system) "service stopped" else "user stop",
+                if (system) TestRunOutcome.Interrupted else TestRunOutcome.Cancelled, userRequested = !system))
+            job.join()
+            assertEquals(if (system) TestRecordingOutcome.Interrupted else TestRecordingOutcome.Failed,
+                hooks.recordingOutcome)
+            assertEquals(if (system) TestRunOutcome.Interrupted else TestRunOutcome.Failed, hooks.outcome)
         }
     }
 }

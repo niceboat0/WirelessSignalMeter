@@ -128,6 +128,7 @@ int diag_code_priority(uint16_t code) {
     case 0xB193:                                       /* LTE serving/neighbour burst */
     case 0xB063: case 0xB064:                          /* LTE MAC transport blocks */
     case 0xB087: case 0xB097: case 0xB0A4: case 0xB0B4:/* LTE layer-2 byte counters */
+    case 0x1476:                                       /* GNSS position: recording-only, not decoded live */
         return DIAG_PRIO_LOW;
     default:
         return DIAG_PRIO_HIGH;

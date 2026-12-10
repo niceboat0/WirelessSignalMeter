@@ -4,7 +4,6 @@ import android.app.Application
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.IBinder
@@ -15,7 +14,9 @@ import com.craxiom.networksurvey.model.*
 import com.craxiom.networksurvey.ui.rootdiag.QmdlPhase
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModelStore
+import com.craxiom.networksurvey.ui.rootdiag.SignalCsvConfig
 import com.craxiom.networksurvey.ui.rootdiag.SimSelection
+import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
 import com.craxiom.networksurvey.ui.speedtest.*
 import com.craxiom.networksurvey.util.DiagJournal
 import kotlinx.coroutines.*
@@ -32,6 +33,7 @@ class TestPlanService : Service() {
     private var execution: Job? = null
     private var foregroundEntered = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockRenewal: Job? = null
     private var terminalState: TestExecutionState? = null
     private var destroyed = false
     private var requestToken: String? = null
@@ -53,7 +55,7 @@ class TestPlanService : Service() {
     override fun onCreate() {
         super.onCreate()
         try {
-            CaptureServiceNotification.startTest(this, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            CaptureServiceNotification.startTest(this, LongRecordingPolicy.testPlanServiceType(android.os.Build.VERSION.SDK_INT))
             foregroundEntered = true
         } catch (error: RuntimeException) {
             Timber.w(error, "Unable to enter test-plan foreground service")
@@ -73,7 +75,7 @@ class TestPlanService : Service() {
             }
             if (execution != null) {
                 executionState.value = executionState.value.copy(phase = TestExecutionPhase.Stopping)
-                execution?.cancel()
+                execution?.cancel(TestExecutionCancellation("用户结束测试", TestRunOutcome.Cancelled, userRequested = true))
             } else {
                 pendingPlan = null
                 publish(executionState.value.copy(phase = TestExecutionPhase.Finished,
@@ -112,6 +114,8 @@ class TestPlanService : Service() {
                         outcome = TestRunOutcome.Failed, detail = "无法读取或启动测试计划"))
                 } finally {
                     releaseWakeLock()
+                    com.craxiom.networksurvey.ui.rootdiag.RootDiagPrefs.setOverlayWanted(this@TestPlanService, false)
+                    RootDiagCollectorService.refreshOverlay(this@TestPlanService)
                     stopSelf()
                 }
             }.also { it.start() }
@@ -144,13 +148,26 @@ class TestPlanService : Service() {
 
     private fun acquireWakeLock() {
         val power = getSystemService(PowerManager::class.java) ?: return
-        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:test-plan").apply {
+        val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:test-plan").apply {
             setReferenceCounted(false)
-            acquire(5 * 60 * 60 * 1_000L)
+            acquire(LongRecordingPolicy.WAKE_LOCK_LEASE_MS)
+        }
+        wakeLock = lock
+        // Recording runs until the user stops it; renew the lease instead of letting a fixed timeout end it.
+        wakeLockRenewal?.cancel()
+        wakeLockRenewal = scope.launch {
+            while (isActive) {
+                delay(LongRecordingPolicy.WAKE_LOCK_RENEW_MS)
+                if (wakeLock !== lock) break
+                runCatching { lock.acquire(LongRecordingPolicy.WAKE_LOCK_LEASE_MS) }
+                    .onFailure { Timber.w(it, "Unable to renew the test-plan wake lock") }
+            }
         }
     }
 
     private fun releaseWakeLock() {
+        wakeLockRenewal?.cancel()
+        wakeLockRenewal = null
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
     }
@@ -160,6 +177,8 @@ class TestPlanService : Service() {
         private var root: RootDiagViewModel? = null
         private var recordingReady = false
         private var needsRecording = false
+        private var needsCsv = false
+        private var csvReady = false
         private var collectionHeld = false
         private var snapshot: TestPlan? = null
         private val context get() = this@TestPlanService
@@ -167,9 +186,10 @@ class TestPlanService : Service() {
         override suspend fun prepare(plan: TestPlan): String {
             plan.validate()
             snapshot = plan
-            needsRecording = plan.needLog
+            needsRecording = plan.recording.diagFormat != null
+            needsCsv = plan.recording == TaskRecordingFormat.Csv
+            if (needsRecording || needsCsv) root = RootDiagViewModelStore.get(application as Application)
             if (needsRecording) {
-                root = RootDiagViewModelStore.get(application as Application)
                 check(root!!.qmdl.value.phase == QmdlPhase.Idle && !root!!.qmdl.value.recovering) { "请先等待原始录制结束" }
             }
             root?.let {
@@ -180,10 +200,16 @@ class TestPlanService : Service() {
                 val tasks = SurveyTaskStore.get(context)
                 check(tasks.observationTask() == null) { "请先结束当前测试任务" }
                 val task = tasks.start(plan.name, plan.needLog, plan.locationMode,
-                    if (plan.needLog) plan.recordingFormat.name else null, requireIdle = true, executionPlanId = plan.id,
-                    volumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy(plan.volumeMiB, plan.volumeMinutes))
+                    plan.recording.storageName, requireIdle = true, executionPlanId = plan.id,
+                    // Raw recordings are unlimited; the legacy plan fields remain readable for
+                    // old databases but no longer impose a size or duration stop.
+                    volumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy(),
+                    csvConfig = if (needsCsv) SignalCsvConfig(plan.csvFields, plan.csvIntervalMs) else null)
                 taskId = task.id
                 TestPlanStore.get(context).begin(task.id, plan)
+                TaskDiagnosticArchive.append(task.id, JSONObject().put("type", "task_execution_snapshot")
+                    .put("task_id", task.id).put("time_ms", System.currentTimeMillis())
+                    .put("execution", TestPlanStore.get(context).taskExport(task.id)))
                 event("test_plan_start", "测试计划开始", "${plan.attempts} 次 · 默认网络路由")
                 task.id
             }
@@ -192,6 +218,12 @@ class TestPlanService : Service() {
         override suspend fun ready() {
             val id = taskId ?: error("测试任务不存在")
             check(SurveyTaskStore.peekActiveTaskId() == id) { "测试任务已变更" }
+            if (needsCsv) {
+                if (!csvReady) {
+                    root!!.awaitTaskCsv(id)
+                    csvReady = true
+                } else check(root!!.isTaskCsvRecording(id)) { "CSV 采集已中断，停止当前测试" }
+            }
             if (!needsRecording) return
             if (!recordingReady) {
                 root!!.awaitTaskRecording(id)
@@ -202,10 +234,12 @@ class TestPlanService : Service() {
         override suspend fun transfer(step: TestStep, report: (SpeedSample) -> Unit): SpeedResult {
             event("test_step_start", step.title, route())
             return coroutineScope {
-                val guard = if (needsRecording) launch {
+                val guard = if (needsRecording || needsCsv) launch {
                     while (true) {
                         delay(250)
-                        check(root!!.isTaskRecording(requireNotNull(taskId))) { "原始录制已中断，停止当前测试" }
+                        val id = requireNotNull(taskId)
+                        if (needsRecording) check(root!!.isTaskRecording(id)) { "原始录制已中断，停止当前测试" }
+                        if (needsCsv) check(root!!.isTaskCsvRecording(id)) { "CSV 采集已中断，停止当前测试" }
                     }
                 } else null
                 try {
@@ -237,17 +271,27 @@ class TestPlanService : Service() {
                     (reading?.let { "${it.average} bit/s · ${it.bytes} bytes" } ?: attempt.detail))
         }
 
-        override suspend fun finalizeRecording(): String? = taskId?.let { root?.finishTaskRecording(it) }
+        override suspend fun finalizeRecording(): String? = taskId?.let { id ->
+            val diag = if (needsRecording) root?.finishTaskRecording(id) else null
+            val csv = if (needsCsv) root?.finishTaskCsv(id) else null
+            listOfNotNull(diag, csv).joinToString("；").ifEmpty { null }
+        }
 
-        override suspend fun complete(outcome: TestRunOutcome, detail: String) {
+        override suspend fun complete(outcome: TestRunOutcome, detail: String, recordingOutcome: TestRecordingOutcome?) {
             try {
                 val id = taskId ?: return
                 withContext(Dispatchers.IO) {
                     // Close the observation task even if writing the extra run-result table fails.
                     try {
-                        try { event("test_plan_end", "测试计划${outcome.label}", detail) }
-                        finally { TestPlanStore.get(context).finish(id, outcome, detail) }
-                    } finally { SurveyTaskStore.get(context).finish(id) }
+                        try { event("test_plan_end", recordingOutcome?.label ?: "测试计划${outcome.label}", detail) }
+                        finally { TestPlanStore.get(context).finish(id, outcome, detail, recordingOutcome) }
+                    } finally {
+                        try { SurveyTaskStore.get(context).finish(id) }
+                        catch (failure: Exception) {
+                            TestPlanStore.get(context).markSaveFailure(id, "任务日志或位置数据未完整保存")
+                            throw failure
+                        }
+                    }
                 }
             } finally {
                 if (collectionHeld) root?.endTaskExecution()

@@ -19,6 +19,11 @@ python3 "$root/networksurvey/src/test/cpp/extract_dci_test.py" /tmp/wsm-dci-test
 "$cc" "${flags[@]}" -Wno-unused-function -Wno-unused-variable -I /tmp/wsm-dci-test \
     -o /tmp/diag_dci_test "$root/networksurvey/src/test/cpp/diag_dci_test.c"
 /tmp/diag_dci_test
+# Recording-only mask (#108): GNSS Position Report 0x1476 only while QMDL / DLF records.
+python3 "$root/networksurvey/src/test/cpp/extract_record_mask_test.py" /tmp/wsm-mask-test
+"$cc" "${flags[@]}" -Wno-unused-variable -I /tmp/wsm-mask-test \
+    -o /tmp/diag_record_mask_test "$root/networksurvey/src/test/cpp/diag_record_mask_test.c"
+/tmp/diag_record_mask_test
 "$cc" "${flags[@]}" -o /tmp/ims_logcat_test "$root/networksurvey/src/test/cpp/ims_logcat_test.c"
 /tmp/ims_logcat_test
 "$cc" "${flags[@]}" -o /tmp/diag_session_file_test "$root/networksurvey/src/test/cpp/diag_session_file_test.c"

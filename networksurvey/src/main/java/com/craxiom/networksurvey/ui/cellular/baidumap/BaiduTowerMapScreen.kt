@@ -95,11 +95,16 @@ import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.db.EngineeringParamDbHelper
 import com.craxiom.networksurvey.ui.engparam.EngineeringSectorSheet
 import com.craxiom.networksurvey.db.MapPointDbHelper
+import com.craxiom.networksurvey.db.SurveyTaskStore
+import com.craxiom.networksurvey.db.recallSurveyLocationMode
+import com.craxiom.networksurvey.model.SurveyLocationMode
+import com.craxiom.networksurvey.services.TaskReplayController
 import com.craxiom.networksurvey.listeners.ICellularSurveyRecordListener
 import com.craxiom.networksurvey.model.CellularRecordWrapper
 import com.craxiom.networksurvey.model.EngineeringParam
 import com.craxiom.networksurvey.model.StationInfo
 import com.craxiom.networksurvey.ui.dashboard.DashboardCardDefaults
+import com.craxiom.networksurvey.ui.CqtFloorPlanPanel
 import com.craxiom.networksurvey.ui.main.appbar.AppBarAction
 import com.craxiom.networksurvey.ui.main.appbar.TitleBar
 import com.craxiom.networksurvey.services.NetworkSurveyService
@@ -107,6 +112,7 @@ import com.craxiom.networksurvey.ui.cellular.model.ServingCellInfo
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
 import com.craxiom.networksurvey.ui.rootdiag.SimSelection
 import com.craxiom.networksurvey.ui.rootdiag.mapDiagNeighbors
+import com.craxiom.networksurvey.ui.rootdiag.mapDiagServingStation
 import com.craxiom.networksurvey.util.CoordConverter
 import com.craxiom.networksurvey.util.SignalGrade
 import kotlinx.coroutines.Dispatchers
@@ -129,24 +135,56 @@ fun BaiduTowerMapScreen(
     rootDiag: RootDiagViewModel? = null,
 ) {
     val context = LocalContext.current
+    val replay by TaskReplayController.state.collectAsStateWithLifecycle()
+    val locationMode by produceState<SurveyLocationMode?>(null, context) {
+        val tasks = withContext(Dispatchers.IO) { SurveyTaskStore.get(context) }
+        tasks.active.collect { task ->
+            value = task?.let { withContext(Dispatchers.IO) { recallSurveyLocationMode(context, it.id) } }
+        }
+    }
+    if ((replay.active && replay.mode == SurveyLocationMode.CQT) ||
+        (!replay.active && locationMode == SurveyLocationMode.CQT)) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = { TitleBar("CQT 手动打点", compact = true, onBackClick = onBackButtonPressed) },
+        ) { padding ->
+            val content = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+            if (replay.active) com.craxiom.networksurvey.ui.tasks.CqtReplayCanvas(replay, content)
+            else CqtFloorPlanPanel(content, showReplayButton = false, rsrpDbm = {
+                rootDiag?.signal?.value?.mapDiagServingStation()?.rsrp?.toDouble()
+                    ?.takeIf { it in -160.0..-20.0 }
+            })
+        }
+        return
+    }
     val scope = rememberCoroutineScope()
     val db = remember(context) { EngineeringParamDbHelper.getInstance(context.applicationContext) }
     val pointsDb = remember(context) { MapPointDbHelper.getInstance(context.applicationContext) }
     val selectedSim by SimSelection.target.collectAsStateWithLifecycle()
     val selectedSubscription = selectedSim.subscriptionId ?: subscriptionId
     val updates = rememberMapMeasurements(servingCellInfo, selectedSubscription, selectedSim.count == 1)
-    val servingStation = remember(updates?.serving) { updates?.serving?.servingCell?.toStationInfo() }
-    val rootSignal = rootDiag?.signal?.collectAsStateWithLifecycle()?.value
+    val liveSignal = rootDiag?.signal?.collectAsStateWithLifecycle()?.value
+    val rootSignal = if (replay.active) replay.signal else liveSignal
+    val diagServingStation = remember(rootSignal) { rootSignal?.mapDiagServingStation() }
+    val servingStation = diagServingStation ?: remember(updates?.serving, replay.active) {
+        if (replay.active) null else
+        updates?.serving?.servingCell?.toStationInfo()
+    }
     val singleSim = remember(context, rootSignal?.status, updates?.serving?.subscriptionId) {
         rootSignal != null && runCatching {
             context.getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoCount == 1
         }.getOrDefault(false)
     }
-    val neighborCells = remember(rootSignal, singleSim, servingStation, updates?.neighbors) {
+    val neighborCells = remember(rootSignal, singleSim, servingStation, updates?.neighbors, replay.active) {
+        if (replay.active) {
+            servingStation?.let { rootSignal?.mapDiagNeighbors(it) }.orEmpty()
+        } else {
         val mapped = rootSignal?.let { it.simTagged && it.selectedSim in 1..2 } == true
         if ((singleSim || mapped) && servingStation != null) {
             rootSignal?.mapDiagNeighbors(servingStation) ?: updates?.neighbors.orEmpty()
         } else updates?.neighbors.orEmpty()
+        }
     }
 
     var area by remember { mutableStateOf<BaiduMapArea?>(null) }
@@ -171,7 +209,6 @@ fun BaiduTowerMapScreen(
     var cameraPositioned by remember { mutableStateOf(false) }
     var lastCameraFix by remember { mutableStateOf<Location?>(null) }
     val trackRevision by MapTrack.revision.collectAsStateWithLifecycle()
-    var autoTrack by remember { mutableStateOf(MapTrack.isEnabled(context)) }
     var pointCount by remember { mutableStateOf(0) }
     var visibleSectors by remember { mutableStateOf<Int?>(null) }
     var renderedSectors by remember { mutableStateOf(0) }
@@ -197,6 +234,7 @@ fun BaiduTowerMapScreen(
         val count = withContext(Dispatchers.IO) { runCatching { pointsDb.count() }.getOrNull() }
         if (count != null) pointCount = count
     }
+
 
     LaunchedEffect(
         servingStation?.networkType, servingStation?.cellId, servingStation?.mcc, servingStation?.mnc,
@@ -264,10 +302,10 @@ fun BaiduTowerMapScreen(
         visibleSectors = visible
     }
 
-    LaunchedEffect(map, ready, currentViewport, trackRevision, metric, netFilter, showPoints) {
+    LaunchedEffect(map, ready, currentViewport, trackRevision, metric, netFilter, showPoints, replay.route, replay.active) {
         if (map == null || !ready || currentViewport == null) return@LaunchedEffect
         val visible = withContext(Dispatchers.IO) {
-            if (!showPoints) emptyList() else runCatching {
+            if (!showPoints) emptyList() else if (replay.active) replay.route else runCatching {
                 with(currentViewport) {
                     pointsDb.getByRange(
                         minLat - latSpan * 0.12, minLon - lonSpan * 0.12,
@@ -280,7 +318,7 @@ fun BaiduTowerMapScreen(
         map.renderPoints(visible, metric)
     }
 
-    LifecycleResumeEffect(permissions) {
+    LifecycleResumeEffect(permissions, replay.active) {
         val manager = context.getSystemService(LocationManager::class.java)
         val listener = LocationListener { incoming ->
             val previous = location
@@ -291,7 +329,7 @@ fun BaiduTowerMapScreen(
                 location = incoming
             }
         }
-        if (permissions && manager != null) {
+        if (permissions && manager != null && !replay.active) {
             for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.FUSED_PROVIDER)) {
                 runCatching {
                     manager.getLastKnownLocation(provider)?.takeIf { it.isRecent() }?.let(listener::onLocationChanged)
@@ -302,6 +340,16 @@ fun BaiduTowerMapScreen(
             location = null
         }
         onPauseOrDispose { manager?.removeUpdates(listener) }
+    }
+
+    LaunchedEffect(replay.active, replay.position) {
+        if (!replay.active) return@LaunchedEffect
+        val point = replay.position
+        val lat = point?.optDouble("latitude")
+        val lon = point?.optDouble("longitude")
+        location = if (lat != null && lon != null && lat.isFinite() && lon.isFinite()) {
+            Location("replay").apply { latitude = lat; longitude = lon; time = replay.time }
+        } else null
     }
 
     val coordinate = remember(location) {
@@ -396,21 +444,12 @@ fun BaiduTowerMapScreen(
         servingParam == null -> "未匹配工参"
         else -> "已匹配服务小区"
     }
-    val trackingLabel = when {
-        !autoTrack -> "地图打点已关"
-        !permissions -> "授予定位权限"
-        coordinate == null || servingStation == null -> "等待打点"
-        else -> "地图自动打点"
-    }
-    fun toggleTracking() {
-        if (permissions || !autoTrack) {
-            autoTrack = !autoTrack
-            MapTrack.setEnabled(context, autoTrack)
-        }
-        if (autoTrack && !permissions) requestLocation.launch(arrayOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
-        ))
+    // Map tracking is always on. Entering the page must not bump MapTrack's
+    // generation: that reset the writer's event state and dropped in-flight samples.
+    val signalSource = when {
+        diagServingStation != null -> MapPointSource.Diag.label
+        servingStation != null -> MapPointSource.Android.label
+        else -> null
     }
 
     Scaffold(
@@ -435,9 +474,7 @@ fun BaiduTowerMapScreen(
                 cell = servingParam,
                 linkStatus = linkStatus,
                 pointCount = pointCount,
-                tracking = autoTrack && permissions,
-                trackingLabel = trackingLabel,
-                onTracking = ::toggleTracking,
+                source = signalSource,
                 onOpenCell = {
                     servingParam?.let { param ->
                         selected = param
@@ -683,11 +720,9 @@ private fun MapSignalCard(
     cell: EngineeringParam?,
     linkStatus: String,
     pointCount: Int,
-    tracking: Boolean,
-    trackingLabel: String,
-    onTracking: () -> Unit,
     onOpenCell: () -> Unit,
     modifier: Modifier = Modifier,
+    source: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -709,6 +744,13 @@ private fun MapSignalCard(
                             style = MaterialTheme.typography.labelMedium)
                     }
                 }
+                if (source != null) {
+                    // Which feed the card and the stored track points use right now.
+                    Surface(shape = CircleShape, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
+                        Text(source, Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelSmall)
+                    }
+                }
                 Column(
                     Modifier.weight(1f).then(if (cell == null) Modifier else Modifier.clickable(onClick = onOpenCell)),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -721,8 +763,6 @@ private fun MapSignalCard(
                     Text("$linkStatus · $pointCount 个打点", style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant)
                 }
-                FilterChip(selected = tracking, onClick = onTracking,
-                    label = { Text(trackingLabel, style = MaterialTheme.typography.labelMedium) })
             }
             if (station != null) {
                 val rsrp = station.rsrp.takeIf { it in -160..-20 }
