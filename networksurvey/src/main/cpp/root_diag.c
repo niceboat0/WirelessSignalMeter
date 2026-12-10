@@ -2513,7 +2513,11 @@ static void parse_lte_b179(const uint8_t *b, int n) {
             g_lte.rsrp = sv.rsrp;
             g_lte.rsrq = sv.has_rsrq ? sv.rsrq : NA_F;
             g_lte.rssi = NA_F; /* B179 carries no RSSI; do not keep an older source's value */
+            g_lte.sinr = NA_F; /* B179 carries no SINR; don't retain an older B193 sample */
             g_lte.t_meas = tm;
+            g_lte.t_sinr = 0;
+            g_lte.sinr_src[0] = g_lte.sinr_agg[0] = 0;
+            g_lte.sinr_rx_mask = 0;
             snprintf(g_lte.src, sizeof(g_lte.src), "B179");
         }
     }

@@ -1,10 +1,9 @@
 /*
  * Host test for the B179 serving-cell fallback (issue #119).
  * The frames are synthetic: they follow the v4 header used by parse_lte_b179
- * (28-byte header + 12-byte neighbor entries; the #119 export shows B179
- * lengths of 28 and 40 on RMX2202). They check the decode windows and the
- * publish policy, not the field positions themselves, which still need a raw
- * frame from a device (see lte_b179_serving.h).
+ * (28-byte header + 12-byte neighbor entries). Field definitions and signed
+ * scaling are cross-checked against MobileInsight; device raw-frame validation
+ * is still pending (see lte_b179_serving.h).
  */
 #include "../../main/cpp/lte_b179_serving.h"
 #include <stdio.h>
