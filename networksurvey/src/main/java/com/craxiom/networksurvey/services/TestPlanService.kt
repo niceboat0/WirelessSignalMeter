@@ -349,6 +349,8 @@ class TestPlanService : Service() {
 
         @Synchronized internal fun start(context: Context, plan: TestPlan): Boolean {
             if (executionState.value.busy) return false
+            // One traffic generator at a time: a quick speed test (#117) would skew the plan's results.
+            if (SpeedTestService.state.value.busy) return false
             plan.validate()
             pendingPlan = plan.snapshot()
             reservedToken = UUID.randomUUID().toString()

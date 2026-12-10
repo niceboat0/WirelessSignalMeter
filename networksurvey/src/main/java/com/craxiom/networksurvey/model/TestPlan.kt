@@ -4,6 +4,7 @@ import com.craxiom.networksurvey.ui.rootdiag.SignalCsvField
 import com.craxiom.networksurvey.ui.rootdiag.SignalCsvFormat
 import com.craxiom.networksurvey.ui.rootdiag.TaskRecordingFormat
 import com.craxiom.networksurvey.ui.speedtest.MAX_SPEED_SECONDS
+import com.craxiom.networksurvey.ui.speedtest.MAX_SPEED_STREAMS
 import com.craxiom.networksurvey.ui.speedtest.MIN_SPEED_SECONDS
 import com.craxiom.networksurvey.ui.speedtest.SpeedProtocol
 import com.craxiom.networksurvey.ui.speedtest.SpeedResult
@@ -26,7 +27,7 @@ internal data class TestStep(
 
     fun validate() {
         require(id.isNotBlank() && name.length <= 80) { "测试项目名称无效" }
-        require(seconds in MIN_SPEED_SECONDS..MAX_SPEED_SECONDS && streams in 1..8 &&
+        require(seconds in MIN_SPEED_SECONDS..MAX_SPEED_SECONDS && streams in 1..MAX_SPEED_STREAMS &&
             uploadMegabytes in 1..500 && repeats in 1..20 && intervalSeconds in 0..120) { "请检查测试项目参数" }
         require(!upload || server.protocol != SpeedProtocol.HTTP) { "上传测速请选择 WebDAV 或 FTP" }
         server.endpoint(upload)
