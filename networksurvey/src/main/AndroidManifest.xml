@@ -89,7 +89,11 @@
         <service
             android:name=".services.TestPlanService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started network test plan that records modem diagnostics to local storage until the user stops it" />
+        </service>
 
         <service
             android:name=".services.NetworkSurveyService"

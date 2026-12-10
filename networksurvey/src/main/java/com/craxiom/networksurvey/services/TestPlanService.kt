@@ -4,7 +4,6 @@ import android.app.Application
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.IBinder
@@ -34,6 +33,7 @@ class TestPlanService : Service() {
     private var execution: Job? = null
     private var foregroundEntered = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockRenewal: Job? = null
     private var terminalState: TestExecutionState? = null
     private var destroyed = false
     private var requestToken: String? = null
@@ -55,7 +55,7 @@ class TestPlanService : Service() {
     override fun onCreate() {
         super.onCreate()
         try {
-            CaptureServiceNotification.startTest(this, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            CaptureServiceNotification.startTest(this, LongRecordingPolicy.testPlanServiceType(android.os.Build.VERSION.SDK_INT))
             foregroundEntered = true
         } catch (error: RuntimeException) {
             Timber.w(error, "Unable to enter test-plan foreground service")
@@ -148,13 +148,26 @@ class TestPlanService : Service() {
 
     private fun acquireWakeLock() {
         val power = getSystemService(PowerManager::class.java) ?: return
-        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:test-plan").apply {
+        val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:test-plan").apply {
             setReferenceCounted(false)
-            acquire(5 * 60 * 60 * 1_000L)
+            acquire(LongRecordingPolicy.WAKE_LOCK_LEASE_MS)
+        }
+        wakeLock = lock
+        // Recording runs until the user stops it; renew the lease instead of letting a fixed timeout end it.
+        wakeLockRenewal?.cancel()
+        wakeLockRenewal = scope.launch {
+            while (isActive) {
+                delay(LongRecordingPolicy.WAKE_LOCK_RENEW_MS)
+                if (wakeLock !== lock) break
+                runCatching { lock.acquire(LongRecordingPolicy.WAKE_LOCK_LEASE_MS) }
+                    .onFailure { Timber.w(it, "Unable to renew the test-plan wake lock") }
+            }
         }
     }
 
     private fun releaseWakeLock() {
+        wakeLockRenewal?.cancel()
+        wakeLockRenewal = null
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
     }
