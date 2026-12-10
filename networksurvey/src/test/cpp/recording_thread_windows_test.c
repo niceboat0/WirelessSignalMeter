@@ -2,6 +2,7 @@
    Only the POSIX system-call surface is adapted; the recording logic is extracted unchanged. */
 #include <stddef.h>
 #include <stdint.h>
+#include "../../main/cpp/diag_queue.h"
 typedef _Atomic(int) atomic_int;
 typedef _Atomic(unsigned) atomic_uint;
 #define atomic_load(value) __c11_atomic_load(value, __ATOMIC_SEQ_CST)

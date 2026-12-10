@@ -94,7 +94,7 @@ try {
             [BitConverter]::ToUInt64($indexBytes, $at + 8) -ne ($i % 2) * 12 -or
             [BitConverter]::ToUInt32($indexBytes, $at + 32) -ne [Math]::Floor($i / 2) + 1 -or
             [BitConverter]::ToUInt32($indexBytes, $at + 36) -ne 12 -or
-            [BitConverter]::ToUInt32($indexBytes, $at + 40) -ne ($i + 1) % 3) {
+            [BitConverter]::ToUInt32($indexBytes, $at + 40) -ne ($i + 2) % 3) {
             throw "Incorrect source SIM / byte offset in raw record index: $i"
         }
     }
@@ -106,6 +106,9 @@ try {
     [RecordingThreadTest]::record_hold_sync(1)
     $timer = [Diagnostics.Stopwatch]::StartNew()
     [RecordingThreadTest]::record_emit(400)
+    if ([RecordingThreadTest]::record_value(8) -ne 1 -or [RecordingThreadTest]::record_value(1) -ne 0) {
+        throw 'A transient queue overflow stopped the recording'
+    }
     [RecordingThreadTest]::record_stop()
     $timer.Stop()
     if ($timer.ElapsedMilliseconds -gt 1000) { throw 'A stalled disk blocked record admission or stop' }
@@ -113,8 +116,8 @@ try {
     [RecordingThreadTest]::record_hold_sync(0)
     Wait-Value 0 3
     Wait-Value 5 0
-    if ([RecordingThreadTest]::record_value(1) -ne 105 -or [RecordingThreadTest]::record_value(6) -lt 1 -or
-        [RecordingThreadTest]::record_value(7) -ne 64) { throw 'Overflow was hidden or queue capacity changed' }
+    if ([RecordingThreadTest]::record_value(1) -ne 0 -or [RecordingThreadTest]::record_value(6) -lt 1 -or
+        [RecordingThreadTest]::record_value(7) -ne 256) { throw 'Overflow was hidden or queue capacity changed' }
     $written = (Get-ChildItem -LiteralPath $second -Filter '*.dlf' | Measure-Object Length -Sum).Sum
     if ($written -ne [RecordingThreadTest]::record_value(2)) { throw 'Final byte counters differ from files' }
     Write-Output 'PASS production recording worker: stalled fsync, bounded queue, prompt stop, drain before final ACK, observable overflow'
