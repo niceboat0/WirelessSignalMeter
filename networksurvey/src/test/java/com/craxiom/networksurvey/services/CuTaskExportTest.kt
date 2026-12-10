@@ -207,11 +207,11 @@ class CuTaskExportTest {
                 val raw = frames(output.toByteArray()).filter { it.kind == 3 }
                 assertArrayEquals(originals[0], raw[0].payload)
                 assertArrayEquals(originals[2], raw[1].payload)
+                // The same index with a current session.json is read as-is: no SIM 1 rows (only 0/1 values).
+                File(dir, "session.json").writeText(JSONObject().put("version", 2)
+                    .put("sim_encoding", RecordIndexSim.ENCODING).put("recording_sim", 1).toString())
+                assertFalse(RecordIndexSim.isLegacy(dir))
             }
-            // The same index with a current session.json is read as-is: no SIM 1 rows (only 0/1 values).
-            File(dir, "session.json").writeText(JSONObject().put("version", 2)
-                .put("sim_encoding", RecordIndexSim.ENCODING).put("recording_sim", 1).toString())
-            assertFalse(RecordIndexSim.isLegacy(dir))
         } finally { root.deleteRecursively() }
     }
 
