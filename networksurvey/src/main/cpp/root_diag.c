@@ -526,7 +526,8 @@ static void qmdl_submit_sim(const uint8_t *rec, uint16_t len, int sim) {
     pthread_mutex_unlock(&g_record_mu);
 }
 
-static void qmdl_submit(const uint8_t *rec, uint16_t len) { qmdl_submit_sim(rec, len, 0); }
+/* Callers without a subscription header submit untagged records, never SIM1. */
+static void qmdl_submit(const uint8_t *rec, uint16_t len) { qmdl_submit_sim(rec, len, DIAG_SIM_UNKNOWN); }
 
 /* Log a representative failure per layout and retain the count of all failures. */
 static void unknown_layout(uint16_t code, uint32_t ver, const uint8_t *body, int blen, const char *why) {

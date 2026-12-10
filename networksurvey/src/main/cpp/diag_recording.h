@@ -42,11 +42,17 @@ static int diag_rec_push(struct diag_rec_queue *q, const uint8_t *data, uint16_t
     return 1;
 }
 
-/* Session and index IDs are 1/2; callback subscriptions are 0/1. */
+/* Session and index IDs are 1/2; callback subscriptions are 0/1.
+   recording_sim -1 keeps every record. With a primary card selected, only a
+   record explicitly tagged with the other card is skipped: untagged/global
+   records (any sim outside 0/1, e.g. GNSS 0x1476 without a subscription
+   header) are still written and indexed as sim 0. */
 static int diag_rec_push_sim(struct diag_rec_queue *q, const uint8_t *data, uint16_t len,
                             int64_t wall, int64_t mono, int sim, int recording_sim) {
-    if (recording_sim != -1 &&
-        (recording_sim < 1 || recording_sim > 2 || sim != recording_sim - 1)) return 0;
+    if (recording_sim != -1) {
+        if (recording_sim < 1 || recording_sim > 2) return 0;
+        if (sim >= 0 && sim < 2 && sim != recording_sim - 1) return 0;
+    }
     int result = diag_rec_push(q, data, len, wall, mono);
     if (result > 0) {
         q->items[(q->tail + DIAG_REC_SLOTS - 1) % DIAG_REC_SLOTS].sim =

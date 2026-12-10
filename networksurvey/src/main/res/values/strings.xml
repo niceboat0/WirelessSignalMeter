@@ -872,6 +872,7 @@
     <string name="diag_qmdl_interrupted">Recording interrupted</string>
     <string name="diag_qmdl_empty">No DIAG packets were recorded.</string>
     <string name="diag_qmdl_failed">Recording failed</string>
+    <string name="diag_recording_all_sims">Could not determine the default data SIM; this recording includes all SIMs</string>
     <string name="diag_qmdl_exported">Raw logs exported</string>
     <string name="diag_qmdl_exporting">Exporting raw logs · %1$d%%</string>
     <string name="diag_qmdl_export_failed">Could not export raw logs</string>

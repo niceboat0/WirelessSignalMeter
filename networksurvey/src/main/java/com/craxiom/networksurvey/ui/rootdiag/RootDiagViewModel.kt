@@ -42,6 +42,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -227,6 +228,8 @@ internal data class QmdlState(
     val maskAccepted: Int = 0,
     val maskRejected: Int = 0,
     val currentSegment: Int = 0,
+    /** Dual-SIM recording opened unfiltered because the default data card's modem subscription was unknown. */
+    val allSimsFallback: Boolean = false,
 ) {
     val ready: Boolean get() = phase == QmdlPhase.Recording && fileOpen &&
         packets > 0 && persistedBytes > 0 && errorCode == null
@@ -264,6 +267,14 @@ class RootDiagViewModel internal constructor(
     internal val collectorSimTags: StateFlow<Boolean> = simTags.asStateFlow()
     private var subscriptionEpoch = SimSelection.target.value.epoch
     private val simMappingMutex = Mutex()
+    /* The sim-map query runs on captureIo, never inside the DIAG read loop. */
+    private val recordingSimGate by lazy {
+        RecordingSimGate(
+            scope = CoroutineScope(viewModelScope.coroutineContext + captureIo),
+            clock = SystemClock::elapsedRealtime,
+            resolveMapping = { epoch -> refreshSimBindings(epoch) },
+        )
+    }
 
     init {
         SimSelection.init(application)
@@ -583,7 +594,7 @@ class RootDiagViewModel internal constructor(
         qmdlState.value = qmdlState.value.copy(phase = QmdlPhase.Starting, packets = 0, bytes = 0,
             result = null, errorCode = null, format = recordingFormat, sessionId = null,
             fileOpen = false, persistedBytes = 0, maskDone = false, maskAccepted = 0, maskRejected = 0,
-            currentSegment = 0)
+            currentSegment = 0, allSimsFallback = false)
     }
 
     internal fun stopQmdl() {
@@ -708,15 +719,30 @@ class RootDiagViewModel internal constructor(
 
     /**
      * Raw recording follows Android's default data subscription. Single-SIM
-     * devices keep the legacy untagged behavior; dual-SIM devices require a
-     * verified modem mapping before a recording is opened.
+     * devices and untagged DIAG streams record every card; dual-SIM devices wait
+     * at most [RecordingSimGate.WAIT_LIMIT_MS] for a verified modem mapping and
+     * otherwise record every card. Reads cached state only, never runs root commands.
      */
-    private suspend fun recordingDiagnosticSim(): Int? {
+    private fun recordingSimInputs(): RecordingSimInputs {
         val target = SimSelection.target.value
-        if (target.count <= 1) return -1
-        SimSelection.primaryDataDiagnosticSim(simTags.value)?.let { return it }
-        refreshSimBindings(target.epoch)
-        return SimSelection.primaryDataDiagnosticSim(simTags.value)
+        return RecordingSimInputs(
+            simCount = target.count,
+            tagged = simTags.value,
+            defaultDataSlot = target.defaultDataSlot,
+            epoch = target.epoch,
+            primary = SimSelection.primaryDataDiagnosticSim(simTags.value),
+        )
+    }
+
+    private fun noteRecordingSimFallback(taskId: String, fallback: RecordingSimFallback, inputs: RecordingSimInputs) {
+        timber.log.Timber.w("未能确定默认数据卡，本次录制包含所有卡 (reason=%s)", fallback.wire)
+        DiagJournal.append(app, JSONObject().put("type", "recording_sim_fallback")
+            .put("t", System.currentTimeMillis()).put("elapsed_ms", SystemClock.elapsedRealtime())
+            .put("clock_id", SurveyTaskStore.CLOCK_ID).put("task_id", taskId)
+            .put("reason", fallback.wire).put("recording_sim", -1)
+            .put("sim_count", inputs.simCount).put("dci_sim_tags", inputs.tagged)
+            .put("default_data_slot", inputs.defaultDataSlot).put("subscription_epoch", inputs.epoch)
+            .put("message", "未能确定默认数据卡，本次录制包含所有卡"))
     }
 
     private fun requestQmdlStop() {
@@ -963,15 +989,14 @@ class RootDiagViewModel internal constructor(
 
     /**
      * Keep the live decoder multi-SIM, but persist only records belonging to
-     * Android's default data card. Untagged/global records remain diagnostics.
+     * Android's default data card. Untagged/global records remain diagnostics,
+     * and everything is kept while the card mapping is not verified.
      */
     private fun shouldPersistPrimaryData(value: JSONObject): Boolean {
         val sim = value.diagSim()
         if (sim !in 1..2) return true
-        val target = SimSelection.target.value
-        if (target.count <= 1) return true
-        val primary = SimSelection.primaryDataDiagnosticSim(simTags.value) ?: return false
-        return sim == primary
+        return persistPrimaryDataRecord(sim, SimSelection.target.value.count,
+            SimSelection.primaryDataDiagnosticSim(simTags.value))
     }
 
     private fun recordDiagnostic(value: JSONObject) {
@@ -1316,6 +1341,7 @@ class RootDiagViewModel internal constructor(
         retryJob = null
         simTags.value = false
         SimSelection.updateBindings(null)
+        recordingSimGate.reset()
         val session = CaptureSession()
         capture = session
         signalState.value = RootSignalState(
@@ -3269,13 +3295,23 @@ class RootDiagViewModel internal constructor(
         private suspend fun prepareQmdl(running: Process) {
             val taskId = qmdlTaskId
             val format = recordingFormat
-            val recordingSim = recordingDiagnosticSim()
-            if (taskId != null && taskId == eligibleQmdlTask() && recordingSim == null) {
-                timber.log.Timber.i("Waiting for default data subscription modem mapping before recording")
-                delay(250)
-                return
+            var selectedRecordingSim = -1
+            if (taskId != null && taskId == eligibleQmdlTask()) {
+                // Non-blocking: the mapping query runs on captureIo, so this loop
+                // keeps draining DIAG output while the decision is pending.
+                val inputs = recordingSimInputs()
+                when (val decision = recordingSimGate.poll(taskId, inputs)) {
+                    RecordingSimDecision.Wait -> return
+                    is RecordingSimDecision.Ready -> {
+                        selectedRecordingSim = decision.recordingSim
+                        val fallback = decision.fallback
+                        if (fallback != null) {
+                            noteRecordingSimFallback(taskId, fallback, inputs)
+                            qmdlState.value = qmdlState.value.copy(allSimsFallback = true)
+                        }
+                    }
+                }
             }
-            val selectedRecordingSim = recordingSim ?: -1
             val prepared = taskId != null && taskId == eligibleQmdlTask() && withContext(captureIo) {
                 runCatching {
                     recordingSession.startSegmented(taskId, format, SurveyTaskStore.CLOCK_ID,

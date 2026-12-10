@@ -1,4 +1,5 @@
 /* Fault-injected tests use the production recording core, without vendor code. */
+#include <string.h>
 #include "../../main/cpp/diag_recording.h"
 
 #ifdef _WIN32
@@ -203,25 +204,73 @@ TEST_API int test_recording_queue(void) {
     return 0;
 }
 
+static void clear_queue(void) {
+    queue.head = queue.tail = queue.count = queue.high_water = 0;
+    queue.accepted = queue.dropped = 0;
+}
+
+/* Callback subscriptions: 0/1 are verified cards; anything else (2 is
+   DIAG_SIM_UNKNOWN, -1, out-of-range extended subscriptions) is untagged. */
 TEST_API int test_recording_primary_sim(void) {
     reset();
     static const int subscriptions[] = { 0, 1, 2, -1, 99 };
     for (int selected = 1; selected <= 2; selected++) {
-        queue.head = queue.tail = queue.count = queue.high_water = 0;
-        queue.accepted = queue.dropped = 0;
+        clear_queue();
         for (unsigned i = 0; i < sizeof subscriptions / sizeof subscriptions[0]; i++) {
-            int accepted = diag_rec_push_sim(&queue, item.data, item.len, 100, 10,
-                                            subscriptions[i], selected);
-            if (accepted != (subscriptions[i] == selected - 1)) return __LINE__;
+            int sim = subscriptions[i];
+            int other = (sim == 0 || sim == 1) && sim != selected - 1;
+            int accepted = diag_rec_push_sim(&queue, item.data, item.len, 100, 10, sim, selected);
+            if (accepted != !other) return __LINE__;
         }
-        if (queue.count != 1 || queue.dropped || queue.accepted != 1) return __LINE__;
+        /* Primary card + three untagged records kept; only the other card skipped. */
+        if (queue.count != 4 || queue.dropped || queue.accepted != 4) return __LINE__;
         if (!diag_rec_pop(&queue, &item) || item.sim != selected) return __LINE__;
+        for (int i = 0; i < 3; i++)
+            if (!diag_rec_pop(&queue, &item) || item.sim != 0) return __LINE__;
     }
     for (int sim = 0; sim <= 2; sim++) {
         if (diag_rec_push_sim(&queue, item.data, item.len, 100, 10, sim, -1) != 1) return __LINE__;
         if (!diag_rec_pop(&queue, &item) || item.sim != (sim < 2 ? sim + 1 : 0)) return __LINE__;
     }
+    /* An invalid recording selection is a configuration error, not "keep all". */
     if (diag_rec_push_sim(&queue, item.data, item.len, 100, 10, 0, 0) != 0) return __LINE__;
+    if (diag_rec_push_sim(&queue, item.data, item.len, 100, 10, 2, 3) != 0) return __LINE__;
+    return 0;
+}
+
+/* #108: a GNSS Position Report 0x1476 without a subscription header must
+   reach the file while a primary card is selected. */
+TEST_API int test_recording_primary_sim_keeps_untagged_gnss(void) {
+    reset();
+    struct diag_rec_item gnss;
+    memset(&gnss, 0, sizeof gnss);
+    gnss.len = 12;
+    gnss.data[0] = 12; gnss.data[1] = 0;
+    gnss.data[2] = 0x76; gnss.data[3] = 0x14;
+    for (int selected = 1; selected <= 2; selected++) {
+        clear_queue();
+        if (diag_rec_push_sim(&queue, gnss.data, gnss.len, 100, 10, 2 /* DIAG_SIM_UNKNOWN */, selected) != 1)
+            return __LINE__;
+        /* The same record tagged with the other card is skipped; the primary card's is kept. */
+        if (diag_rec_push_sim(&queue, gnss.data, gnss.len, 100, 10, 2 - selected, selected) != 0) return __LINE__;
+        if (diag_rec_push_sim(&queue, gnss.data, gnss.len, 100, 10, selected - 1, selected) != 1) return __LINE__;
+        if (queue.count != 2 || queue.dropped) return __LINE__;
+        if (!diag_rec_pop(&queue, &item) || item.sim != 0 || item.len != 12 ||
+            (item.data[2] | (item.data[3] << 8)) != 0x1476) return __LINE__;
+        if (!diag_rec_pop(&queue, &item) || item.sim != selected ||
+            (item.data[2] | (item.data[3] << 8)) != 0x1476) return __LINE__;
+    }
+    /* Written untagged GNSS reaches the file and the index as sim 0. */
+    reset();
+    index_count = 0;
+    struct diag_rec_ops indexed = ops;
+    indexed.index = index_file;
+    clear_queue();
+    if (diag_rec_push_sim(&queue, gnss.data, gnss.len, 100, 10, 2, 2) != 1 ||
+        !diag_rec_pop(&queue, &item)) return __LINE__;
+    if (!diag_rec_begin(&sink, &indexed, 0, 1, 128, 100, 10) || !diag_rec_append(&sink, &item)) return __LINE__;
+    diag_rec_finish(&sink, 0);
+    if (sink.error || sink.packets != 1 || index_count != 1 || index_sims[0] != 0) return __LINE__;
     return 0;
 }
 
@@ -253,6 +302,7 @@ int main(void) {
     if ((rc = test_recording_faults())) return rc;
     if ((rc = test_recording_time_manual_and_sim_index())) return rc;
     if ((rc = test_recording_primary_sim())) return rc;
+    if ((rc = test_recording_primary_sim_keeps_untagged_gnss())) return rc;
     return test_recording_queue();
 }
 #endif

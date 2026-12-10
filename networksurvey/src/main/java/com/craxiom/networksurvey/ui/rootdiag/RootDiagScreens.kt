@@ -1138,6 +1138,13 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
         }
         val formatName = if (qmdl.format == DiagLogFormat.Dlf) "DLF" else "QMDL"
         val result = qmdl.result
+        if (qmdl.allSimsFallback && (active || result != null)) {
+            Text(
+                stringResource(R.string.diag_recording_all_sims),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
+        }
         if (active) {
             Text(
                 stringResource(
