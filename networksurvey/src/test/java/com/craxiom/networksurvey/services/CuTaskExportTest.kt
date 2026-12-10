@@ -2,6 +2,7 @@ package com.craxiom.networksurvey.services
 
 import android.app.Application
 import kotlinx.coroutines.test.runTest
+import com.craxiom.networksurvey.ui.rootdiag.RecordIndexSim
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -179,5 +180,49 @@ class CuTaskExportTest {
                 assertEquals(0, tail.size())
             }
         } finally { root.deleteRecursively() }
+    }
+
+    /** Pre-primary-SIM sessions stored 0/1 for SIM1/SIM2 and 2 for untagged. */
+    @Test fun legacySessionIndexIsRemappedToSubscriptionNumbers() = runTest {
+        val root = createTempDirectory("cu-legacy").toFile()
+        try {
+            val files = linkedMapOf<String, File>()
+            val originals = addRaw(root, files)
+            val dir = File(root, "session")
+            // Rewrite the index sims as the legacy encoding: rows were 1,2,1 -> 0,1,0.
+            val index = File(dir, "record-index.bin")
+            val bytes = index.readBytes()
+            for (row in 0 until bytes.size / 48) {
+                val at = row * 48 + 40
+                val sim = ByteBuffer.wrap(bytes, at, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                ByteBuffer.wrap(bytes, at, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(sim - 1)
+            }
+            index.writeBytes(bytes)
+            File(dir, "session.json").writeText(JSONObject().put("version", 1).put("task_id", "task").toString())
+                .also { files["raw/session/session.json"] = File(dir, "session.json") }
+            assertTrue(RecordIndexSim.isLegacy(dir))
+            TaskDatasetSource(root, files, task()).use { source ->
+                val output = ByteArrayOutputStream()
+                assertEquals(2L, CuTaskExport.write(source, 1, output, "test model", "test modem"))
+                val raw = frames(output.toByteArray()).filter { it.kind == 3 }
+                assertArrayEquals(originals[0], raw[0].payload)
+                assertArrayEquals(originals[2], raw[1].payload)
+            }
+            // The same index with a current session.json is read as-is: no SIM 1 rows (only 0/1 values).
+            File(dir, "session.json").writeText(JSONObject().put("version", 2)
+                .put("sim_encoding", RecordIndexSim.ENCODING).put("recording_sim", 1).toString())
+            assertFalse(RecordIndexSim.isLegacy(dir))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun recordIndexSimNormalization() {
+        assertEquals(1, RecordIndexSim.normalize(0, legacy = true))
+        assertEquals(2, RecordIndexSim.normalize(1, legacy = true))
+        assertEquals(0, RecordIndexSim.normalize(2, legacy = true))
+        for (sim in 0..2) assertEquals(sim, RecordIndexSim.normalize(sim, legacy = false))
+        assertFalse(RecordIndexSim.isLegacy(null as JSONObject?))
+        // 97d4571-era sessions already wrote recording_sim with the 1-based encoding.
+        assertFalse(RecordIndexSim.isLegacy(JSONObject().put("version", 1).put("recording_sim", -1)))
+        assertTrue(RecordIndexSim.isLegacy(JSONObject().put("version", 1)))
     }
 }

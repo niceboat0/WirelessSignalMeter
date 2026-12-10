@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.Build
 import com.craxiom.networksurvey.BuildConfig
+import com.craxiom.networksurvey.ui.rootdiag.RecordIndexSim
 import com.craxiom.networksurvey.ui.rootdiag.readAtMost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,7 +38,8 @@ internal object CuTaskExport {
         for (directory in files.mapNotNull(File::getParentFile).distinct()) {
             val index = File(directory, "record-index.bin")
             check(index.isFile) { "这份旧录制缺少原始记录索引，请重新录一段后导出 CU" }
-            indexRows(index) { entry -> job.ensureActive(); found += entry.sim }
+            val legacy = RecordIndexSim.isLegacy(directory)
+            indexRows(index) { entry -> job.ensureActive(); found += RecordIndexSim.normalize(entry.sim, legacy) }
         }
         check(found.isNotEmpty()) { "录制索引没有有效记录" }
         found.map(::Source)
@@ -95,9 +97,11 @@ internal object CuTaskExport {
                     val volumes = rawFiles.entries.filter { it.value.parentFile == directory }.associateBy {
                         it.value.name.substringAfter("part-").substringBefore('.').toIntOrNull()
                     }
+                    // Old recordings stored 0/1 for SIM1/SIM2 and 2 for untagged.
+                    val legacy = RecordIndexSim.isLegacy(directory)
                     indexRows(index) { row ->
                         job.ensureActive()
-                        if (row.sim != sim) return@indexRows
+                        if (RecordIndexSim.normalize(row.sim, legacy) != sim) return@indexRows
                         val volume = volumes[row.segment] ?: throw IOException("CU 原始卷缺失：${row.segment}")
                         val original = volume.value
                         val path = volume.key

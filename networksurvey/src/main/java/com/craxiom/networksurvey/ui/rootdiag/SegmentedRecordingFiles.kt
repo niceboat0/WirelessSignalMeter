@@ -47,13 +47,14 @@ internal class SegmentedRecordingFiles private constructor(
             if (!directory.mkdirs()) throw IOException("Unable to create recording session")
             val session = SegmentedRecordingFiles(root, directory, id, format)
             atomicWrite(File(directory, OWNER), JSONObject()
-                .put("version", 1).put("task_id", taskId).put("session_id", id)
+                .put("version", RecordIndexSim.OWNER_VERSION).put("task_id", taskId).put("session_id", id)
+                .put("sim_encoding", RecordIndexSim.ENCODING)
                 .put("clock_id", clockId).put("format", format.name)
                 .put("started_wall_ms", System.currentTimeMillis())
                 .put("segment_limit_bytes", policy.bytes).put("segment_duration_ms", policy.durationMs)
                 .put("recording_sim", recordingSim)
                 .put("record_index", "record-index.bin").put("record_index_stride", 48)
-                .put("record_index_encoding", "little-endian: sequence:u64,offset:u64,wall_ms:i64,mono_ms:i64,segment:u32,size:u32,sim:u32,reserved:u32")
+                .put("record_index_encoding", "little-endian: sequence:u64,offset:u64,wall_ms:i64,mono_ms:i64,segment:u32,size:u32,sim:u32(0 untagged,1/2 subscription),reserved:u32")
                 .put("task_metadata", taskMetadata ?: JSONObject.NULL).toString())
             FileOutputStream(File(directory, "recording-policy.bin")).use { stream ->
                 stream.write(java.nio.ByteBuffer.allocate(16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -148,7 +149,8 @@ internal class SegmentedRecordingFiles private constructor(
                 "$anchor.gpx", "$anchor.cqt.json", "$anchor.cqt.jsonl", "$anchor.cqt-plan",
             ).filter { File(directory, it).isFile }
             atomicWrite(File(directory, MANIFEST), JSONObject()
-                .put("version", 1).put("task_id", owner.getString("task_id"))
+                .put("version", owner.optInt("version", 1)).put("task_id", owner.getString("task_id"))
+                .put("sim_encoding", if (RecordIndexSim.isLegacy(owner)) "legacy_0based_2untagged" else RecordIndexSim.ENCODING)
                 .put("session_id", owner.getString("session_id")).put("clock_id", owner.optString("clock_id"))
                 .put("format", owner.getString("format")).put("outcome", outcome)
                 .put("recording_sim", owner.optInt("recording_sim", -1))
