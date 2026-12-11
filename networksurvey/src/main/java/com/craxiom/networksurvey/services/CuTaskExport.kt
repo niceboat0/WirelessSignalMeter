@@ -20,6 +20,7 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.Charset
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,6 +86,9 @@ internal object CuTaskExport {
             var firstPosition: JSONObject? = null
             var executionData: JSONObject? = null
             val hasTaskGpx = source.files.keys.any { it.startsWith("task-data/") && it.endsWith(".gpx") }
+            val hasDtGpx = source.files.entries.any { (path, file) ->
+                file.extension == "gpx" && (!hasTaskGpx || path.startsWith("task-data/"))
+            }
             val hasTaskCqt = source.files.keys.any { it.startsWith("task-data/") && it.endsWith(".cqt.jsonl") }
             val rawFiles = source.files.filter { (path, file) -> path.startsWith("raw/") && file.extension in setOf("qmdl", "dlf") }
             check(rawFiles.isNotEmpty()) { "没有 QMDL/DLF 原始记录，无法生成 CU" }
@@ -97,6 +101,16 @@ internal object CuTaskExport {
                 }?.value
                 firstGpx?.let { file ->
                     cuGpx(file) { _, point -> if (firstPosition == null) firstPosition = point }
+                }
+                if (firstPosition == null && !hasDtGpx) {
+                    source.files["map_samples.jsonl"]?.let { file ->
+                        scanDatasetLines(file) { _, _, text ->
+                            if (firstPosition == null) {
+                                val point = JSONObject(text)
+                                if (mapSampleMatchesSim(point, sim) && validCoordinate(point)) firstPosition = point
+                            }
+                        }
+                    }
                 }
             }
             db.beginTransaction()
@@ -150,14 +164,25 @@ internal object CuTaskExport {
                             "HTTP", "WebDAV" -> if (step.optBoolean("upload")) 0x100d else 0x100b
                             else -> null
                         }
+                        val rateType = cuRateType(step.optString("protocol"), step.optBoolean("upload"))
                         val began = attempt.optLong("started_at_ms", start)
                         val ended = attempt.optLong("ended_at_ms", began).coerceAtLeast(began)
                         if (code != null) {
                             put(began, 13, le(2).putShort(code.toShort()).array())
                             put(ended, 13, le(2).putShort((code + 1).toShort()).array())
                         }
+                        val bytes = attempt.optLong("bytes", -1L)
+                        val seconds = attempt.optDouble("seconds", Double.NaN)
+                        if (rateType != null && bytes >= 0 && seconds.isFinite() && seconds > 0.0) {
+                            val bps = (bytes.toDouble() * 8.0 / seconds).toLong()
+                            put(ended, rateType, cuRatePayload(bytes, bps))
+                        }
                         put(ended, 19, JSONObject().put("schema", "wsm-test-result-1").put("task_id", task.opt("task_id"))
                             .put("attempt", attempt).toString().toByteArray(Charsets.UTF_8))
+                    }
+                    val outcome = execution.optString("outcome").ifBlank { task.optString("outcome") }
+                    if (outcome.isNotBlank() && outcome != "Running") {
+                        put(end, 13, le(2).putShort(testEndLabel(outcome).toShort()).array())
                     }
                 }
                 val encoded = metadata.toString().toByteArray(Charsets.UTF_8)
@@ -169,7 +194,9 @@ internal object CuTaskExport {
                  * available to our own replay and data-management screens. */
                 put(start, 19, testInfo)
                 put(start, 19, encoded)
-                put(end, 13, le(2).putShort(0x1019).array())
+                val recordingOutcome = task.optString("recording_outcome")
+                val logEnd = if (recordingOutcome in setOf("Failed", "Interrupted")) 0x101A else 0x1019
+                put(end, 13, le(2).putShort(logEnd.toShort()).array())
 
                 for ((path, file) in source.files) {
                     job.ensureActive()
@@ -177,6 +204,11 @@ internal object CuTaskExport {
                         path == "events.jsonl" -> scanDatasetLines(file) { _, _, text ->
                             job.ensureActive()
                             val event = JSONObject(text)
+                            standardEventCode(event)?.let { code ->
+                                val detail = sequenceOf("event_info", "eventInfo", "detail", "title")
+                                    .map { event.optString(it) }.firstOrNull(String::isNotBlank).orEmpty()
+                                put(event.optLong("time_ms", start), 12, cuEventPayload(code, detail))
+                            }
                             put(event.optLong("time_ms", start), 19, JSONObject()
                                 .put("schema", "wsm-task-event-1").put("event", event)
                                 .toString().toByteArray(Charsets.UTF_8))
@@ -202,6 +234,13 @@ internal object CuTaskExport {
                             job.ensureActive()
                             if (firstPosition == null) firstPosition = point
                             put(time, 1, gps(point))
+                        }
+                        !indoor && path == "map_samples.jsonl" && !hasDtGpx -> scanDatasetLines(file) { _, _, text ->
+                            job.ensureActive()
+                            val point = JSONObject(text)
+                            if (mapSampleMatchesSim(point, sim) && validCoordinate(point)) {
+                                put(point.optLong("time_ms", start), 1, gps(point))
+                            }
                         }
                         indoor && path.endsWith(".cqt.jsonl") && (!hasTaskCqt || path.startsWith("task-data/")) -> {
                             var floor: JSONObject? = null
@@ -400,6 +439,66 @@ internal object CuTaskExport {
               <Number></Number>
             </TestInfo>
         """.trimIndent().toByteArray(Charsets.UTF_8)
+    }
+
+    /** Standard CU throughput frame types. We emit one aggregate frame per completed attempt. */
+    private fun cuRateType(protocol: String, upload: Boolean): Int? = when (protocol) {
+        "FTP" -> if (upload) 5 else 4
+        "HTTP", "WebDAV" -> if (upload) 11 else 10
+        else -> null
+    }
+
+    private fun cuRatePayload(bytes: Long, bitsPerSecond: Long): ByteArray = le(8)
+        .putInt(bytes.coerceIn(0L, 0xffffffffL).toInt())
+        .putInt(bitsPerSecond.coerceIn(0L, 0xffffffffL).toInt())
+        .array()
+
+    /** type=12 is a 2-byte event code followed by a fixed 20-byte detail field. */
+    private fun cuEventPayload(code: Int, detail: String): ByteArray = le(22).apply {
+        putShort(code.toShort())
+        val bytes = detail.toByteArray(Charset.forName("GBK"))
+        val length = minOf(bytes.size, 20)
+        put(bytes, 0, length).put(ByteArray(20 - length))
+    }.array()
+
+    private fun testEndLabel(outcome: String): Int =
+        if (outcome == "Completed") 0x101B else 0x101C
+
+    /**
+     * Only map an explicitly supplied CU business event code. Task lifecycle
+     * events are labels (type=13), so guessing a type=12 code from their title
+     * would make compatible CU readers interpret a control marker as a business
+     * event. Unknown task events remain available in the type=19 JSON frame.
+     */
+    private fun standardEventCode(event: JSONObject): Int? {
+        val value = sequenceOf("event_code", "eventCode", "cu_event_code")
+            .mapNotNull { key -> event.opt(key).takeUnless { it == null || it == JSONObject.NULL } }
+            .firstOrNull() ?: return null
+        val code = when (value) {
+            is Number -> value.toInt()
+            else -> value.toString().trim().let { text ->
+                if (text.startsWith("0x", ignoreCase = true)) text.substring(2).toIntOrNull(16)
+                else text.toIntOrNull() ?: text.toIntOrNull(16)
+            }
+        } ?: return null
+        return code.takeIf { it in 0..0xffff }
+    }
+
+    private fun mapSampleMatchesSim(point: JSONObject, sim: Int): Boolean {
+        val slot = point.optInt("sim_slot", -1)
+        return when (sim) {
+            0 -> slot < 0
+            1 -> slot == 0
+            2 -> slot == 1
+            else -> false
+        }
+    }
+
+    private fun validCoordinate(point: JSONObject): Boolean {
+        val latitude = point.optDouble("latitude", Double.NaN)
+        val longitude = point.optDouble("longitude", Double.NaN)
+        return latitude.isFinite() && longitude.isFinite() &&
+            latitude in -90.0..90.0 && longitude in -180.0..180.0
     }
 
     internal fun frame(output: OutputStream, kind: Int, timeMs: Long, payload: ByteArray) {
