@@ -69,7 +69,7 @@ class CuTaskExportTest {
         val head = CuTaskExport.header(task(), "SM-S9370", "SM8750", false, "LTE/NR", 1, "9", null)
         assertEquals(228, head.size)
         assertEquals(0x72, head[0].toInt())
-        assertEquals("WSM", head.copyOfRange(1, 5).toString(Charsets.UTF_8).trimEnd('\u0000'))
+        assertEquals("DL", head.copyOfRange(1, 5).toString(Charsets.UTF_8).trimEnd('\u0000'))
         assertEquals(1, head[29].toInt())
         assertEquals(0, head[34].toInt())
         assertEquals(1, head[35].toInt())
@@ -92,7 +92,8 @@ class CuTaskExportTest {
                 assertEquals(2L, CuTaskExport.write(source, 1, output, "test model", "test modem"))
                 val rows = frames(output.toByteArray())
                 assertEquals(19, rows.first().kind)
-                assertEquals("CU test", JSONObject(rows.first().payload.toString(Charsets.UTF_8)).getString("name"))
+                assertTrue(rows.first().payload.toString(Charsets.UTF_8).startsWith("<TestInfo>"))
+                assertEquals("CU test", JSONObject(rows.first { it.payload.toString(Charsets.UTF_8).startsWith("{") }.payload.toString(Charsets.UTF_8)).getString("name"))
                 val raw = rows.filter { it.kind == 3 }
                 assertEquals(2, raw.size)
                 assertArrayEquals(originals[0], raw[0].payload)

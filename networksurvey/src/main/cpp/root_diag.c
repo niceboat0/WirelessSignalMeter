@@ -2430,6 +2430,56 @@ static int b193_decode_sinr(unsigned raw, int bits, double *out) {
     return 1;
 }
 
+/* Older LTE modems wrap the flat v57 measurement block in subpacket 0x19.
+ * This layout is common in CU/RCU exports (the block is 172 bytes and the
+ * two CRS SINR values live at the same content+164/+168 offsets used by the
+ * offline decoder).  The block has no calibrated RSRP field; keep the MR /
+ * B179 chain as the RSRP source and only publish the Q8.8 SINR values here. */
+static void parse_lte_b193_v57(const uint8_t *sb, int sbl, long earfcn, unsigned report) {
+    if (!sb || sbl < 164) {
+        unknown_layout(0xB193, 57, sb, sbl, "v57 block too short");
+        return;
+    }
+    double values[2] = { NA_F, NA_F };
+    int valid = 0;
+    for (int rx = 0; rx < 2; rx++) {
+        unsigned raw = rd16(sb + 156 + rx * 4);
+        if (raw == 0x8000) continue;
+        int16_t signed_raw = (int16_t)raw;
+        double value = (double)signed_raw / 256.0;
+        if (value < -40.0 || value > 60.0) continue;
+        values[rx] = value;
+        valid++;
+    }
+    layout_seen(0xB193, 57, sb, sbl);
+    if (!valid) return;
+
+    double sinr = values[0];
+    if (values[1] != NA_F && (sinr == NA_F || values[1] > sinr)) sinr = values[1];
+    int pci = (g_lte.arfcn == earfcn) ? g_lte.pci : -1;
+    struct jb j; jb_init(&j, "lte_meas");
+    jb_add(&j, ",\"src\":\"B193\",\"pci\":%d,\"earfcn\":%ld,\"cc\":0,\"is_serving\":1,\"ca_report\":%u",
+           pci, earfcn, report);
+    jb_f(&j, "sinr", sinr);
+    if (values[0] != NA_F) jb_f(&j, "sinr_rx0", values[0]);
+    if (values[1] != NA_F) jb_f(&j, "sinr_rx1", values[1]);
+    jb_add(&j, ",\"subver\":57,\"sinr_agg\":\"max_rx\"}");
+    jb_emit(&j);
+
+    /* Preserve the serving RSRP/RSRQ values already anchored by MR/B179. */
+    if (g_lte.arfcn < 0 || g_lte.arfcn == earfcn) {
+        g_lte.arfcn = earfcn;
+        g_lte.sinr = sinr;
+        g_lte.t_meas = mono_ms();
+        g_lte.t_sinr = g_lte.t_meas;
+        g_lte.sinr_rx_mask = (values[0] != NA_F ? 1 : 0) | (values[1] != NA_F ? 2 : 0);
+        g_lte.sinr_rx[0] = values[0];
+        g_lte.sinr_rx[1] = values[1];
+        snprintf(g_lte.sinr_agg, sizeof(g_lte.sinr_agg), "max_rx");
+        snprintf(g_lte.sinr_src, sizeof(g_lte.sinr_src), "B193");
+    }
+}
+
 static void parse_lte_b193(const uint8_t *b, int n) {
     if (n < 8 || b[0] != 1) { unknown_layout(0xB193, n ? b[0] : 0, b, n, "version"); return; }
     unsigned report = ++g_b193_report;
@@ -2479,6 +2529,9 @@ static void parse_lte_b193(const uint8_t *b, int n) {
             sinr_bit[0] = 864; sinr_bit[1] = 873; sinr_bit[2] = 896; sinr_bit[3] = 905;
         } else if (sv == 66) {
             parse_lte_b193_v66(sb, sbl, earfcn, report);
+            continue;
+        } else if (sv == 57) {
+            parse_lte_b193_v57(sb, sbl, earfcn, report);
             continue;
         }
         if (!csz) {

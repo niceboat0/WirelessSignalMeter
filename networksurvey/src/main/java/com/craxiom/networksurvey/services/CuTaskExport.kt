@@ -83,6 +83,7 @@ internal object CuTaskExport {
             var network = ""
             var operator = 0
             var firstPosition: JSONObject? = null
+            var executionData: JSONObject? = null
             val hasTaskGpx = source.files.keys.any { it.startsWith("task-data/") && it.endsWith(".gpx") }
             val hasTaskCqt = source.files.keys.any { it.startsWith("task-data/") && it.endsWith(".cqt.jsonl") }
             val rawFiles = source.files.filter { (path, file) -> path.startsWith("raw/") && file.extension in setOf("qmdl", "dlf") }
@@ -123,6 +124,7 @@ internal object CuTaskExport {
                     .put("identity_fields", "not collected").put("cu_version", "7.2")
                 source.files["execution.json"]?.let { file ->
                     val execution = JSONObject(file.readText())
+                    executionData = execution
                     metadata.put("execution", JSONObject(execution.toString()).apply { remove("attempts") })
                     val steps = execution.optJSONObject("plan")?.optJSONArray("steps")
                     val types = (0 until (steps?.length() ?: 0)).mapNotNull { n -> steps?.optJSONObject(n) }
@@ -149,6 +151,12 @@ internal object CuTaskExport {
                 }
                 val encoded = metadata.toString().toByteArray(Charsets.UTF_8)
                 check(encoded.size <= 65535) { "任务信息超过 CU 单帧上限，请减少测试项目后重试" }
+                val testInfo = testInfoXml(task, executionData, model, indoor, firstPosition)
+                check(testInfo.size <= 65535) { "CU 测试信息超过单帧上限，请减少测试项目后重试" }
+                /* CU/RCU tools recognize the standard XML TestInfo event. Keep the
+                 * WSM JSON immediately after it so task-specific fields remain
+                 * available to our own replay and data-management screens. */
+                put(start, 19, testInfo)
                 put(start, 19, encoded)
                 put(end, 13, le(2).putShort(0x1019).array())
 
@@ -325,7 +333,10 @@ internal object CuTaskExport {
     internal fun header(task: JSONObject, model: String, baseband: String, indoor: Boolean,
                         network: String, operator: Int, services: String, position: JSONObject?): ByteArray {
         val data = le(228).put(0x72)
-        fixed(data, "WSM", 4); fixed(data, "WSM${BuildConfig.VERSION_NAME}", 8)
+        /* CU V7.2 readers dispatch on the standard DL vendor tag. The WSM
+         * version stays in the device field, which is the field shown by
+         * compatible road-test tools and is still bounded to eight bytes. */
+        fixed(data, "DL", 4); fixed(data, "WSM${BuildConfig.VERSION_NAME}", 8)
         time(data, task.getLong("started_at"))
         data.putFloat(position?.optDouble("longitude")?.toFloat() ?: 0f)
             .putFloat(position?.optDouble("latitude")?.toFloat() ?: 0f).put((if (indoor) 2 else 1).toByte())
@@ -337,6 +348,47 @@ internal object CuTaskExport {
         data.put(ByteArray(80))
         check(data.position() == 228)
         return data.array()
+    }
+
+    private fun testInfoXml(task: JSONObject, execution: JSONObject?, model: String,
+                            indoor: Boolean, position: JSONObject?): ByteArray {
+        fun esc(value: String): String = value
+            .replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace("\"", "&quot;")
+            .replace("'", "&apos;")
+            .filter { it == '\n' || it == '\r' || it == '\t' || it >= ' ' }
+        val plan = execution?.optJSONObject("plan")
+        val taskId = task.optString("task_id").ifBlank { "wsm" }
+        val planId = execution?.optString("plan_id")?.takeIf { it.isNotBlank() }
+            ?: execution?.optJSONObject("plan")?.optString("id")?.takeIf { it.isNotBlank() }
+            ?: "-9999"
+        val name = task.optString("name").ifBlank { "WirelessSignalMeter" }
+        val planName = plan?.optString("name")?.takeIf { it.isNotBlank() } ?: name
+        val longitude = position?.optDouble("longitude")?.takeIf { it.isFinite() }?.toString() ?: "0"
+        val latitude = position?.optDouble("latitude")?.takeIf { it.isFinite() }?.toString() ?: "0"
+        val testType = if (indoor) 1 else 0
+        return """
+            <TestInfo>
+              <DeviceID>{${esc(taskId)}}</DeviceID>
+              <Vendor>0</Vendor>
+              <DeviceType>2</DeviceType>
+              <DeviceModel>${esc(model.ifBlank { Build.MODEL })}</DeviceModel>
+              <TestPlanID>${esc(planId)}</TestPlanID>
+              <TestPlanName>${esc(planName)}</TestPlanName>
+              <TestType>$testType</TestType>
+              <TestLevel>-9999</TestLevel>
+              <Testscenario>-9999</Testscenario>
+              <Address>WirelessSignalMeter</Address>
+              <SecondAddress>Null</SecondAddress>
+              <Longitude>${esc(longitude)}</Longitude>
+              <Latitude>${esc(latitude)}</Latitude>
+              <TestPoint>0</TestPoint>
+              <Tester>WirelessSignalMeter</Tester>
+              <MOT>-9999</MOT>
+              <MOT_GUID>Null</MOT_GUID>
+              <Number></Number>
+            </TestInfo>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
     }
 
     internal fun frame(output: OutputStream, kind: Int, timeMs: Long, payload: ByteArray) {
