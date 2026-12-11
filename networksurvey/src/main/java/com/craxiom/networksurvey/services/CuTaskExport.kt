@@ -88,6 +88,17 @@ internal object CuTaskExport {
             val hasTaskCqt = source.files.keys.any { it.startsWith("task-data/") && it.endsWith(".cqt.jsonl") }
             val rawFiles = source.files.filter { (path, file) -> path.startsWith("raw/") && file.extension in setOf("qmdl", "dlf") }
             check(rawFiles.isNotEmpty()) { "没有 QMDL/DLF 原始记录，无法生成 CU" }
+            /* TestInfo is emitted before the frame scan below. Resolve the first
+             * valid DT position up front so the standard XML carries the same
+             * origin as the 228-byte CU header. */
+            if (!indoor) {
+                val firstGpx = source.files.entries.firstOrNull { (path, file) ->
+                    file.extension == "gpx" && (!hasTaskGpx || path.startsWith("task-data/"))
+                }?.value
+                firstGpx?.let { file ->
+                    cuGpx(file) { _, point -> if (firstPosition == null) firstPosition = point }
+                }
+            }
             db.beginTransaction()
             try {
                 val indexedDirectories = rawFiles.values.mapNotNull(File::getParentFile).distinct()
