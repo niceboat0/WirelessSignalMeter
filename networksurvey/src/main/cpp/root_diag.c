@@ -226,7 +226,16 @@ static uint16_t k_neighbor_probe_codes[] = { 0xB119, 0xB123, 0xB96D, 0xB96E, 0xB
 #define N_NEIGHBOR_PROBES ((int)(sizeof(k_neighbor_probe_codes) / sizeof(k_neighbor_probe_codes[0])))
 
 static uint16_t g_codes[N_DEFAULT];
-static const int g_proc = 0; /* DIAG_PROC_MSM */
+/* Qualcomm devices expose the modem DCI path as the MDM/DC channel.  Older
+ * builds happened to route signal logs through the MSM/APSS channel, but on
+ * Xiaomi firmware that channel can register successfully while never
+ * delivering a modem frame.  Start with MDM and retain a runtime MSM fallback
+ * for devices whose vendor library only exposes the APSS route. */
+static atomic_int g_proc = ATOMIC_VAR_INIT(1); /* DIAG_PROC_MDM */
+
+static const char *diag_proc_name(int proc) {
+    return proc == 1 ? "mdm" : proc == 0 ? "msm" : "other";
+}
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t g_stop;
@@ -282,6 +291,12 @@ static struct code_stat g_stats[MAX_CODES];
 static int g_nstats;
 static unsigned long g_total_pkts;
 static atomic_ulong g_dci_callbacks, g_dci_bad_frames;
+/* Some Qualcomm builds expose a legacy callback path in addition to DCI.  A
+ * few Xiaomi vendor images accept the DCI client and masks but never deliver
+ * DCI callbacks; keep this path as a compatibility fallback. */
+static atomic_ulong g_legacy_callbacks, g_legacy_bytes, g_legacy_records;
+static atomic_ulong g_legacy_bad_frames, g_legacy_events;
+static atomic_int g_legacy_dispatch = ATOMIC_VAR_INIT(0);
 /* The DCI extended header names the primary/secondary modem subscription,
    not an Android card slot. Android resolves the slots through UIM. */
 static int g_sim_tags;             /* the extended header was granted */
@@ -6730,6 +6745,7 @@ static void handle_record(const uint8_t *rec, int len, int sim) {
 }
 
 /* DCI log callback (libdiag read thread). One or more log records per call. */
+/* DCI log callback (libdiag read thread). One or more log records per call. */
 static void on_log(unsigned char *ptr, int len) {
     atomic_fetch_add_explicit(&g_dci_callbacks, 1, memory_order_relaxed);
     if (!ptr || len < 12) {
@@ -6775,6 +6791,58 @@ static void on_log(unsigned char *ptr, int len) {
         }
     }
     if (parsed < 0) atomic_fetch_add_explicit(&g_dci_bad_frames, 1, memory_order_relaxed);
+}
+
+static void on_event(unsigned char *data, int len);
+
+static int legacy_feed(unsigned char *ptr, int len) {
+    unsigned long before_pkts = g_total_pkts;
+    unsigned long bad_before = atomic_load_explicit(&g_dci_bad_frames, memory_order_relaxed);
+    on_log(ptr, len);
+    unsigned long bad_after = atomic_load_explicit(&g_dci_bad_frames, memory_order_relaxed);
+    atomic_fetch_sub_explicit(&g_dci_callbacks, 1, memory_order_relaxed);
+    if (bad_after > bad_before) {
+        unsigned long delta = bad_after - bad_before;
+        atomic_fetch_sub_explicit(&g_dci_bad_frames, delta, memory_order_relaxed);
+        atomic_fetch_add_explicit(&g_legacy_bad_frames, delta, memory_order_relaxed);
+    }
+    return (int)(g_total_pkts - before_pkts);
+}
+
+/* Legacy callback payloads vary between libdiag revisions: some contain the
+ * DCI record directly, others prepend a small 0x98 envelope. Try the payload
+ * as-is first, then only scan a handful of aligned offsets for a valid record
+ * header. This keeps malformed vendor traffic out of the decoder. */
+static void on_legacy_log(unsigned char *ptr, int len) {
+    atomic_fetch_add_explicit(&g_legacy_callbacks, 1, memory_order_relaxed);
+    if (!ptr || len <= 0) {
+        atomic_fetch_add_explicit(&g_legacy_bad_frames, 1, memory_order_relaxed);
+        return;
+    }
+    atomic_fetch_add_explicit(&g_legacy_bytes, (unsigned long)len, memory_order_relaxed);
+    if (atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed) > 0) return;
+    int expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&g_legacy_dispatch, &expected, 1,
+                                                  memory_order_acquire, memory_order_relaxed)) return;
+    int records = legacy_feed(ptr, len);
+    if (!records) {
+        int limit = len < 32 ? len : 32;
+        for (int off = 1; off < limit; off++) {
+            if (len - off < 12) break;
+            unsigned size = (unsigned)ptr[off] | ((unsigned)ptr[off + 1] << 8);
+            if (size < 12 || size > (unsigned)(len - off)) continue;
+            if ((ptr[off + 2] & 0xF0) != 0xB0 && ptr[off + 2] != 0x15) continue;
+            records = legacy_feed(ptr + off, len - off);
+            if (records) break;
+        }
+    }
+    if (records) atomic_fetch_add_explicit(&g_legacy_records, (unsigned long)records, memory_order_relaxed);
+    atomic_store_explicit(&g_legacy_dispatch, 0, memory_order_release);
+}
+
+static void on_legacy_event(unsigned char *ptr, int len) {
+    atomic_fetch_add_explicit(&g_legacy_events, 1, memory_order_relaxed);
+    on_event(ptr, len);
 }
 static void on_event(unsigned char *data, int len) {
     atomic_fetch_add_explicit(&g_event_callbacks, 1, memory_order_relaxed);
@@ -6907,7 +6975,25 @@ static struct dci_mask_result g_base_mask, g_details_mask, g_nr_bootstrap_mask;
 static int g_dci_init_rc = -1, g_dci_init_errno;
 static int g_dci_setver_rc = -1;   /* diag_dci_set_version(1) result: -1 not queried */
 static int g_dci_client_rc = -1, g_dci_support_rc = -1, g_dci_stream_rc = -1, g_dci_stream_per_client;
+static int g_dci_signal_data_rc = -1, g_dci_signal_data_signal = -1;
+static atomic_ulong g_dci_signal_data_notifications;
+static int g_legacy_callback_rc = -1, g_legacy_switch_rc = -1;
+static atomic_int g_legacy_callback_registered = ATOMIC_VAR_INIT(0);
 static int g_dci_client_id = -1, g_dci_support_mask = -1;
+static atomic_int g_dci_use_dev_node = ATOMIC_VAR_INIT(-1);
+static atomic_int g_dci_realtime_vote_rc = ATOMIC_VAR_INIT(-1);
+static atomic_int g_dci_realtime_status_rc = ATOMIC_VAR_INIT(-1);
+static atomic_int g_dci_realtime_status = ATOMIC_VAR_INIT(-1);
+static atomic_int g_diag_device_present = ATOMIC_VAR_INIT(-1);
+static atomic_int g_diag_device_access_rc = ATOMIC_VAR_INIT(-1);
+static atomic_int g_diag_device_access_errno = ATOMIC_VAR_INIT(0);
+static atomic_int g_diag_device_mode = ATOMIC_VAR_INIT(-1);
+static atomic_int g_diag_device_uid = ATOMIC_VAR_INIT(-1);
+static atomic_int g_diag_device_gid = ATOMIC_VAR_INIT(-1);
+static atomic_int g_collector_uid = ATOMIC_VAR_INIT(-1);
+static atomic_int g_collector_euid = ATOMIC_VAR_INIT(-1);
+static atomic_int g_collector_gid = ATOMIC_VAR_INIT(-1);
+static atomic_int g_collector_egid = ATOMIC_VAR_INIT(-1);
 static int g_diag_lifecycle_rc = -999;
 static int g_dci_reregister_rc = -999;
 static unsigned g_dci_client_generation;
@@ -6972,12 +7058,23 @@ static void dci_health_status_locked(struct jb *j, int64_t now) {
 static void emit_status_locked(const char *state, int rc) {
     struct jb j; jb_init(&j, "status");
     int64_t now = mono_ms();
-    jb_add(&j, ",\"collector_revision\":\"20261205-dual-sim-measurements-v2\"");
+    jb_add(&j, ",\"collector_revision\":\"20261211-legacy-diag-fallback-v1\"");
     jb_add(&j, ",\"state\":\"%s\",\"rc\":%d,\"uptime_s\":%lld,\"pkts\":%lu",
            state, rc, (long long)((mono_ms() - g_start_mono) / 1000), g_total_pkts);
     jb_add(&j, ",\"dci_callbacks\":%lu,\"dci_bad_frames\":%lu",
            atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed),
            atomic_load_explicit(&g_dci_bad_frames, memory_order_relaxed));
+    if (g_legacy_callback_rc != -1) {
+        jb_add(&j, ",\"legacy_callback_rc\":%d,\"legacy_switch_rc\":%d"
+                  ",\"legacy_callbacks\":%lu,\"legacy_bytes\":%lu,\"legacy_records\":%lu"
+                  ",\"legacy_bad_frames\":%lu,\"legacy_events\":%lu",
+               g_legacy_callback_rc, g_legacy_switch_rc,
+               atomic_load_explicit(&g_legacy_callbacks, memory_order_relaxed),
+               atomic_load_explicit(&g_legacy_bytes, memory_order_relaxed),
+               atomic_load_explicit(&g_legacy_records, memory_order_relaxed),
+               atomic_load_explicit(&g_legacy_bad_frames, memory_order_relaxed),
+               atomic_load_explicit(&g_legacy_events, memory_order_relaxed));
+    }
     jb_add(&j, ",\"output_write_ms\":%lld,\"output_write_max_ms\":%lld,\"output_write_over_16ms\":%lu",
            (long long)g_output_write_ms, (long long)g_output_write_max_ms, g_output_slow_writes);
     if (g_dci_init_rc >= 0) jb_i(&j, "dci_init_rc", g_dci_init_rc);
@@ -6987,8 +7084,41 @@ static void emit_status_locked(const char *state, int rc) {
     jb_i(&j, "dci_client_generation", (int)g_dci_client_generation);
     if (g_dci_client_rc >= 0) jb_i(&j, "dci_client_rc", g_dci_client_rc);
     if (g_dci_client_id >= 0) jb_i(&j, "dci_client_id", g_dci_client_id);
+    int use_dev_node = atomic_load(&g_dci_use_dev_node);
+    if (use_dev_node >= 0) jb_i(&j, "dci_use_dev_node", use_dev_node);
+    int device_present = atomic_load(&g_diag_device_present);
+    if (device_present >= 0) {
+        jb_add(&j, ",\"diag_device_present\":%d,\"diag_device_access_rc\":%d,\"diag_device_access_errno\":%d",
+               device_present, atomic_load(&g_diag_device_access_rc),
+               atomic_load(&g_diag_device_access_errno));
+        int mode = atomic_load(&g_diag_device_mode);
+        int uid = atomic_load(&g_diag_device_uid);
+        int gid = atomic_load(&g_diag_device_gid);
+        if (mode >= 0) jb_i(&j, "diag_device_mode", mode);
+        if (uid >= 0) jb_i(&j, "diag_device_uid", uid);
+        if (gid >= 0) jb_i(&j, "diag_device_gid", gid);
+    }
+    int collector_uid = atomic_load(&g_collector_uid);
+    if (collector_uid >= 0) {
+        jb_add(&j, ",\"collector_uid\":%d,\"collector_euid\":%d,\"collector_gid\":%d,\"collector_egid\":%d",
+               collector_uid, atomic_load(&g_collector_euid), atomic_load(&g_collector_gid),
+               atomic_load(&g_collector_egid));
+    }
+    int realtime_vote_rc = atomic_load(&g_dci_realtime_vote_rc);
+    if (realtime_vote_rc != -1) {
+        jb_add(&j, ",\"dci_realtime_vote_rc\":%d,\"dci_realtime_status_rc\":%d,\"dci_realtime_status\":%d",
+               realtime_vote_rc, atomic_load(&g_dci_realtime_status_rc),
+               atomic_load(&g_dci_realtime_status));
+    }
+    jb_add(&j, ",\"dci_proc\":%d,\"dci_proc_name\":\"%s\"",
+           atomic_load(&g_proc), diag_proc_name(atomic_load(&g_proc)));
     if (g_dci_support_rc >= 0) jb_i(&j, "dci_support_rc", g_dci_support_rc);
     if (g_dci_support_mask >= 0) jb_i(&j, "dci_support_mask", g_dci_support_mask);
+    if (g_dci_signal_data_rc != -1) {
+        jb_add(&j, ",\"dci_signal_data_rc\":%d,\"dci_signal_data_signal\":%d,\"dci_signal_data_notifications\":%lu",
+               g_dci_signal_data_rc, g_dci_signal_data_signal,
+               atomic_load_explicit(&g_dci_signal_data_notifications, memory_order_relaxed));
+    }
     jb_add(&j, ",\"dci_notify_rc\":%d,\"dci_channel\":\"%s\",\"dci_channel_notices\":%lu"
                ",\"dci_channel_opens\":%lu,\"dci_channel_closes\":%lu,\"dci_notice_overflows\":%lu",
            g_dci_notice_rc, dci_channel_name(atomic_load(&g_dci_channel)), g_dci_notices,
@@ -7118,6 +7248,15 @@ typedef int (*fn_event_cfg)(int, int, int *, int);
 typedef int (*fn_support)(int, uint16_t *);
 typedef int (*fn_set_version)(int, int);
 typedef int (*fn_health)(int, struct diag_dci_health *, int);
+typedef int (*fn_vote_real_time)(int, int);
+typedef int (*fn_get_real_time_status)(int *);
+typedef int (*fn_reg_legacy_callback)(void (*)(unsigned char *, int), void (*)(unsigned char *, int));
+typedef int (*fn_switch_logging)(int, void (*)(int));
+/* Some vendor libdiag builds require a separate signal-data registration to
+ * wake the DCI read path when /dev/diag is used directly.  It is deliberately
+ * resolved dynamically because older builds do not export these symbols. */
+typedef int (*fn_reg_signal_data)(int, int);
+typedef int (*fn_dereg_signal_data)(int);
 #define DCI_OK 1001
 
 static void *g_lib;
@@ -7126,6 +7265,26 @@ static fn_set_version p_setver;
 static fn_reg_stream p_stream; static fn_reg_stream_proc p_stream_proc; static fn_log_cfg p_logcfg;
 static fn_event_cfg p_eventcfg; static fn_support p_support;
 static fn_health p_health;
+static fn_vote_real_time p_vote_real_time;
+static fn_get_real_time_status p_get_real_time_status;
+static fn_reg_legacy_callback p_reg_legacy_callback;
+static fn_switch_logging p_switch_logging;
+static fn_reg_signal_data p_reg_signal_data;
+static fn_dereg_signal_data p_dereg_signal_data;
+static int *p_use_dev_node;
+
+static void legacy_enable(const char *phase) {
+    if (!p_reg_legacy_callback || atomic_exchange_explicit(&g_legacy_callback_registered, 1,
+                                                             memory_order_acq_rel)) return;
+    /* The Qualcomm API is void-returning; reaching the return means the
+     * callback pointers were accepted by libdiag. */
+    p_reg_legacy_callback(on_legacy_log, on_legacy_event);
+    g_legacy_callback_rc = 0;
+    if (p_switch_logging) g_legacy_switch_rc = p_switch_logging(1, NULL);
+    elog("%s legacy diag_register_callback -> %d; diag_switch_logging(1) -> %d",
+         phase, g_legacy_callback_rc, g_legacy_switch_rc);
+}
+
 static int g_client = -1, g_inited, g_enabled_count, g_neighbor_probes_enabled;
 static const int k_event_codes[] = {
     417, 418, 557, 558,
@@ -7147,6 +7306,11 @@ static void dci_channel_signal(int signo, siginfo_t *info, void *context) {
         if (notice & (DIAG_DCI_STATUS_OPEN | DIAG_DCI_STATUS_CLOSED)) {
             if (write(g_dci_notice_pipe[1], &notice, sizeof notice) != sizeof notice)
                 atomic_store_explicit(&g_dci_notice_overflow, 1, memory_order_relaxed);
+        } else {
+            /* Data-arrival notifications share the registered signal with
+             * the modem channel notices on older libdiag builds.  Keep a
+             * counter here; callbacks still run in libdiag's worker thread. */
+            atomic_fetch_add_explicit(&g_dci_signal_data_notifications, 1, memory_order_relaxed);
         }
     }
     errno = saved;
@@ -7167,6 +7331,36 @@ static void dci_start_notifications(void) {
         return;
     }
     g_dci_notice_rc = 0;
+}
+
+/* Ask this DCI client for real-time delivery and record the modem-side state. */
+static void dci_vote_for_realtime(int client, int enable, const char *phase) {
+    int vote_rc = p_vote_real_time ? p_vote_real_time(client, enable) : -2;
+    int status = -1;
+    int status_rc = p_get_real_time_status ? p_get_real_time_status(&status) : -2;
+    atomic_store(&g_dci_realtime_vote_rc, vote_rc);
+    atomic_store(&g_dci_realtime_status_rc, status_rc);
+    atomic_store(&g_dci_realtime_status, status_rc == DCI_OK ? status : -1);
+    elog("%s diag_dci_vote_real_time(client=%d, vote=%d) -> %d; status -> rc=%d value=%d",
+         phase, client, enable, vote_rc, status_rc, status_rc == DCI_OK ? status : -1);
+}
+
+/* Register the data-arrival signal used by direct /dev/diag transports.
+ * Qualcomm's vendor library returns DCI_OK even when the registration is a
+ * no-op, so keep the result in diagnostics and continue if the optional API
+ * is absent. */
+static void dci_register_signal_data(int client, const char *phase) {
+    int rc = p_reg_signal_data ? p_reg_signal_data(client, SIGCONT) : -2;
+    g_dci_signal_data_rc = rc;
+    g_dci_signal_data_signal = p_reg_signal_data ? SIGCONT : -1;
+    elog("%s diag_register_dci_signal_data(client=%d, signal=%d) -> %d",
+         phase, client, p_reg_signal_data ? SIGCONT : -1, rc);
+}
+
+static void dci_deregister_signal_data(int client, const char *phase) {
+    if (!p_dereg_signal_data || client < 0) return;
+    int rc = p_dereg_signal_data(client);
+    elog("%s diag_deregister_dci_signal_data(client=%d) -> %d", phase, client, rc);
 }
 
 static pthread_mutex_t g_health_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -7385,6 +7579,32 @@ static int diag_router_lifecycle_reset(void) {
 }
 
 static int dci_start(void) {
+    struct stat diag_stat;
+    errno = 0;
+    int stat_rc = stat("/dev/diag", &diag_stat);
+    int stat_errno = stat_rc == 0 ? 0 : errno;
+    int access_errno = 0;
+    int access_rc = -1;
+    if (stat_rc == 0) {
+        errno = 0;
+        access_rc = access("/dev/diag", R_OK | W_OK);
+        access_errno = access_rc == 0 ? 0 : errno;
+    }
+    atomic_store(&g_diag_device_present, stat_rc == 0 ? 1 : 0);
+    atomic_store(&g_diag_device_access_rc, access_rc);
+    atomic_store(&g_diag_device_access_errno, stat_rc == 0 ? access_errno : stat_errno);
+    atomic_store(&g_diag_device_mode, stat_rc == 0 ? (int)(diag_stat.st_mode & 07777) : -1);
+    atomic_store(&g_diag_device_uid, stat_rc == 0 ? (int)diag_stat.st_uid : -1);
+    atomic_store(&g_diag_device_gid, stat_rc == 0 ? (int)diag_stat.st_gid : -1);
+    atomic_store(&g_collector_uid, (int)getuid());
+    atomic_store(&g_collector_euid, (int)geteuid());
+    atomic_store(&g_collector_gid, (int)getgid());
+    atomic_store(&g_collector_egid, (int)getegid());
+    elog("collector identity uid=%d euid=%d gid=%d egid=%d; /dev/diag present=%d access=%d errno=%d mode=%04o uid=%d gid=%d",
+         (int)getuid(), (int)geteuid(), (int)getgid(), (int)getegid(), stat_rc == 0,
+         access_rc, access_rc == 0 ? stat_errno : access_errno,
+         stat_rc == 0 ? (unsigned)(diag_stat.st_mode & 07777) : 0,
+         stat_rc == 0 ? (int)diag_stat.st_uid : -1, stat_rc == 0 ? (int)diag_stat.st_gid : -1);
     dci_start_notifications();
     const char *paths[] = { "/vendor/lib64/libdiag.so", "libdiag.so", "/system/vendor/lib64/libdiag.so", NULL };
     g_diag_lifecycle_rc = diag_router_lifecycle_reset();
@@ -7406,6 +7626,13 @@ static int dci_start(void) {
     p_support = (fn_support)dlsym(g_lib, "diag_get_dci_support_list_proc");
     p_setver = (fn_set_version)dlsym(g_lib, "diag_dci_set_version");
     p_health = (fn_health)dlsym(g_lib, "diag_get_health_stats_proc");
+    p_vote_real_time = (fn_vote_real_time)dlsym(g_lib, "diag_dci_vote_real_time");
+    p_get_real_time_status = (fn_get_real_time_status)dlsym(g_lib, "diag_dci_get_real_time_status");
+    p_reg_legacy_callback = (fn_reg_legacy_callback)dlsym(g_lib, "diag_register_callback");
+    p_switch_logging = (fn_switch_logging)dlsym(g_lib, "diag_switch_logging");
+    p_reg_signal_data = (fn_reg_signal_data)dlsym(g_lib, "diag_register_dci_signal_data");
+    p_dereg_signal_data = (fn_dereg_signal_data)dlsym(g_lib, "diag_deregister_dci_signal_data");
+    p_use_dev_node = (int *)dlsym(g_lib, "diag_use_dev_node");
     g_health.available = p_health != NULL;
     if (!p_init || !p_deinit || !p_reg || !p_rel || !p_logcfg || (!p_stream && !p_stream_proc)) { elog("required libdiag symbols missing"); return 3; }
     errno = 0;
@@ -7416,13 +7643,35 @@ static int dci_start(void) {
         return 4;
     }
     g_inited = 1;
-    elog("Diag_LSM_Init ok");
+    legacy_enable("startup");
+    int use_dev_node = p_use_dev_node ? *p_use_dev_node : -1;
+    atomic_store(&g_dci_use_dev_node, use_dev_node);
+    elog("Diag_LSM_Init ok; transport=%s", use_dev_node == 1 ? "/dev/diag" :
+         use_dev_node == 0 ? "abstract socket" : "unknown");
     int sigtype = SIGCONT; uint16_t list = 0xFFFF; int cid = -1;
-    int r = g_dci_client_rc = p_reg(&cid, &list, g_proc, &sigtype);
-    elog("diag_register_dci_client -> %d client=%d", r, cid);
+    int proc = atomic_load(&g_proc);
+    int r = g_dci_client_rc = p_reg(&cid, &list, proc, &sigtype);
+    elog("diag_register_dci_client(proc=%d/%s) -> %d client=%d", proc, diag_proc_name(proc), r, cid);
+    /* Some vendor libraries expose only the APSS route.  Keep the MDM-first
+     * policy, but do not fail startup when that older ABI rejects proc=1. */
+    if (r != DCI_OK) {
+        int fallback = proc == 1 ? 0 : 1;
+        cid = -1;
+        list = 0xFFFF;
+        int fallback_rc = p_reg(&cid, &list, fallback, &sigtype);
+        elog("diag_register_dci_client fallback(proc=%d/%s) -> %d client=%d",
+             fallback, diag_proc_name(fallback), fallback_rc, cid);
+        if (fallback_rc == DCI_OK) {
+            proc = fallback;
+            r = fallback_rc;
+            atomic_store(&g_proc, proc);
+            g_dci_client_rc = r;
+        }
+    }
     if (r != DCI_OK) return 5;
     g_client = cid;
     g_dci_client_id = cid;
+    dci_vote_for_realtime(cid, 1, "startup");
     /* The extended header names each log's subscription (dual SIM). Older
        routers/libdiag refuse it; the collector then stays single-stream. */
     if (p_setver) {
@@ -7434,7 +7683,7 @@ static int dci_start(void) {
     }
     if (p_support) {
         uint16_t support = 0;
-        int rc = g_dci_support_rc = p_support(g_proc, &support);
+        int rc = g_dci_support_rc = p_support(proc, &support);
         if (rc == DCI_OK) {
             g_dci_support_mask = support;
             elog("dci support list -> %d mask=0x%04x", rc, support);
@@ -7445,6 +7694,7 @@ static int dci_start(void) {
     r = g_dci_stream_rc = p_stream_proc ? p_stream_proc(cid, on_log, on_event) : p_stream(on_log, on_event);
     elog("register dci stream -> %d", r);
     if (r != DCI_OK) return 6;
+    dci_register_signal_data(cid, "startup");
     g_enabled_count = N_LIVE_BASE;
     if (!dci_enable_logs(g_codes, N_LIVE_BASE, &g_base_mask)) return 6;
     return 0;
@@ -7502,7 +7752,8 @@ static void dci_resubscribe_open(void) {
     unsigned generation = atomic_load(&g_dci_channel_generation);
     if (g_stop || atomic_load(&g_dci_channel) != DIAG_CHANNEL_OPEN) return;
     uint16_t support = 0;
-    int support_rc = p_support ? p_support(g_proc, &support) : -2;
+    int proc = atomic_load(&g_proc);
+    int support_rc = p_support ? p_support(proc, &support) : -2;
     int stream_rc = -2, accepted = 0;
     if (!g_stop && generation == atomic_load(&g_dci_channel_generation)) {
         stream_rc = p_stream_proc ? p_stream_proc(g_client, on_log, on_event) : p_stream(on_log, on_event);
@@ -7548,9 +7799,16 @@ static int dci_reregister_client(void) {
     if (g_stop) goto done;
     if (g_client >= 0) {
         int id = g_client;
+        dci_vote_for_realtime(id, 0, "recovery release");
+        dci_deregister_signal_data(id, "recovery release");
         int released = p_rel(&id);
         elog("recovery: diag_release_dci_client -> %d", released);
-        if (released != DCI_OK) { rc = released; goto done; }
+        if (released != DCI_OK) {
+            dci_vote_for_realtime(g_client, 1, "recovery release rollback");
+            dci_register_signal_data(g_client, "recovery release rollback");
+            rc = released;
+            goto done;
+        }
         g_client = -1;
     }
     pthread_mutex_lock(&g_mu);
@@ -7561,14 +7819,30 @@ static int dci_reregister_client(void) {
     g_dci_setver_rc = g_dci_stream_rc = -2;
     pthread_mutex_unlock(&g_mu);
     int sigtype = SIGCONT; uint16_t list = 0xFFFF; int cid = -1;
-    rc = p_reg(&cid, &list, g_proc, &sigtype);
-    elog("recovery: diag_register_dci_client -> %d client=%d", rc, cid);
+    /* A silent client is usually on the wrong processor route.  Alternate
+     * MDM/MSM on each rebuild so a device-specific route can recover without
+     * restarting the collector or changing the mask parser. */
+    int current_proc = atomic_load(&g_proc);
+    int target_proc = current_proc == 1 ? 0 : 1;
+    rc = p_reg(&cid, &list, target_proc, &sigtype);
+    elog("recovery: diag_register_dci_client(proc=%d/%s) -> %d client=%d",
+         target_proc, diag_proc_name(target_proc), rc, cid);
+    if (rc != DCI_OK) {
+        cid = -1;
+        list = 0xFFFF;
+        rc = p_reg(&cid, &list, current_proc, &sigtype);
+        elog("recovery: diag_register_dci_client fallback(proc=%d/%s) -> %d client=%d",
+             current_proc, diag_proc_name(current_proc), rc, cid);
+        target_proc = current_proc;
+    }
     pthread_mutex_lock(&g_mu);
     g_dci_client_rc = rc;
     pthread_mutex_unlock(&g_mu);
     if (rc != DCI_OK) goto done;
     if (cid < 0) { rc = -EINVAL; goto done; }
+    atomic_store(&g_proc, target_proc);
     g_client = cid;
+    dci_vote_for_realtime(cid, 1, "recovery register");
     pthread_mutex_lock(&g_mu);
     g_dci_client_id = cid;
     pthread_mutex_unlock(&g_mu);
@@ -7585,6 +7859,7 @@ static int dci_reregister_client(void) {
     g_dci_stream_rc = rc;
     pthread_mutex_unlock(&g_mu);
     elog("recovery: register dci stream -> %d", rc);
+    if (rc == DCI_OK) dci_register_signal_data(cid, "recovery");
 done:
     pthread_mutex_unlock(&g_dci_client_mu);
     return rc;
@@ -7669,7 +7944,14 @@ static void dci_stop(void) {
         elog("diag_log_stream_config(DISABLE) -> %d", r);
         g_enabled_count = 0;
     }
-    if (g_client >= 0 && p_rel) { int id = g_client; int r = p_rel(&id); elog("diag_release_dci_client -> %d", r); g_client = -1; }
+    if (g_client >= 0 && p_rel) {
+        int id = g_client;
+        dci_vote_for_realtime(id, 0, "shutdown");
+        dci_deregister_signal_data(id, "shutdown");
+        int r = p_rel(&id);
+        elog("diag_release_dci_client -> %d", r);
+        g_client = -1;
+    }
     if (g_inited && p_deinit) { boolean ok = p_deinit(); elog("Diag_LSM_DeInit -> %d", (int)ok); g_inited = 0; }
 }
 

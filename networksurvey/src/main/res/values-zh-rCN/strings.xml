@@ -802,6 +802,7 @@
     <string name="diag_router_restart_explanation">以 root 对本机 diag-router 服务执行 setprop ctl.restart。此操作原先属于 DIAG 自动恢复，现在只能手动执行。DIAG 长时间无数据时使用；通过 USB DIAG 连接的电脑工具（QXDM）会断开。</string>
     <string name="diag_router_restart_confirm">重启</string>
     <string name="diag_router_restart_ok">已重启 %1$s。</string>
+    <string name="diag_router_restart_direct_device">本机使用 /dev/diag 直连，没有需要重启的 diag-router 服务；请直接重试采集。</string>
     <string name="diag_router_restart_no_service">本机没有 diag-router 服务，未执行重启。</string>
     <string name="diag_router_restart_no_root">没有 root 或 root 被拒绝。</string>
     <string name="diag_router_restart_failed">重启失败。</string>

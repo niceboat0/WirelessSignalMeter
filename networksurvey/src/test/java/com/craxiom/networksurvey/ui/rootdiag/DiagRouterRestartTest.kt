@@ -20,6 +20,10 @@ class DiagRouterRestartTest {
             DiagRouterRestart.Outcome.Restarted("vendor.diag-router", "running"),
             DiagRouterRestart.parse("uid=0\nservice=vendor.diag-router\nrc=0\nstate=running\n", 0),
         )
+        assertEquals(
+            DiagRouterRestart.Outcome.DirectDevice,
+            DiagRouterRestart.parse("uid=0\ntransport=devnode\nservice=none\n", 0),
+        )
         assertEquals(DiagRouterRestart.Outcome.NoService, DiagRouterRestart.parse("uid=0\nservice=none\n", 0))
         assertEquals(DiagRouterRestart.Outcome.NoRoot, DiagRouterRestart.parse("uid=2000\n", 1))
         assertEquals(DiagRouterRestart.Outcome.NoRoot, DiagRouterRestart.parse("", 1))

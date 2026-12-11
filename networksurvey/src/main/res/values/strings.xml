@@ -1012,6 +1012,7 @@
     <string name="diag_router_restart_explanation">Runs setprop ctl.restart for the device\'s diag-router service as root. This used to be part of automatic DIAG recovery and is now manual only. Use it when DIAG stays silent. A PC tool connected over USB DIAG (QXDM) loses its session.</string>
     <string name="diag_router_restart_confirm">Restart</string>
     <string name="diag_router_restart_ok">%1$s restarted.</string>
+    <string name="diag_router_restart_direct_device">This device uses a direct /dev/diag connection; there is no diag-router service to restart. Retry collection directly.</string>
     <string name="diag_router_restart_no_service">This device has no diag-router service; nothing was restarted.</string>
     <string name="diag_router_restart_no_root">Root is not available or was denied.</string>
     <string name="diag_router_restart_failed">Restart failed.</string>

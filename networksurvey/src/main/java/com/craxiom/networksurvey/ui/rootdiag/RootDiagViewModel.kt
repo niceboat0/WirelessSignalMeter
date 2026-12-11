@@ -1482,6 +1482,7 @@ class RootDiagViewModel internal constructor(
             }
             recordCollectorRecovery(when (outcome) {
                 is DiagRouterRestart.Outcome.Restarted -> "manual_router_restart_ok"
+                DiagRouterRestart.Outcome.DirectDevice -> "manual_router_restart_direct_device"
                 DiagRouterRestart.Outcome.NoService -> "manual_router_restart_no_service"
                 DiagRouterRestart.Outcome.NoRoot -> "manual_router_restart_no_root"
                 is DiagRouterRestart.Outcome.Failed -> "manual_router_restart_failed"

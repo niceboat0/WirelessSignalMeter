@@ -16,6 +16,7 @@ internal object DiagRouterRestart {
         data object NoRoot : Outcome
         /** init has no diag-router service (kernel `/dev/diag` devices). */
         data object NoService : Outcome
+        data object DirectDevice : Outcome
         data class Failed(val service: String, val rc: Int?) : Outcome
         data class Restarted(val service: String, val state: String) : Outcome
     }
@@ -35,7 +36,11 @@ internal object DiagRouterRestart {
         "for name in ${services.joinToString(" ")}; do",
         "    if [ -n \"\$(getprop init.svc.\$name)\" ]; then svc=\$name; break; fi",
         "done",
-        "if [ -z \"\$svc\" ]; then echo service=none; exit 0; fi",
+        "if [ -z \"\$svc\" ]; then",
+        "    if [ -e /dev/diag ]; then echo transport=devnode; else echo transport=none; fi",
+        "    echo service=none",
+        "    exit 0",
+        "fi",
         "echo \"service=\$svc\"",
         "setprop ctl.restart \"\$svc\"",
         "echo \"rc=\$?\"",
@@ -55,7 +60,9 @@ internal object DiagRouterRestart {
         if (uid != 0) return Outcome.NoRoot
         val service = values["service"].orEmpty()
         if (service.isEmpty()) return Outcome.Failed("", null)
-        if (service == "none") return Outcome.NoService
+        if (service == "none") {
+            return if (values["transport"] == "devnode") Outcome.DirectDevice else Outcome.NoService
+        }
         if (service !in services) return Outcome.Failed(service, null)
         val rc = values["rc"]?.toIntOrNull()
         return if (rc == 0 && exitCode != null) Outcome.Restarted(service, values["state"].orEmpty())

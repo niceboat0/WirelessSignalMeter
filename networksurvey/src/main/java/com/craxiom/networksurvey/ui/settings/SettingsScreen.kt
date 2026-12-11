@@ -301,6 +301,7 @@ private fun DiagRouterRestartSetting(rootDiag: RootDiagViewModel) {
         val message = when (val outcome = state.outcome) {
             is DiagRouterRestart.Outcome.Restarted ->
                 context.getString(R.string.diag_router_restart_ok, outcome.service)
+            DiagRouterRestart.Outcome.DirectDevice -> context.getString(R.string.diag_router_restart_direct_device)
             DiagRouterRestart.Outcome.NoService -> context.getString(R.string.diag_router_restart_no_service)
             DiagRouterRestart.Outcome.NoRoot -> context.getString(R.string.diag_router_restart_no_root)
             is DiagRouterRestart.Outcome.Failed -> context.getString(R.string.diag_router_restart_failed)
