@@ -22,6 +22,7 @@ struct diag_q_stats {
     unsigned long popped;
     unsigned long dropped;
     unsigned long dropped_bytes;
+    unsigned long dropped_b16c, dropped_b885, dropped_b193, shed_samples;
     unsigned long oversized;
     unsigned long epoch_dropped;
     unsigned int high_water;
@@ -43,6 +44,7 @@ struct diag_queue {
 
 void diag_q_init(struct diag_queue *q);
 int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len, uint8_t sim);
+int diag_q_push_sample(struct diag_queue *queue, uint16_t code, const uint8_t *data, uint16_t len, uint8_t sim);
 int diag_q_pop(struct diag_queue *q, struct diag_q_item *item);
 int diag_q_empty(const struct diag_queue *q);
 unsigned diag_q_count(const struct diag_queue *q);

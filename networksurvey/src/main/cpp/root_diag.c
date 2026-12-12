@@ -260,6 +260,7 @@ static void on_sig(int signo) {
    burst without taking sample-queue slots or delaying RRC/NAS. */
 static struct diag_queue g_dq;
 static struct diag_queue g_dq_lo;
+static unsigned long g_nr_v26_unknown[4];
 static struct diag_latest_set g_latest;
 static pthread_mutex_t g_dq_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_dq_cv = PTHREAD_COND_INITIALIZER;
@@ -2120,6 +2121,7 @@ static void parse_nr_rrc(const uint8_t *b, int n) {
         return;
     }
     int ch = nr_ch(ver, pdu);
+    if (ch == CH_UNK && ver == 0x1a && pdu >= 19 && pdu <= 22) g_nr_v26_unknown[pdu - 19]++;
     /* unknown PDU ids (seen on SM8750 v26: 19-22 right after rrcRelease, likely stored SIB/config dumps): no msg decode */
     const char *mt = ch == CH_UNK ? "" : (seg <= 1) ? msg_type(1, ch, b + off, avail) : "(segment)";
     char chbuf[16];
@@ -6783,8 +6785,9 @@ static void on_log(unsigned char *ptr, int len) {
             if (diag_code_lane(code) == DIAG_LANE_COALESCE)
                 diag_latest_push(&g_latest, code, rec, (uint16_t)rl, (uint8_t)sim);
             else {
-                struct diag_queue *q = diag_code_lane(code) == DIAG_LANE_LOW ? &g_dq_lo : &g_dq;
-                diag_q_push(q, rec, (uint16_t)rl, (uint8_t)sim);
+                if (diag_code_lane(code) == DIAG_LANE_LOW)
+                    diag_q_push_sample(&g_dq_lo, code, rec, (uint16_t)rl, (uint8_t)sim);
+                else diag_q_push(&g_dq, rec, (uint16_t)rl, (uint8_t)sim);
             }
             pthread_cond_signal(&g_dq_cv);
             pthread_mutex_unlock(&g_dq_mu);
@@ -7026,7 +7029,7 @@ enum dci_health_reason {
 static struct {
     struct diag_dci_health counters;
     unsigned long queries, failures;
-    int available, rc, valid;
+    int available, rc, valid, quiet_probe_ok;
     unsigned generation, reason_flags;
     int64_t sampled_at, finished_at, duration_ms;
 } g_health = {.rc = -1};
@@ -7170,6 +7173,9 @@ static void emit_status_locked(const char *state, int rc) {
     if (recovery_attempts) jb_i(&j, "diag_recovery_attempts", recovery_attempts);
     if (recovery_rc != -2) jb_i(&j, "diag_recovery_last_rc", recovery_rc);
     if (recovery_last_ms) jb_i(&j, "diag_recovery_age_s", (now - recovery_last_ms) / 1000);
+    jb_add(&j, ",\"nr_v26_unknown_19_22\":[%lu,%lu,%lu,%lu]", g_nr_v26_unknown[0], g_nr_v26_unknown[1],
+           g_nr_v26_unknown[2], g_nr_v26_unknown[3]);
+    pthread_mutex_lock(&g_dq_mu);
     jb_add(&j, ",\"decode_queued\":%u,\"decode_dropped\":%lu,\"decode_high_water\":%u,\"decode_oversized\":%lu",
            diag_q_count(&g_dq) + diag_q_count(&g_dq_lo) + diag_latest_count(&g_latest),
            g_dq.stats.dropped + g_dq_lo.stats.dropped,
@@ -7180,6 +7186,10 @@ static void emit_status_locked(const char *state, int rc) {
            g_dq.stats.dropped, g_dq_lo.stats.dropped);
     jb_add(&j, ",\"decode_epoch_dropped\":%lu,\"decode_coalesced\":%lu",
            g_dq_lo.stats.epoch_dropped + g_latest.epoch_dropped, g_latest.superseded);
+    jb_add(&j, ",\"decode_drops_by_code\":{\"B16C\":%lu,\"B885\":%lu,\"B193\":%lu,\"other_samples\":%lu}",
+           g_dq_lo.stats.dropped_b16c, g_dq_lo.stats.dropped_b885, g_dq_lo.stats.dropped_b193,
+           g_dq_lo.stats.shed_samples);
+    pthread_mutex_unlock(&g_dq_mu);
     jb_add(&j, ",\"logcat_alive\":%d,\"logcat_fmt\":%s,\"logcat_sip\":%lu,\"logcat_rcs_skipped\":%lu,\"diag_ims_pkts\":%d,"
                "\"pcap_pkts\":%lu,\"pcap_sip\":%lu,\"pcap_ip_pkts\":%lu,\"pcap_ip4\":%lu,\"pcap_ip6\":%lu,"
                "\"pcap_udp\":%lu,\"pcap_tcp\":%lu,\"pcap_esp\":%lu,\"pcap_esp4\":%lu,\"pcap_esp6\":%lu,"
@@ -7427,6 +7437,7 @@ static void *dci_health_worker(void *unused) {
         g_health.reason_flags = reasons;
         g_health.finished_at = finished;
         g_health.duration_ms = finished - started;
+        g_health.quiet_probe_ok = rc == DCI_OK && continuous && !delta.log_dropped && !delta.event_dropped;
         if (rc == DCI_OK) {
             jb_add(&j, ",\"log_dropped\":%u,\"event_dropped\":%u,\"log_received\":%u,\"event_received\":%u",
                    sample.log_dropped, sample.event_dropped, sample.log_received, sample.event_received);
@@ -8523,6 +8534,7 @@ int main(int argc, char **argv) {
     int64_t connected_at = mono_ms(), last_snapshot = connected_at;
     int64_t last_health_request = connected_at;
     int64_t last_diag_output = connected_at;
+    int64_t quiet_probe_at = 0;
     unsigned long last_diag_callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
     unsigned live_requested = LIVE_MASK_NONE;
     while (!g_stop && rc == 0) {
@@ -8564,12 +8576,24 @@ int main(int argc, char **argv) {
         unsigned long diag_callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
         if (diag_callbacks != last_diag_callbacks) {
             last_diag_callbacks = diag_callbacks;
+            quiet_probe_at = 0;
             last_diag_output = now;
             atomic_store_explicit(&g_diag_recovery_attempts, 0, memory_order_relaxed);
         } else {
             int attempts = atomic_load_explicit(&g_diag_recovery_attempts, memory_order_relaxed);
             int64_t silent_ms = now - last_diag_output;
-            if (diag_recovery_due(silent_ms, attempts) &&
+            if (diag_callbacks && !attempts && !quiet_probe_at && silent_ms >= DIAG_RECOVERY_PROBE_MS) {
+                quiet_probe_at = now;
+                dci_health_request(DCI_HEALTH_BEFORE_RECOVERY);
+            }
+            int healthy = 0;
+            if (quiet_probe_at && silent_ms >= DIAG_RECOVERY_FIRST_MS && silent_ms < DIAG_RECOVERY_QUIET_MS) {
+                pthread_mutex_lock(&g_mu);
+                healthy = g_health.quiet_probe_ok && g_health.sampled_at - g_health.duration_ms >= quiet_probe_at &&
+                    g_health.generation == atomic_load(&g_dci_channel_generation);
+                pthread_mutex_unlock(&g_mu);
+            }
+            if (diag_recovery_after_probe(silent_ms, attempts, diag_callbacks, healthy, atomic_load(&g_qmdl_active)) &&
                 diag_channel_recovery_allowed(atomic_load(&g_dci_channel), atomic_load(&g_dci_closed_at), now)) {
                 atomic_store_explicit(&g_diag_recovery_silent_ms, silent_ms, memory_order_relaxed);
                 atomic_store_explicit(&g_diag_recovery_callbacks, diag_callbacks, memory_order_relaxed);

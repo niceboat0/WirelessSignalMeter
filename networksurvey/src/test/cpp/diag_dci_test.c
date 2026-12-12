@@ -130,6 +130,7 @@ static int contains(const char *line, const char *needle) {
 }
 #include "diag_dci_util_under_test.inc"
 #include "diag_dci_state_under_test.inc"
+static atomic_ulong g_dci_signal_data_notifications;
 #include "diag_dci_notify_under_test.inc"
 
 static int fake_health_rc = DCI_OK, mutate_generation, health_calls;
@@ -174,7 +175,7 @@ static int nr_bootstrap_calls;
 static int support_result = DCI_OK, stream_result = DCI_OK, close_during_stream;
 static int query_support(int proc, uint16_t *mask) { (void)proc; support_calls++; *mask = 2; return support_result; }
 static int (*p_support)(int, uint16_t *) = query_support;
-static int g_proc;
+static atomic_int g_proc;
 static int (*p_stream_proc)(int, void (*)(unsigned char *, int), void (*)(unsigned char *, int));
 static int p_stream(void (*log)(unsigned char *, int), void (*event)(unsigned char *, int)) {
     (void)log; (void)event; stream_calls++;
