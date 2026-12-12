@@ -163,13 +163,18 @@ internal object SignalCsvCapture {
             out.flush()
             val opened = running.copy(open = true)
             state.value = opened
-            var traffic = AppTrafficSample.read()
+            val trafficHistory = java.util.ArrayDeque<AppTrafficSample>()
+            trafficHistory.addLast(AppTrafficSample.read())
             while (currentCoroutineContext().isActive) {
                 val wallTime = System.currentTimeMillis()
                 val now = SystemClock.elapsedRealtime()
                 val nextTraffic = AppTrafficSample.read()
-                val app = nextTraffic.rateSince(traffic)
-                traffic = nextTraffic
+                val previousTraffic = trafficHistory.peekLast()
+                val reset = previousTraffic != null && nextTraffic.hasCounterResetComparedTo(previousTraffic)
+                if (reset) trafficHistory.clear()
+                trafficHistory.addLast(nextTraffic)
+                while (trafficHistory.size > 3) trafficHistory.removeFirst()
+                val app = if (reset) null else trafficHistory.firstOrNull()?.let(nextTraffic::rateSince)
                 val values = SignalCsvExtractor.extract(signal.value, view, now, app)
                 val position = runCatching(location).getOrNull()
                 out.write(SignalCsvFormat.rowLine(SignalCsvFormat.timestamp(wallTime), position, fields, values))
@@ -211,6 +216,10 @@ private data class AppTrafficSample(val time: Long, val tx: Long, val rx: Long) 
             if (elapsed > 0 && before >= 0 && current >= before) (current - before) * 0.008 / elapsed else null
         return rate(tx, previous.tx) to rate(rx, previous.rx)
     }
+
+    fun hasCounterResetComparedTo(previous: AppTrafficSample): Boolean =
+        (tx >= 0 && previous.tx >= 0 && tx < previous.tx) ||
+            (rx >= 0 && previous.rx >= 0 && rx < previous.rx)
 
     companion object {
         fun read(): AppTrafficSample {

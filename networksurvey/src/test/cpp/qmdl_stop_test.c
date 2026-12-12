@@ -49,6 +49,10 @@ int diag_q_push(struct diag_queue *queue, const uint8_t *data, uint16_t size, ui
     if (queue == &g_dq_lo) queued_low++;
     return 1;
 }
+int diag_q_push_sample(struct diag_queue *queue, uint16_t code, const uint8_t *data, uint16_t len, uint8_t sim) {
+    (void)code;
+    return diag_q_push(queue, data, len, sim);
+}
 int diag_latest_push(struct diag_latest_set *set, uint16_t code, const uint8_t *data, uint16_t len, uint8_t sim) {
     (void)set; (void)data; (void)len; (void)code;
     coalesced++;
@@ -160,13 +164,17 @@ __declspec(dllexport) int test_diag_live_masks(void) {
     for (int i = 0; i < N_NEIGHBOR_PROBES; i++) if (k_neighbor_probe_codes[i] == 0xB970) idle_probe++;
     if (idle_probe != 1) return __LINE__;
     const unsigned all = LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_OPTIONAL;
-    if (live_mask_actions(2999, 0, 0) != LIVE_MASK_NONE ||
-        live_mask_actions(3000, 0, 0) != LIVE_MASK_ADD_NR_BOOTSTRAP ||
-        live_mask_actions(10000, 0, LIVE_MASK_ADD_NR_BOOTSTRAP) != LIVE_MASK_NONE ||
-        live_mask_actions(15000, 0, LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_NR_BOOTSTRAP) != LIVE_MASK_NONE ||
-        live_mask_actions(200, 1, 0) != all ||
-        live_mask_actions(15000, 1, LIVE_MASK_ADD_DETAILS) != LIVE_MASK_ADD_OPTIONAL ||
-        live_mask_actions(15000, 1, all) != LIVE_MASK_NONE) return __LINE__;
+    if (live_mask_actions(0, 0, 0, 0) != LIVE_MASK_ADD_NR_BOOTSTRAP ||
+        live_mask_actions(0, 0, LIVE_MASK_ADD_NR_BOOTSTRAP, 0) != LIVE_MASK_NONE ||
+        live_mask_actions(2999, 0, 0, 1) != LIVE_MASK_NONE ||
+        live_mask_actions(2999, 0, 0, -1) != LIVE_MASK_NONE ||
+        live_mask_actions(3000, 0, 0, 1) != LIVE_MASK_ADD_NR_BOOTSTRAP ||
+        live_mask_actions(10000, 0, LIVE_MASK_ADD_NR_BOOTSTRAP, 1) != LIVE_MASK_NONE ||
+        live_mask_actions(15000, 0, LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_NR_BOOTSTRAP, 0) != LIVE_MASK_NONE ||
+        live_mask_actions(200, 1, LIVE_MASK_ADD_NR_BOOTSTRAP, 0) != all ||
+        live_mask_actions(200, 1, 0, 1) != all ||
+        live_mask_actions(15000, 1, LIVE_MASK_ADD_DETAILS, 0) != LIVE_MASK_ADD_OPTIONAL ||
+        live_mask_actions(15000, 1, all, 1) != LIVE_MASK_NONE) return __LINE__;
 
     struct dci_mask_result status;
     if (dci_enable_logs(base, N_LIVE_BASE, &status) != N_LIVE_BASE ||

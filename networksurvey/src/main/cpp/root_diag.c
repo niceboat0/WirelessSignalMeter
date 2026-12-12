@@ -256,6 +256,7 @@ static void on_sig(int signo) {
    burst without taking sample-queue slots or delaying RRC/NAS. */
 static struct diag_queue g_dq;
 static struct diag_queue g_dq_lo;
+static struct diag_short_pool g_dq_short;
 static unsigned long g_nr_v26_unknown[4];
 static struct diag_latest_set g_latest;
 static pthread_mutex_t g_dq_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -306,6 +307,7 @@ static int g_events_partial, g_events_accepted, g_event_subscribe_rc = -1;
 static atomic_ulong g_event_callbacks, g_event_packets, g_event_bad_frames;
 static atomic_ulong g_event_extended, g_event_unknown_subscription;
 static int64_t g_last_pkt_mono;
+static int64_t g_first_pkt_mono, g_first_measurement_mono;
 
 struct neighbor_sim_stat {
     int last_len;
@@ -379,7 +381,7 @@ struct serving {
     double rsrp, rsrq, rssi, sinr;
     long tac; unsigned long long cid; int mcc, mnc, mnc_digits;
     double bw_mhz;
-    int64_t t_meas, t_cell;
+    int64_t t_meas, t_cell, t_valid_meas;
     int64_t t_seen;
     char src[16];
     int64_t t_sinr; char sinr_src[16]; int sinr_prio;
@@ -6788,6 +6790,8 @@ static int nr_rach_ta(const uint8_t *body, int len) {
  * timing_advance_included flag (clear on a failed RACH), TA = bit@72..87, a
  * 16-bit index <= 1282 (0xFFFF is the modem's "not present" filler). Layout
  * from qcom-band-menu, itself verified on X60-X85 logs. */
+static void publish_new_serving_locked(struct serving *s);
+
 static void handle_record(const uint8_t *rec, int len, int sim) {
     /* log record: len(2) code(2) ts(8) body */
     if (len < 12) return;
@@ -6803,6 +6807,8 @@ static void handle_record(const uint8_t *rec, int len, int sim) {
     clk_feed((int64_t)((qts >> 16) * 1.25 + (qts & 0xffff) / 40960.0 * 1.25) + 315964800000LL);
     g_in_rec = 1;
     g_last_pkt_mono = mono_ms();
+    if (!g_first_pkt_mono) g_first_pkt_mono = g_last_pkt_mono;
+    int64_t previous_lte = g_lte.t_meas, previous_nr = g_nr.t_meas;
     struct neighbor_stat *neighbor = neighbor_stat_for(code);
     if (neighbor) {
         neighbor_received(neighbor, blen, g_last_pkt_mono);
@@ -6903,6 +6909,8 @@ static void handle_record(const uint8_t *rec, int len, int sim) {
     default: break; /* saved raw only; counted in status */
     }
     g_in_rec = 0;
+    if (g_lte.t_meas != previous_lte) publish_new_serving_locked(&g_lte);
+    if (g_nr.t_meas != previous_nr) publish_new_serving_locked(&g_nr);
 }
 
 /* DCI log callback (libdiag read thread). One or more log records per call. */
@@ -7095,6 +7103,16 @@ static void emit_serving_locked(const struct serving *s) {
     jb_emit(&j);
 }
 
+/* Skip the one-second snapshot wait on first acquisition and after a gap.
+ * Each SIM and RAT has its own measurement clock. */
+static void publish_new_serving_locked(struct serving *s) {
+    if (!s->t_meas || !s->t_seen || s->pci < 0 || s->arfcn < 0 ||
+        !(s->rsrp >= -160 && s->rsrp <= -20) || s->t_meas - s->t_seen > 15000) return;
+    if (!g_first_measurement_mono) g_first_measurement_mono = s->t_meas;
+    if (!s->t_valid_meas || s->t_meas - s->t_valid_meas > 15000) emit_serving_locked(s);
+    s->t_valid_meas = s->t_meas;
+}
+
 static int64_t g_start_mono;
 
 /* Keep per-subscription measurements separate from the already large status line. */
@@ -7220,7 +7238,10 @@ static void dci_health_status_locked(struct jb *j, int64_t now) {
 static void emit_status_locked(const char *state, int rc) {
     struct jb j; jb_init(&j, "status");
     int64_t now = mono_ms();
-    jb_add(&j, ",\"collector_revision\":\"20261212-transport-split-v1\"");
+    jb_add(&j, ",\"collector_revision\":\"20261212-live-burst-v3\"");
+    if (g_first_pkt_mono) jb_add(&j, ",\"first_packet_ms\":%lld", (long long)(g_first_pkt_mono - g_start_mono));
+    if (g_first_measurement_mono) jb_add(&j, ",\"first_measurement_ms\":%lld",
+                                         (long long)(g_first_measurement_mono - g_start_mono));
     jb_add(&j, ",\"state\":\"%s\",\"rc\":%d,\"uptime_s\":%lld,\"pkts\":%lu",
            state, rc, (long long)((mono_ms() - g_start_mono) / 1000), g_total_pkts);
     jb_add(&j, ",\"dci_callbacks\":%lu,\"dci_bad_frames\":%lu",
@@ -7504,7 +7525,8 @@ static void dci_start_notifications(void) {
 
 /* Ask this DCI client for real-time delivery and record the modem-side state. */
 static void dci_vote_for_realtime(int client, int enable, const char *phase) {
-    if (!diag_direct_compat(atomic_load(&g_dci_use_dev_node))) return;
+    /* This vote belongs to our DCI client on both transports. It does not
+       switch the system logging mode or register the direct-device signal. */
     int vote_rc = p_vote_real_time ? p_vote_real_time(client, enable) : -2;
     int status = -1;
     int status_rc = p_get_real_time_status ? p_get_real_time_status(&status) : -2;
@@ -7895,9 +7917,9 @@ enum live_mask_action {
     LIVE_MASK_ADD_NR_BOOTSTRAP = 16,
 };
 
-static unsigned live_mask_actions(int64_t elapsed_ms, unsigned long packets, unsigned requested) {
+static unsigned live_mask_actions(int64_t elapsed_ms, unsigned long packets, unsigned requested, int use_dev_node) {
     unsigned ready = packets ? LIVE_MASK_ADD_DETAILS | LIVE_MASK_ADD_OPTIONAL : LIVE_MASK_NONE;
-    if (!packets && elapsed_ms >= NR_BOOTSTRAP_DELAY_MS) ready |= LIVE_MASK_ADD_NR_BOOTSTRAP;
+    if (!packets && (use_dev_node == 0 || elapsed_ms >= NR_BOOTSTRAP_DELAY_MS)) ready |= LIVE_MASK_ADD_NR_BOOTSTRAP;
     return ready & ~requested;
 }
 
@@ -8678,7 +8700,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < N_DEFAULT; i++) g_codes[i] = k_default_codes[i].code;
     emit_status_locked("authorized", 0);
     emit_ims_provider("mediatek", "unsupported", "false", "no_backend");
-    diag_q_init(&g_dq);
+    diag_q_init_burst(&g_dq, &g_dq_short);
     diag_q_init(&g_dq_lo);
     diag_latest_init(&g_latest);
     if (pthread_create(&g_dq_th, NULL, decode_worker, NULL) == 0) g_dq_started = 1;
@@ -8698,6 +8720,15 @@ int main(int argc, char **argv) {
     int64_t quiet_probe_at = 0;
     unsigned long last_diag_callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
     unsigned live_requested = LIVE_MASK_NONE;
+    /* Subscribe the three NR sources individually as soon as the router is ready.
+       The large live mask still requires a decoded packet. */
+    if (rc == 0 && !g_stop) {
+        unsigned startup = live_mask_actions(0, 0, live_requested, atomic_load(&g_dci_use_dev_node));
+        if (startup && request_mask_work(0, startup)) {
+            live_requested = startup;
+            atomic_store(&g_live_requested, live_requested);
+        }
+    }
     while (!g_stop && rc == 0) {
         struct pollfd inputs[] = {
             {.fd = STDIN_FILENO, .events = POLLIN},
@@ -8775,7 +8806,8 @@ int main(int argc, char **argv) {
             emit_serving_locked(&g_nr);
         }
         g_cur_sim = previous_sim;
-        unsigned actions = live_mask_actions(now - connected_at, g_total_pkts, live_requested);
+        unsigned actions = live_mask_actions(now - connected_at, g_total_pkts, live_requested,
+                                             atomic_load(&g_dci_use_dev_node));
         if (actions & LIVE_MASK_ADD_DETAILS) g_live_details_before_first_packet = g_total_pkts == 0;
         qmdl_status_locked();
         uc_tick(ev_ms());

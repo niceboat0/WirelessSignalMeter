@@ -12,7 +12,7 @@ double log10(double);
 /* MSVC floating-point marker for the freestanding test DLL. */
 int _fltused = 0;
 
-static int64_t clock_ms;
+static int64_t clock_ms, g_first_measurement_mono;
 static int64_t mono_ms(void) { return clock_ms; }
 static int64_t pkt_now_ms(void) { return clock_ms; }
 static char output[8192];
@@ -30,6 +30,33 @@ static int g_cur_sim, g_sim_tags, g_in_rec;
 #include "diag_serving_under_test.inc"
 static unsigned long g_sim_pkts[DIAG_SIM_STATES];
 #include "sim_measurements_under_test.inc"
+
+__declspec(dllexport) int test_first_measurement(void) {
+    struct serving cells[2] = {0};
+    g_first_measurement_mono = 0;
+    for (g_cur_sim = 0; g_cur_sim < 2; g_cur_sim++) {
+        struct serving *s = &cells[g_cur_sim];
+        *s = (struct serving){ .rat = "NR", .pci = 10, .arfcn = 620000, .t_seen = 1000,
+                               .t_meas = 1000, .rsrp = NA_F };
+        output[0] = 0;
+        clock_ms = 1000;
+        publish_new_serving_locked(s);
+        if (output[0] || s->t_valid_meas) return __LINE__;
+        s->rsrp = -90;
+        s->t_seen = s->t_meas = clock_ms = 1100 + g_cur_sim;
+        publish_new_serving_locked(s);
+        if (!output[0] || g_first_measurement_mono != 1100) return __LINE__;
+        output[0] = 0;
+        s->t_seen = s->t_meas = clock_ms = 1200;
+        publish_new_serving_locked(s);
+        if (output[0]) return __LINE__;
+        s->t_seen = s->t_meas = clock_ms = 17000;
+        publish_new_serving_locked(s);
+        if (!output[0] || g_first_measurement_mono != 1100) return __LINE__;
+    }
+    g_cur_sim = 0;
+    return 0;
+}
 
 __declspec(dllexport) const char *nr_neighbor_status(int sim, int64_t now) {
     struct neighbor_stat *stat = neighbor_stat_for(0xB97F);

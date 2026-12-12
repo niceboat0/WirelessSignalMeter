@@ -128,6 +128,20 @@ class SharedSimSelectionTest {
     }
 
     @Test
+    fun onlyFirstOrRecoveredServingBypassesThePublishInterval() {
+        fun sample(now: Long, power: Int = -90, age: Long = 0) = DiagRecord(1, now, JSONObject()
+            .put("type", "serving").put("rat", "NR").put("sim", 1).put("pci", 170)
+            .put("arfcn", 504990).put("seen_age_ms", 0).put("meas_age_ms", age).put("rsrp", power))
+        val first = sample(1_000)
+        assertTrue(first.startsLiveServing(null))
+        assertFalse(sample(1_050).startsLiveServing(first))
+        assertFalse(sample(17_000, age = 16_000).startsLiveServing(null))
+        assertFalse(sample(17_000, power = 0).startsLiveServing(first))
+        assertTrue(sample(17_000).startsLiveServing(first))
+        assertTrue(sample(17_000).startsLiveServing(sample(16_900, power = -9999)))
+    }
+
+    @Test
     fun secondaryFallsBackIndependentlyAndReturnsWhenItsOwnServingArrives() {
         fun serving(sim: Int, age: Long = 0) = DiagRecord(sim.toLong(), 10_000,
             JSONObject().put("type", "serving").put("sim", sim).put("rat", "LTE")

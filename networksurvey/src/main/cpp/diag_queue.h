@@ -8,6 +8,9 @@
 
 #define DIAG_Q_SLOTS 128
 #define DIAG_Q_SLOT 65535
+#define DIAG_Q_SHORT_SLOTS 512
+#define DIAG_Q_SHORT_SIZE 2048
+#define DIAG_Q_ENTRIES (DIAG_Q_SLOTS + DIAG_Q_SHORT_SLOTS)
 #define DIAG_SIM_COUNT 2
 /* Unknown is a separate decode/cache lane, never the primary subscription. */
 #define DIAG_SIM_UNKNOWN DIAG_SIM_COUNT
@@ -34,15 +37,23 @@ struct diag_q_item {
     uint8_t sim;   /* 0/1 = verified modem subscription; DIAG_SIM_UNKNOWN = untagged */
 };
 
+/* Only the high priority lane gets the extra 1 MiB. Both slot pools are
+   consumed in insertion order through the same FIFO. */
+struct diag_short_pool {
+    uint8_t bytes[DIAG_Q_SHORT_SLOTS][DIAG_Q_SHORT_SIZE];
+};
+
 struct diag_queue {
     uint8_t bytes[DIAG_Q_SLOTS][DIAG_Q_SLOT];
-    uint16_t len[DIAG_Q_SLOTS];
-    uint8_t sim[DIAG_Q_SLOTS];
+    struct diag_short_pool *short_pool;
+    unsigned short_head, short_count, large_head;
+    struct diag_q_item items[DIAG_Q_ENTRIES];
     unsigned head, tail, count;
     struct diag_q_stats stats;
 };
 
 void diag_q_init(struct diag_queue *q);
+void diag_q_init_burst(struct diag_queue *q, struct diag_short_pool *pool);
 int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len, uint8_t sim);
 int diag_q_push_sample(struct diag_queue *queue, uint16_t code, const uint8_t *data, uint16_t len, uint8_t sim);
 int diag_q_pop(struct diag_queue *q, struct diag_q_item *item);

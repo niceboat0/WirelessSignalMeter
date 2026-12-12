@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -110,6 +111,40 @@ class RootDiagBackgroundCollectionTest {
         recordingStatus(process, "recording")
         advance()
         assertEquals(QmdlPhase.Recording, model.qmdl.value.phase)
+    }
+
+    @Test
+    fun liveSubscriberReceivesSignalsBeforeTheMeasurementTickAndClearDropsPendingRows() {
+        val model = model()
+        model.enterForeground()
+        advance(600)
+        val job = CoroutineScope(dispatcher).launch { model.signaling.collect {} }
+        try {
+            val process = collectors.single()
+            fun emit(index: Int) = process.emit(JSONObject().put("type", "rrc").put("rat", "NR")
+                .put("msg", "Paging").put("index", index).toString())
+            for (i in 0 until 35) emit(i)
+            advance(80)
+            val rows = model.signaling.value.filter { it.type == "rrc" }
+            assertEquals((34 downTo 0).toList(), rows.map { it.data.getInt("index") })
+            var remaining = livePrefixSize(rows, null)
+            assertEquals(35, remaining)
+            for (index in 0 until 35) {
+                remaining = nextLivePrefixSize(rows, remaining, rows.last().receivedAt + index * 8L)
+                assertEquals(index, rows[remaining].data.getInt("index"))
+                assertEquals(remaining, livePrefixSize(rows, rows[remaining].id))
+            }
+            assertEquals(0, nextLivePrefixSize(rows, rows.size, rows.first().receivedAt + 400))
+            assertEquals(0, livePrefixSize(rows, -1L))
+            model.clearSignaling()
+            advance(80)
+            assertTrue(model.signaling.value.isEmpty())
+            emit(35)
+            advance(80)
+            assertEquals(35, model.signaling.value.single().data.getInt("index"))
+        } finally {
+            job.cancel()
+        }
     }
 
     @Test

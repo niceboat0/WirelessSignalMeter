@@ -2,20 +2,31 @@
 #include <string.h>
 
 void diag_q_init(struct diag_queue *q) { memset(q, 0, sizeof(*q)); }
+void diag_q_init_burst(struct diag_queue *q, struct diag_short_pool *pool) {
+    diag_q_init(q);
+    q->short_pool = pool;
+}
 int diag_q_empty(const struct diag_queue *q) { return q->count == 0; }
 unsigned diag_q_count(const struct diag_queue *q) { return q->count; }
 
 int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len, uint8_t sim) {
     if (!data || !len || sim >= DIAG_SIM_STATES) return 0;
-    if (q->count >= DIAG_Q_SLOTS) {
+    uint8_t *slot;
+    if (q->short_pool && len <= DIAG_Q_SHORT_SIZE && q->short_count < DIAG_Q_SHORT_SLOTS) {
+        slot = q->short_pool->bytes[q->short_head];
+        q->short_head = (q->short_head + 1) % DIAG_Q_SHORT_SLOTS;
+        q->short_count++;
+    } else if (q->count - q->short_count < DIAG_Q_SLOTS) {
+        slot = q->bytes[q->large_head];
+        q->large_head = (q->large_head + 1) % DIAG_Q_SLOTS;
+    } else {
         q->stats.dropped++;
         q->stats.dropped_bytes += len;
         return 0;
     }
-    memcpy(q->bytes[q->head], data, len);
-    q->len[q->head] = len;
-    q->sim[q->head] = sim;
-    q->head = (q->head + 1) % DIAG_Q_SLOTS;
+    memcpy(slot, data, len);
+    q->items[q->head] = (struct diag_q_item){slot, len, sim};
+    q->head = (q->head + 1) % DIAG_Q_ENTRIES;
     q->count++;
     q->stats.pushed++;
     if (q->count > q->stats.high_water) q->stats.high_water = q->count;
@@ -39,10 +50,12 @@ int diag_q_push_sample(struct diag_queue *queue, uint16_t code, const uint8_t *d
 
 int diag_q_pop(struct diag_queue *q, struct diag_q_item *item) {
     if (!q->count) return 0;
-    item->data = q->bytes[q->tail];
-    item->len = q->len[q->tail];
-    item->sim = q->sim[q->tail];
-    q->tail = (q->tail + 1) % DIAG_Q_SLOTS;
+    *item = q->items[q->tail];
+    if (q->short_count) {
+        unsigned oldest = (q->short_head + DIAG_Q_SHORT_SLOTS - q->short_count) % DIAG_Q_SHORT_SLOTS;
+        if (item->data == q->short_pool->bytes[oldest]) q->short_count--;
+    }
+    q->tail = (q->tail + 1) % DIAG_Q_ENTRIES;
     q->count--;
     q->stats.popped++;
     return 1;

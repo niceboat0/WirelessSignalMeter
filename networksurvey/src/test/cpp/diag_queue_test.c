@@ -53,6 +53,36 @@ static int run_queue_tests(void) {
     CHECK(!diag_q_push(&q, a, 0, 0));
     CHECK(diag_q_push(&q, a, 8, 0));
 
+    /* SM8750 cold start: 346 callbacks arrived before the worker caught up.
+       Mix short and full-size records, wrapping both pools and the FIFO. */
+    static struct diag_short_pool pool;
+    static uint8_t burst_packet[DIAG_Q_SLOT];
+    diag_q_init_burst(&q, &pool);
+    for (unsigned round = 0; round < 5; round++) {
+        for (unsigned i = 0; i < 346; i++) {
+            uint16_t size = i % 10 ? 260 : DIAG_Q_SLOT;
+            burst_packet[0] = (uint8_t)i;
+            burst_packet[size - 1] = (uint8_t)(i >> 8);
+            CHECK(diag_q_push(&q, burst_packet, size, i % DIAG_SIM_STATES));
+        }
+        for (unsigned i = 0; i < 346; i++) {
+            CHECK(diag_q_pop(&q, &it));
+            CHECK(it.len == (i % 10 ? 260 : DIAG_Q_SLOT) && it.sim == i % DIAG_SIM_STATES);
+            CHECK(it.data[0] == (uint8_t)i && it.data[it.len - 1] == (uint8_t)(i >> 8));
+        }
+        CHECK(!q.short_count && !q.count && !q.stats.dropped && q.stats.high_water == 346);
+    }
+    for (unsigned i = 0; i < DIAG_Q_ENTRIES; i++) CHECK(diag_q_push(&q, a, 8, 0));
+    CHECK(!diag_q_push(&q, a, 8, 0) && q.stats.dropped == 1);
+    for (unsigned i = 0; i < DIAG_Q_SHORT_SLOTS; i++) {
+        CHECK(diag_q_pop(&q, &it) && it.data[0] == 1);
+        CHECK(diag_q_push(&q, b, 4, 1));
+    }
+    for (unsigned i = 0; i < DIAG_Q_ENTRIES; i++) {
+        CHECK(diag_q_pop(&q, &it) && it.data[0] == (i < DIAG_Q_SLOTS ? 1 : 9));
+    }
+    CHECK(!q.short_count && !q.count);
+
     /* priority classification: counters low, signalling/measurement high */
     CHECK(diag_code_priority(0xB888) == DIAG_PRIO_LOW);
     CHECK(diag_code_priority(0xB883) == DIAG_PRIO_LOW);

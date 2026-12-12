@@ -145,6 +145,28 @@ internal object TaskReplayController {
         }
     }
 
+    suspend fun browseForward(
+        category: String,
+        from: Long,
+        after: TaskReplayCursor? = null,
+        limit: Int = 200,
+    ): TaskReplayBrowsePage = withContext(Dispatchers.IO) {
+        ioLock.withLock {
+            val current = replay ?: return@withLock TaskReplayBrowsePage(emptyList(), null, false)
+            val page = current.pageForward(
+                time = after?.time ?: from,
+                category = category,
+                afterId = after?.id ?: 0,
+                limit = limit,
+            )
+            val now = SystemClock.elapsedRealtime()
+            val records = page.rows.map { it.toReplayRecord(now, current.endTime) }
+            val next = page.rows.lastOrNull()?.let { TaskReplayCursor(it.time, it.id) }
+                ?.takeIf { page.hasMore }
+            TaskReplayBrowsePage(records, next, page.hasMore)
+        }
+    }
+
     fun seek(time: Long) {
         pause()
         seekJob?.cancel()
@@ -238,7 +260,7 @@ internal object TaskReplayController {
         }
         parameters += nas.values
         parameters += replayScheduling(parameters)
-        val position = index.positionAt(time)
+        val position = index.positionAt(time)?.replayPointData()
         if (parameters.none { it.type == "serving" } && position != null) {
             val serving = JSONObject(position.toString()).put("type", "serving")
                 .put("rsrp", position.opt("rsrp_dbm")).put("rsrq", position.opt("rsrq_db"))
@@ -273,7 +295,7 @@ private fun TaskReplayRow.toReplayRecord(now: Long, clockEnd: Long): DiagRecord 
             .put("msg", data.optString("title")).put("event", data.optString("kind"))
             .put("timeline_event", true)
     }
-    return DiagRecord(id, now - (clockEnd - time).coerceAtLeast(0), data)
+    return DiagRecord(id, now - (clockEnd - time).coerceAtLeast(0), data, replayTime = time)
 }
 
 private fun replayScheduling(records: List<DiagRecord>): List<DiagRecord> = buildList {
@@ -335,19 +357,44 @@ private val replaySchedulingTypes = setOf(
     "lte_rank", "lte_grants", "nr_grants",
 )
 
+internal fun JSONObject.replayPointData(): JSONObject {
+    val nested = optJSONObject("point")
+    val result = JSONObject(toString())
+    if (nested != null) {
+        val keys = nested.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (!result.has(key) || result.isNull(key)) result.put(key, nested.opt(key))
+        }
+    }
+    fun alias(target: String, vararg names: String) {
+        if (result.has(target) && !result.isNull(target)) return
+        names.firstOrNull { result.has(it) && !result.isNull(it) }?.let { result.put(target, result.opt(it)) }
+    }
+    alias("latitude", "lat")
+    alias("longitude", "lon", "lng")
+    alias("time_ms", "wall_time_ms", "timestamp_ms")
+    alias("rsrp_dbm", "rsrp")
+    alias("rsrq_db", "rsrq")
+    alias("sinr_db", "sinr")
+    alias("arfcn", "earfcn", "channel")
+    return result
+}
+
 internal fun JSONObject.toReplayMapPoint(id: Long): MapPointRecord? {
-    val lat = optDouble("latitude")
-    val lon = optDouble("longitude")
+    val point = replayPointData()
+    val lat = point.optDouble("latitude", Double.NaN)
+    val lon = point.optDouble("longitude", Double.NaN)
     if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
     return MapPointRecord().also {
         it.id = id
         it.latitude = lat; it.longitude = lon
-        it.timestamp = optLong("time_ms", optLong("wall_time_ms"))
-        it.rsrp = optInt("rsrp_dbm", -999); it.rsrq = optInt("rsrq_db", -999); it.sinr = optInt("sinr_db", -999)
-        it.pci = optInt("pci", -1); it.earfcn = optInt("arfcn", -1)
-        it.cellId = optLong("cell_id", -1); it.tac = optInt("tac", -1)
-        it.mcc = optInt("mcc", -1); it.mnc = optInt("mnc", -1)
-        it.netType = optString("rat"); it.subscriptionId = optInt("subscription_id", -1)
-        it.simSlot = optInt("sim_slot", -1)
+        it.timestamp = point.optLong("time_ms", point.optLong("wall_time_ms"))
+        it.rsrp = point.optInt("rsrp_dbm", -999); it.rsrq = point.optInt("rsrq_db", -999); it.sinr = point.optInt("sinr_db", -999)
+        it.pci = point.optInt("pci", -1); it.earfcn = point.optInt("arfcn", -1)
+        it.cellId = point.optLong("cell_id", -1); it.tac = point.optInt("tac", -1)
+        it.mcc = point.optInt("mcc", -1); it.mnc = point.optInt("mnc", -1)
+        it.netType = point.optString("rat"); it.subscriptionId = point.optInt("subscription_id", -1)
+        it.simSlot = point.optInt("sim_slot", -1)
     }
 }

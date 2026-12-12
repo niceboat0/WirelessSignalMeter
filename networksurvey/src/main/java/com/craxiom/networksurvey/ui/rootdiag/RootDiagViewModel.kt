@@ -125,6 +125,7 @@ internal data class DiagRecord(
     val clockId: String? = if (data.isNull("clock_id")) null else data.optString("clock_id").takeIf(String::isNotBlank),
     val rawPdu: RawPdu? = null,
     val rawText: String? = null,
+    val replayTime: Long? = null,
 ) {
     val type = data.optString("type")
     val source = data.optString("src")
@@ -206,6 +207,17 @@ internal fun DiagRecord.hasLiveSignalMeasurement(now: Long): Boolean {
     if (data.optDouble("rsrp") !in -160.0..-20.0) return false
     val age = data.optLong("meas_age_ms", data.optLong("seen_age_ms", -1))
     return age >= 0 && now - receivedAt + age in 0..DIAG_SERVING_TIMEOUT_MS
+}
+
+internal fun DiagRecord.startsLiveServing(previous: DiagRecord?): Boolean {
+    if (type != "serving") return false
+    val now = receivedAt
+    fun DiagRecord.ready(): Boolean {
+        val age = data.optLong("seen_age_ms", -1)
+        return data.optInt("pci", -1) >= 0 && data.optInt("arfcn", -1) >= 0 &&
+            age >= 0 && now - receivedAt + age in 0..DIAG_SERVING_TIMEOUT_MS && hasLiveSignalMeasurement(now)
+    }
+    return ready() && previous?.ready() != true
 }
 
 internal enum class QmdlPhase { Idle, Starting, Recording, Stopping }
@@ -1751,6 +1763,7 @@ class RootDiagViewModel internal constructor(
         var errorCode: Int? = null
             private set
         var hasModemPackets = false
+        private var servingAcquired = false
         val metrics = mutableMapOf<String, DiagRecord>()
         val cached = lastMeasurements.toMutableMap()
         val lastNeighborMeasurementAt = signalState.value.lastNeighborMeasurementAt.toMutableMap()
@@ -1804,6 +1817,9 @@ class RootDiagViewModel internal constructor(
         }
         var readyAt: Long? = null
         val pending = ArrayDeque<DiagRecord>()
+        private var lastSignalingFlush = 0L
+        private var maxSignalingBatch = 0
+        private var maxSignalingWaitMs = 0L
         val startupLog = ArrayDeque<String>()
         val outputFramer = DiagOutputFramer(MAX_LINE_BYTES)
         var lastFlush = 0L
@@ -1917,6 +1933,8 @@ class RootDiagViewModel internal constructor(
             .put("publish_wall_max_ms", publishWallMaxMs)
             .put("publish_wall_over_16ms", publishWallOverBudget)
             .put("signaling_rows", signalingState.value.size)
+            .put("signaling_batch_max", maxSignalingBatch)
+            .put("signaling_wait_max_ms", maxSignalingWaitMs)
             .put("publish_stages", JSONObject()
                 .put("signal", signalPublishTiming.snapshot())
                 .put("ancillary", ancillaryPublishTiming.snapshot())
@@ -1946,11 +1964,7 @@ class RootDiagViewModel internal constructor(
                 chartPublishTiming.record(SystemClock.elapsedRealtime() - started)
                 lastChartSampleAt = now
             }
-            if (pending.isNotEmpty()) {
-                started = SystemClock.elapsedRealtime()
-                publishSignaling()
-                signalingPublishTiming.record(SystemClock.elapsedRealtime() - started)
-            }
+            if (pending.isNotEmpty()) publishSignaling()
             val cost = SystemClock.elapsedRealtime() - publishStarted
             publishCalls++
             publishWallMs += cost
@@ -2038,10 +2052,17 @@ class RootDiagViewModel internal constructor(
         private fun publishSignaling() {
             while (pending.isNotEmpty() && pending.first().id < firstVisibleMessageId) pending.removeFirst()
             if (pending.isEmpty()) return
+            lastSignalingFlush = SystemClock.elapsedRealtime()
+            maxSignalingBatch = maxOf(maxSignalingBatch, pending.size)
+            maxSignalingWaitMs = maxOf(maxSignalingWaitMs, lastSignalingFlush - pending.first().receivedAt)
             var detailChars = 0
-            val chronological = signalingState.value.asReversed() + pending
-            signalingState.value = SipRecordDedupe.apply(chronological) { it.sipIdentity() }
-                .asReversed().asSequence()
+            val latest = if (pending.any { it.type == "sip" }) {
+                val chronological = signalingState.value.asReversed() + pending
+                SipRecordDedupe.apply(chronological) { it.sipIdentity() }.asReversed().asSequence()
+            } else {
+                pending.asReversed().asSequence() + signalingState.value.asSequence()
+            }
+            signalingState.value = latest
                 .take(MAX_MESSAGES)
                 .takeWhile { record ->
                     detailChars += record.decodedTree.length +
@@ -2049,12 +2070,15 @@ class RootDiagViewModel internal constructor(
                     detailChars <= MAX_DETAIL_CHARS
                 }.toList()
             pending.clear()
+            signalingPublishTiming.record(SystemClock.elapsedRealtime() - lastSignalingFlush)
         }
 
         fun storeMeasurement(key: String, record: DiagRecord) {
             tagSim(record.data)
-            cached.remove(simKey(key))
-            metrics[simKey(key)] = record
+            val scopedKey = simKey(key)
+            cached.remove(scopedKey)
+            val previous = metrics.put(scopedKey, record)
+            if (record.startsLiveServing(previous)) servingAcquired = true
             val rat = when (record.type) {
                 "lte_meas" -> "LTE"
                 "nr_meas", "nr_neighbor_sinr" -> "NR"
@@ -3674,7 +3698,12 @@ class RootDiagViewModel internal constructor(
         }
 
         private fun publishIfDue(now: Long) {
-            if (now - lastFlush < PUBLISH_INTERVAL_MS) return
+            if (!servingAcquired && now - lastFlush < PUBLISH_INTERVAL_MS) {
+                if (pending.isNotEmpty() && signalingState.subscriptionCount.value > 0 &&
+                    now - lastSignalingFlush >= SIGNALING_INTERVAL_MS) publishSignaling()
+                return
+            }
+            servingAcquired = false
             phaseMarker = "publish"
             publish(now)
             lastFlush = now
@@ -3792,6 +3821,7 @@ class RootDiagViewModel internal constructor(
         const val MODEM_WAIT_TIMEOUT = 20_000L
         const val QMDL_ACK_TIMEOUT = 8_000L
         const val PUBLISH_INTERVAL_MS = 500L
+        const val SIGNALING_INTERVAL_MS = 40L
         const val RECEIVE_SLICE_MS = 4L
         const val POLL_GAP_DIAGNOSTIC_MS = 5_000L
         const val ANCILLARY_PUBLISH_INTERVAL_MS = 1_000L

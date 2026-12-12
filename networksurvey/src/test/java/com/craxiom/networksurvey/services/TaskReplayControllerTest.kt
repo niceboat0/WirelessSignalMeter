@@ -43,6 +43,8 @@ class TaskReplayControllerTest {
                 assertEquals(100_000L, frame.signal.replayElapsedMs)
                 assertEquals(100, frame.signal.mapDiagServingStation()!!.pci)
                 assertEquals(1, index.pageBackward(1500, "signaling").rows.size)
+                val forward = index.pageForward(1000, "signaling")
+                assertEquals(listOf(1100L, 2000L), forward.rows.map(TaskReplayRow::time))
                 assertEquals(31.2, frame.position!!.getDouble("latitude"), 0.0)
                 assertEquals(1, frame.route.size)
                 assertTrue(frame.route.all { it.timestamp <= frame.time })
@@ -52,6 +54,19 @@ class TaskReplayControllerTest {
                 assertEquals(2, later.route.map { it.id }.distinct().size)
             }
         } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun replayMapPointAcceptsNestedDtLocationFields() {
+        val nested = JSONObject().put("point", JSONObject()
+            .put("lat", 31.21).put("lon", 121.51).put("wall_time_ms", 1234)
+            .put("rsrp", -92).put("earfcn", 2452))
+        val point = nested.toReplayMapPoint(7)
+        assertNotNull(point)
+        assertEquals(31.21, point!!.latitude, 0.0)
+        assertEquals(121.51, point.longitude, 0.0)
+        assertEquals(1234L, point.timestamp)
+        assertEquals(-92, point.rsrp)
+        assertEquals(2452, point.earfcn)
     }
 
     @Test fun parameterIndexDoesNotCollapseDifferentNeighborCells() {

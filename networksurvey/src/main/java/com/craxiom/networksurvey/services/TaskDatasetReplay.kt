@@ -61,7 +61,7 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
                 val base = when {
                     path.startsWith("task-data/") && file.name.startsWith("diagnostics") && file.extension == "jsonl" -> "parameters"
                     path == "events.jsonl" -> "events"
-                    path == "map_samples.jsonl" -> "positions"
+                    path.substringAfterLast('/') == "map_samples.jsonl" || file.name == "map_samples.jsonl" -> "positions"
                     path.endsWith(".cqt.jsonl") -> "indoor"
                     else -> continue
                 }
@@ -123,6 +123,24 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
         return db.rawQuery("SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE (time_ms>? OR (time_ms=? AND id>?))$filter ORDER BY time_ms,id LIMIT ${limit.coerceIn(1, 200)}", args.toTypedArray()).use { c ->
             buildList { while (c.moveToNext()) add(readRow(c)) }
         }
+    }
+
+    fun pageForward(time: Long, category: String, afterId: Long = 0,
+                    limit: Int = 200): TaskReplayPage {
+        val size = limit.coerceIn(1, 200)
+        val scope = if (category == "events") {
+            val placeholders = workbenchEventTypes.joinToString(",") { "?" }
+            "(category='events' OR (category='signaling' AND kind IN ($placeholders)))"
+        } else "category=?"
+        val scopeArgs = if (category == "events") workbenchEventTypes.toList() else listOf(category)
+        val args = scopeArgs + listOf(time.toString(), time.toString(), afterId.toString(), (size + 1).toString())
+        val rows = db.rawQuery(
+            "SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay " +
+                "WHERE $scope AND (time_ms>? OR (time_ms=? AND id>?)) " +
+                "ORDER BY time_ms,id LIMIT ?",
+            args.toTypedArray(),
+        ).use { c -> buildList { while (c.moveToNext()) add(readRow(c)) } }
+        return TaskReplayPage(rows.take(size), rows.size > size)
     }
 
     /**
@@ -242,7 +260,7 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
         "SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE category='positions' AND time_ms<=? ORDER BY time_ms DESC,id DESC LIMIT 1",
         arrayOf(time.toString()),
     ).use { c ->
-        if (!c.moveToFirst() || time - c.getLong(1) > 10_000) return null
+        if (!c.moveToFirst()) return null
         readRow(c).data
     }
 
@@ -291,8 +309,11 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
     fun allPositions(limit: Int = 50_000) = allRows("positions", limit)
 
     fun routeRows(time: Long): List<TaskReplayRow> = db.rawQuery(
-        "SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE category='positions' AND time_ms BETWEEN ? AND ? ORDER BY time_ms,id LIMIT 600",
-        arrayOf((time - 60_000).toString(), time.toString()),
+        "SELECT id,time_ms,category,path,offset,bytes,inline_data FROM " +
+            "(SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay " +
+            "WHERE category='positions' AND time_ms<=? ORDER BY time_ms DESC,id DESC LIMIT 2000) " +
+            "ORDER BY time_ms,id",
+        arrayOf(time.toString()),
     ).use { c -> buildList { while (c.moveToNext()) add(readRow(c)) } }
 
     private fun indexGpx(file: File, path: String, taskStart: Long) {

@@ -585,13 +585,20 @@ private fun LayerThroughput(rat: String, records: Map<String, List<DiagRecord>>,
     val owner = LocalLifecycleOwner.current
     val traffic by produceState(MobileThroughput(0, null, null), owner, active, rat, replayMode) {
         if (active && !replayMode) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var sample = MobileTrafficSample.read()
-            value = MobileThroughput(sample.time, null, null)
+            val history = java.util.ArrayDeque<MobileTrafficSample>()
+            val initial = MobileTrafficSample.read()
+            history.addLast(initial)
+            value = MobileThroughput(initial.time, null, null)
             while (isActive) {
                 delay(1_000)
                 val next = MobileTrafficSample.read()
-                value = next.rateSince(sample)
-                sample = next
+                val previous = history.peekLast()
+                val reset = previous != null && next.hasCounterResetComparedTo(previous)
+                if (reset) history.clear()
+                history.addLast(next)
+                while (history.size > 3) history.removeFirst()
+                value = if (reset) MobileThroughput(next.time, null, null)
+                else history.firstOrNull()?.let(next::rateSince) ?: MobileThroughput(next.time, null, null)
             }
         }
     }
@@ -672,6 +679,10 @@ private data class MobileTrafficSample(val time: Long, val tx: Long, val rx: Lon
             if (elapsed > 0 && before >= 0 && current >= before) (current - before) * 0.008 / elapsed else null
         return MobileThroughput(time, rate(tx, previous.tx), rate(rx, previous.rx))
     }
+
+    fun hasCounterResetComparedTo(previous: MobileTrafficSample): Boolean =
+        (tx >= 0 && previous.tx >= 0 && tx < previous.tx) ||
+            (rx >= 0 && previous.rx >= 0 && rx < previous.rx)
 
     companion object {
         /* The APP row has to be this app's own traffic. The device-wide mobile counters mix in

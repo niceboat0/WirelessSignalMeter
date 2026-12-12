@@ -53,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -802,7 +803,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     var workbench by rememberSaveable { mutableStateOf(Workbench.Signaling) }
     var replayBrowse by remember { mutableStateOf<Map<Workbench, ReplayBrowseState>>(emptyMap()) }
     var replayBrowseTask by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(replay.active, replay.loading, replay.taskId, replay.end, workbench) {
+    LaunchedEffect(replay.active, replay.loading, replay.taskId, replay.start, replay.time, workbench) {
         if (!replay.active) {
             replayBrowse = emptyMap()
             replayBrowseTask = null
@@ -812,23 +813,36 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
             replayBrowse = emptyMap()
             replayBrowseTask = replay.taskId
         }
-        if (!replay.loading && replay.end > 0 && replayBrowse[workbench] == null) {
-            replayBrowse = replayBrowse + (workbench to ReplayBrowseState(loading = true))
+        var current = replayBrowse[workbench]
+        while (!replay.loading && replay.end > 0) {
+            val lastTime = current?.records?.maxOfOrNull { it.replayTime ?: Long.MIN_VALUE }
+            val needsPage = current == null || (!current.loading && current.hasMore &&
+                current.next != null && lastTime != null && lastTime <= replay.time)
+            if (!needsPage) break
+            val before = current
+            replayBrowse = replayBrowse + (workbench to (before ?: ReplayBrowseState()).copy(loading = true))
             val page = runCatching {
-                com.craxiom.networksurvey.services.TaskReplayController.browse(
+                com.craxiom.networksurvey.services.TaskReplayController.browseForward(
                     category = workbench.replayCategory,
-                    atOrBefore = replay.end,
+                    from = replay.start,
+                    after = before?.next,
                 )
             }.getOrNull()
-            replayBrowse = replayBrowse + (workbench to ReplayBrowseState(
-                records = page?.records.orEmpty(),
+            val loaded = before ?: ReplayBrowseState()
+            val updated = loaded.copy(
+                records = (loaded.records + page?.records.orEmpty()).distinctBy(DiagRecord::id),
                 next = page?.next,
                 hasMore = page?.hasMore == true,
-            ))
+                loading = false,
+            )
+            current = updated
+            replayBrowse = replayBrowse + (workbench to updated)
         }
     }
     val replayHistory = replayBrowse[workbench]
-    val records = if (replay.active) replayHistory?.records.orEmpty() else liveRecords
+    val records = if (replay.active) replayHistory?.records.orEmpty()
+        .filter { it.replayTime == null || it.replayTime <= replay.time }
+    else liveRecords
     val cardRecords = remember(records, selectedSim, diagnosticSim, replay.active) {
         if (replay.active) records else records.filter { it.matchesSelectedSim(selectedSim, diagnosticSim) }
     }
@@ -871,7 +885,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    val visible = remember(cardRecords, workbench, filter, eventFilter, search, showPaging) {
+    val filtered = remember(cardRecords, workbench, filter, eventFilter, search, showPaging) {
         val query = search.trim()
         cardRecords.filter { record ->
             val nas = record.data.optString("nested_nas").ifBlank {
@@ -893,6 +907,25 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                 record.data.optString("evidence").contains(query, ignoreCase = true) ||
                 record.data.optString("family").contains(query, ignoreCase = true) ||
                 (nasNames[nas] ?: nas).contains(query, ignoreCase = true))
+        }
+    }
+    val paceLive = followLatest && !replay.active && openedIndex < 0 && search.isEmpty()
+    // A fresh screen, filter change or SIM switch always opens on the full history.
+    var shownId by remember(paceLive, selectedSim, diagnosticSim, workbench, filter, eventFilter, showPaging) {
+        mutableStateOf(filtered.firstOrNull()?.id)
+    }
+    val waiting = if (paceLive) livePrefixSize(filtered, shownId) else 0
+    val visible = if (waiting == 0) filtered else filtered.subList(waiting, filtered.size)
+    LaunchedEffect(filtered, paceLive) {
+        if (!paceLive) return@LaunchedEffect
+        var remaining = livePrefixSize(filtered, shownId)
+        if (remaining == 0) shownId = filtered.firstOrNull()?.id
+        while (remaining > 0) {
+            withFrameMillis {
+                remaining = (remaining - 1).coerceAtLeast(0)
+                shownId = filtered[remaining].id
+            }
+            if (remaining > 0) kotlinx.coroutines.delay(40L)
         }
     }
     val listState = rememberLazyListState()
@@ -1074,27 +1107,8 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                         openedIndex = visible.indexOf(record)
                     }
                 }
-                if (replay.active && replayHistory?.hasMore == true && replayHistory.next != null) {
+                if (replay.active && replayHistory?.loading == true) {
                     item("replay-more") {
-                        LaunchedEffect(replayHistory.next) {
-                            val before = replayBrowse[workbench] ?: return@LaunchedEffect
-                            val cursor = before.next ?: return@LaunchedEffect
-                            replayBrowse = replayBrowse + (workbench to before.copy(loading = true))
-                            val page = runCatching {
-                                com.craxiom.networksurvey.services.TaskReplayController.browse(
-                                    category = workbench.replayCategory,
-                                    atOrBefore = replay.end,
-                                    after = cursor,
-                                )
-                            }.getOrNull()
-                            val current = replayBrowse[workbench] ?: before
-                            replayBrowse = replayBrowse + (workbench to current.copy(
-                                records = (current.records + page?.records.orEmpty()).distinctBy(DiagRecord::id),
-                                next = page?.next,
-                                hasMore = page?.hasMore == true,
-                                loading = false,
-                            ))
-                        }
                         Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         }

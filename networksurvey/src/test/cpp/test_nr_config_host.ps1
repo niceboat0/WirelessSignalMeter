@@ -52,6 +52,8 @@ using System;
 using System.Runtime.InteropServices;
 public static class NrConfigTest {
     [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int test_first_measurement();
+    [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr nr_neighbor_status(int sim, long now);
     public static string Neighbors(int sim, long now) {
         return Marshal.PtrToStringAnsi(nr_neighbor_status(sim, now));
@@ -110,6 +112,9 @@ public static class NrConfigTest {
     }
 }
 "@
+$result = [NrConfigTest]::test_first_measurement()
+if ($result) { throw "First serving measurement test failed at line $result" }
+Write-Output 'PASS first valid serving snapshot per SIM, no burst duplicates, immediate recovery after silence'
 foreach ($sim in 0..2) {
     $text = [NrConfigTest]::Neighbors($sim, (1000 + $sim * 5000))
     $row = $text | ConvertFrom-Json
