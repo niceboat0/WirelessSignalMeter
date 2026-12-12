@@ -2287,7 +2287,8 @@ static void parse_lte_b17f(const uint8_t *b, int n) {
 #include "lte_b179_serving.h"
 /* --- 0xB193 LTE ML1 serving cell meas response (subpacket 0x19) --- */
 /* Field offsets and the run10 QMDL cross-check live in lte_b193_cell.h.
- * v36/v48/v50/v66 subpacket headers differ; see parse_lte_b193 below. */
+ * v36/v48/v50/v66 subpacket headers differ; parse_lte_b193 uses the
+ * calibrated legacy layouts and the v66 helper below. */
 /* 2.3: in RRC connected B193 arrives ~75x/s (run9: 12,825 packets in 170 s, 5.5 MB/h of JSON). The serving cell
    state still updates on every packet; the lte_meas JSON line is limited to one per cell every 500 ms with the mean
    RSRP/RSRQ/RSSI/SINR over the window. The raw QMDL keeps every packet. */
@@ -2391,10 +2392,92 @@ static void b193_unsettled_sample(int sv, const uint8_t *b, int n) {
         head[i * 3 + 2] = (i + 1 < hn) ? ' ' : '\0';
     }
     struct jb j; jb_init(&j, "unknown_layout");
-    jb_add(&j, ",\"code\":\"0xB193\",\"ver\":\"0x%x\",\"len\":%d,\"why\":\"rsrp window (v%d offsets unsettled)\",\"head\":\"%s\"",
+    jb_add(&j, ",\"code\":\"0xB193\",\"ver\":\"0x%x\",\"len\":%d,\"why\":\"no valid decoded fields (v%d)\",\"head\":\"%s\"",
            (unsigned)sv, n, sv, head);
     jb_emit(&j);
 }
+/* B193 ML1 fields use the same fixed-point scales across the legacy layouts.
+ * The combined RSRP field is the only one whose base differs on v48: the
+ * modem stores it with a +40 dB offset (raw + 640), while each RX-chain
+ * field remains on the -180 dBm base. */
+static int b193_decode_rsrp(unsigned raw, int bits, int add, double *out) {
+    unsigned invalid = bits >= 31 ? UINT_MAX : ((1U << bits) - 1U);
+    if (raw == invalid || raw == 0x961) return 0;
+    double value = -180.0 + ((double)raw + add) * 0.0625;
+    if (value < -144.0 || value > -40.0) return 0;
+    *out = value;
+    return 1;
+}
+
+static int b193_decode_rsrq(unsigned raw, int bits, double *out) {
+    unsigned invalid = bits >= 31 ? UINT_MAX : ((1U << bits) - 1U);
+    if (raw == invalid || raw == 0x281) return 0;
+    double value = -30.0 + raw * 0.0625;
+    if (value <= -30.0 || value > 5.0) return 0;
+    *out = value;
+    return 1;
+}
+
+static int b193_decode_sinr(unsigned raw, int bits, double *out) {
+    unsigned invalid = bits >= 31 ? UINT_MAX : ((1U << bits) - 1U);
+    int max_code = (30 + 20) * 10;
+    if (raw == invalid || raw > (unsigned)max_code) return 0;
+    double value = -20.0 + raw * 0.1;
+    if (value < -20.0 || value > 30.0) return 0;
+    *out = value;
+    return 1;
+}
+
+/* Older LTE modems wrap the flat v57 measurement block in subpacket 0x19.
+ * This layout is common in CU/RCU exports (the block is 172 bytes and the
+ * two CRS SINR values live at the same content+164/+168 offsets used by the
+ * offline decoder).  The block has no calibrated RSRP field; keep the MR /
+ * B179 chain as the RSRP source and only publish the Q8.8 SINR values here. */
+static void parse_lte_b193_v57(const uint8_t *sb, int sbl, long earfcn, unsigned report) {
+    if (!sb || sbl < 164) {
+        unknown_layout(0xB193, 57, sb, sbl, "v57 block too short");
+        return;
+    }
+    double values[2] = { NA_F, NA_F };
+    int valid = 0;
+    for (int rx = 0; rx < 2; rx++) {
+        unsigned raw = rd16(sb + 156 + rx * 4);
+        if (raw == 0x8000) continue;
+        int16_t signed_raw = (int16_t)raw;
+        double value = (double)signed_raw / 256.0;
+        if (value < -40.0 || value > 60.0) continue;
+        values[rx] = value;
+        valid++;
+    }
+    layout_seen(0xB193, 57, sb, sbl);
+    if (!valid) return;
+
+    double sinr = values[0];
+    if (values[1] != NA_F && (sinr == NA_F || values[1] > sinr)) sinr = values[1];
+    int pci = (g_lte.arfcn == earfcn) ? g_lte.pci : -1;
+    struct jb j; jb_init(&j, "lte_meas");
+    jb_add(&j, ",\"src\":\"B193\",\"pci\":%d,\"earfcn\":%ld,\"cc\":0,\"is_serving\":1,\"ca_report\":%u",
+           pci, earfcn, report);
+    jb_f(&j, "sinr", sinr);
+    if (values[0] != NA_F) jb_f(&j, "sinr_rx0", values[0]);
+    if (values[1] != NA_F) jb_f(&j, "sinr_rx1", values[1]);
+    jb_add(&j, ",\"subver\":57,\"sinr_agg\":\"max_rx\"}");
+    jb_emit(&j);
+
+    /* Preserve the serving RSRP/RSRQ values already anchored by MR/B179. */
+    if (g_lte.arfcn < 0 || g_lte.arfcn == earfcn) {
+        g_lte.arfcn = earfcn;
+        g_lte.sinr = sinr;
+        g_lte.t_meas = mono_ms();
+        g_lte.t_sinr = g_lte.t_meas;
+        g_lte.sinr_rx_mask = (values[0] != NA_F ? 1 : 0) | (values[1] != NA_F ? 2 : 0);
+        g_lte.sinr_rx[0] = values[0];
+        g_lte.sinr_rx[1] = values[1];
+        snprintf(g_lte.sinr_agg, sizeof(g_lte.sinr_agg), "max_rx");
+        snprintf(g_lte.sinr_src, sizeof(g_lte.sinr_src), "B193");
+    }
+}
+
 static void parse_lte_b193(const uint8_t *b, int n) {
     if (n < 8 || b[0] != 1) { unknown_layout(0xB193, n ? b[0] : 0, b, n, "version"); return; }
     unsigned report = ++g_b193_report;
@@ -2406,12 +2489,49 @@ static void parse_lte_b193(const uint8_t *b, int n) {
         int sbl = size - 4;
         pos += size;
         if (id != 0x19 || sbl < 8) continue;
-        long earfcn = rd32(sb); int ncells = rd16(sb + 4);
+        long earfcn = rd32(sb); int ncells = 0;
         if (earfcn < 0 || earfcn > 262143) continue;
-        int cell0 = 0, csz = 0, snr_off = 0;
-        if (sv == 36) { cell0 = 8; csz = 128; snr_off = 80; }
-        else if (sv == 48 || sv == 50) { cell0 = 12; csz = 140; snr_off = 92; }
-        else if (sv == 66) { parse_lte_b193_v66(sb, sbl, earfcn, report); continue; }
+        int cell0 = 0, csz = 0, valid_rx = 0, valid_rx_bits = 0;
+        int pci_bit = 0, slot_bit = 9, serving_bit = 12;
+        int rsrp_bit = 0, rsrp_add = 0, rsrq_bit = 0;
+        int rsrp_rx_bit[4] = { 0, 0, 0, 0 }, rsrq_rx_bit[4] = { 0, 0, 0, 0 };
+        int sinr_bit[4] = { 0, 0, 0, 0 };
+        if (sv == 36) {
+            /* qbm layout: cells @64, 1024-bit records, 16-bit count. */
+            cell0 = 8; csz = 128; ncells = lebits(sb, 32, 16);
+            rsrp_bit = 236; rsrq_bit = 352;
+            rsrp_rx_bit[0] = 138; rsrp_rx_bit[1] = 172;
+            rsrq_rx_bit[0] = 288; rsrq_rx_bit[1] = 308;
+            rsrq_rx_bit[2] = 330; rsrq_rx_bit[3] = 340;
+            sinr_bit[0] = 640; sinr_bit[1] = 649; sinr_bit[2] = 672; sinr_bit[3] = 681;
+        } else if (sv == 48) {
+            /* qbm layout: cells @96, 1120-bit records, 16-bit count. */
+            cell0 = 12; csz = 140; ncells = lebits(sb, 32, 16);
+            rsrp_bit = 268; rsrp_add = 640; rsrq_bit = 384;
+            rsrp_rx_bit[0] = 138; rsrp_rx_bit[1] = 172;
+            rsrp_rx_bit[2] = 204; rsrp_rx_bit[3] = 256;
+            rsrq_rx_bit[0] = 320; rsrq_rx_bit[1] = 340;
+            rsrq_rx_bit[2] = 362; rsrq_rx_bit[3] = 372;
+            sinr_bit[0] = 736; sinr_bit[1] = 745; sinr_bit[2] = 768; sinr_bit[3] = 777;
+        } else if (sv == 50) {
+            /* qbm layout: cells @64, 1312-bit records, 3-bit count and a
+             * 16-bit RX-valid mask at the beginning of each cell. */
+            cell0 = 8; csz = 164; ncells = lebits(sb, 32, 3);
+            pci_bit = 64; slot_bit = 73; serving_bit = 76;
+            valid_rx = 0; valid_rx_bits = 16;
+            rsrp_bit = 332; rsrq_bit = 448;
+            rsrp_rx_bit[0] = 202; rsrp_rx_bit[1] = 236;
+            rsrp_rx_bit[2] = 268; rsrp_rx_bit[3] = 320;
+            rsrq_rx_bit[0] = 384; rsrq_rx_bit[1] = 404;
+            rsrq_rx_bit[2] = 426; rsrq_rx_bit[3] = 436;
+            sinr_bit[0] = 864; sinr_bit[1] = 873; sinr_bit[2] = 896; sinr_bit[3] = 905;
+        } else if (sv == 66) {
+            parse_lte_b193_v66(sb, sbl, earfcn, report);
+            continue;
+        } else if (sv == 57) {
+            parse_lte_b193_v57(sb, sbl, earfcn, report);
+            continue;
+        }
         if (!csz) {
             unknown_layout(0xB193, (uint32_t)sv, b, n, "subpkt version");
             continue;
@@ -2420,56 +2540,99 @@ static void parse_lte_b193(const uint8_t *b, int n) {
         for (int c = 0; c < ncells && c < 8; c++) {
             if (cell0 + (c + 1) * csz > sbl) break;
             const uint8_t *cb = sb + cell0 + c * csz;
-            uint16_t v0 = rd16(cb);
-            int pci = v0 & 0x1ff, scell_idx = (v0 >> 9) & 7, is_scell = (v0 >> 12) & 1;
+            int pci = lebits(cb, pci_bit, 9);
+            int scell_idx = lebits(cb, slot_bit, 3);
+            int is_serving = lebits(cb, serving_bit, 1);
             if (pci > 503) continue;
-            const uint8_t *rb = cb + 16;
-            /* The v48/v50 bit offsets are carried over from the v36 replay and are
-                NOT settled: v66 modems (SM8750, run10 QMDL 2026-11-29) never emit
-                these subpacket versions, so the capture pipeline cannot calibrate
-                them by itself and they need a QMDL from an older modem (SD765G
-                class) camped on LTE — tools/b193_calibrate.py prints the version
-                histogram for such a capture. Until then the offsets stay guesswork:
-                the 2026-11-27 Redmi K30 export reported rsrp=+10 dBm together with
-                rsrq=-30 and rssi=-110, the last two being exactly the formula
-                floors, i.e. those bit fields read as zero. That reading is not
-                usable, and without a window check it overwrites the serving cell
-                and the UI shows RSRP=+10. Apply the physical window the v66 path
-                already has, so an unsettled offset cannot publish a value. */
-            double rsrp = -180.0 + lebits(rb, 108, 12) * 0.0625 + 40.0;
-            if (rsrp < -144.0 || rsrp > -40.0) continue;
-            double rsrq = -30.0 + lebits(rb, 224, 10) * 0.0625;
-            double rssi = -110.0 + lebits(rb, 320, 11) * 0.0625;
-            double snr0 = lebits(cb + snr_off, 0, 9) * 0.1 - 20.0;
-            double snr1 = lebits(cb + snr_off, 9, 9) * 0.1 - 20.0;
+            int rx_mask = valid_rx_bits ? (int)lebits(cb, valid_rx, valid_rx_bits) & 0xf : 0xf;
+            double rsrp = NA_F, rsrq = NA_F, sinr = NA_F;
+            int have_rsrp = b193_decode_rsrp(lebits(cb, rsrp_bit, 12), 12, rsrp_add, &rsrp);
+            if (!have_rsrp) {
+                for (int rx = 0; rx < 4; rx++) {
+                    if (!(rx_mask & (1 << rx)) || !rsrp_rx_bit[rx]) continue;
+                    double value;
+                    if (b193_decode_rsrp(lebits(cb, rsrp_rx_bit[rx], 12), 12, 0, &value) &&
+                        (!have_rsrp || value > rsrp)) { rsrp = value; have_rsrp = 1; }
+                }
+            }
+            int have_rsrq = b193_decode_rsrq(lebits(cb, rsrq_bit, 10), 10, &rsrq);
+            if (!have_rsrq) {
+                for (int rx = 0; rx < 4; rx++) {
+                    if (!(rx_mask & (1 << rx)) || !rsrq_rx_bit[rx]) continue;
+                    double value;
+                    if (b193_decode_rsrq(lebits(cb, rsrq_rx_bit[rx], 10), 10, &value) &&
+                        (!have_rsrq || value > rsrq)) { rsrq = value; have_rsrq = 1; }
+                }
+            }
+            int have_sinr = 0, sinr_mask = 0;
+            double sinr_rx[4] = { NA_F, NA_F, NA_F, NA_F };
+            for (int rx = 0; rx < 4; rx++) {
+                if (!(rx_mask & (1 << rx)) || !sinr_bit[rx]) continue;
+                double value;
+                if (b193_decode_sinr(lebits(cb, sinr_bit[rx], 9), 9, &value)) {
+                    sinr_rx[rx] = value; sinr_mask |= 1 << rx;
+                    if (!have_sinr || value > sinr) { sinr = value; have_sinr = 1; }
+                }
+            }
+            /* A chain with no valid RSRP is not a usable SINR antenna. This
+             * also filters the zero-filled unused chains in v36/v48 records. */
+            int rsrp_chain_mask = 0;
+            for (int rx = 0; rx < 4; rx++) {
+                if (!(rx_mask & (1 << rx)) || !rsrp_rx_bit[rx]) continue;
+                double value;
+                if (b193_decode_rsrp(lebits(cb, rsrp_rx_bit[rx], 12), 12, 0, &value))
+                    rsrp_chain_mask |= 1 << rx;
+            }
+            sinr_mask &= rsrp_chain_mask;
+            sinr = NA_F; have_sinr = 0;
+            for (int rx = 0; rx < 4; rx++) {
+                if (!(sinr_mask & (1 << rx))) continue;
+                if (!have_sinr || sinr_rx[rx] > sinr) { sinr = sinr_rx[rx]; have_sinr = 1; }
+            }
+            if (!have_rsrp && !have_rsrq && !have_sinr) continue;
             emitted++;
-            if (rsrp >= -140.0) power_count++;
-            if (rsrq > -30.0 && rsrq <= 5.0) quality_count++;
+            if (have_rsrp) power_count++;
+            if (have_rsrq) quality_count++;
             struct jb j; jb_init(&j, "lte_meas");
-            jb_add(&j, ",\"src\":\"B193\",\"pci\":%d,\"earfcn\":%ld,\"cc\":%d,\"is_scell\":%d", pci, earfcn, scell_idx, is_scell);
-            jb_f(&j, "rsrp", rsrp); jb_f(&j, "rsrq", rsrq); jb_f(&j, "rssi", rssi);
-            jb_f(&j, "sinr", snr0); jb_f(&j, "sinr_rx0", snr0); jb_f(&j, "sinr_rx1", snr1);
+            jb_add(&j, ",\"src\":\"B193\",\"pci\":%d,\"earfcn\":%ld,\"cc\":%d,\"is_serving\":%d,\"ca_report\":%u", pci, earfcn, scell_idx, is_serving, report);
+            if (have_rsrp) jb_f(&j, "rsrp", rsrp);
+            if (have_rsrq) jb_f(&j, "rsrq", rsrq);
+            if (have_sinr) jb_f(&j, "sinr", sinr);
+            for (int rx = 0; rx < 4; rx++) {
+                if (rsrp_rx_bit[rx] && (rx_mask & (1 << rx))) {
+                    double value;
+                    if (b193_decode_rsrp(lebits(cb, rsrp_rx_bit[rx], 12), 12, 0, &value)) {
+                        char key[16]; snprintf(key, sizeof(key), "rsrp_rx%d", rx); jb_f(&j, key, value);
+                    }
+                }
+                if (rsrq_rx_bit[rx] && (rx_mask & (1 << rx))) {
+                    double value;
+                    if (b193_decode_rsrq(lebits(cb, rsrq_rx_bit[rx], 10), 10, &value)) {
+                        char key[16]; snprintf(key, sizeof(key), "rsrq_rx%d", rx); jb_f(&j, key, value);
+                    }
+                }
+                if (sinr_mask & (1 << rx)) {
+                    char key[16]; snprintf(key, sizeof(key), "sinr_rx%d", rx); jb_f(&j, key, sinr_rx[rx]);
+                }
+            }
             jb_add(&j, ",\"subver\":%d", sv);
             jb_emit(&j);
-            if (c == 0 && scell_idx == 0) {
+            if (is_serving && scell_idx == 0) {
                 serving_update(&g_lte, pci, earfcn, "B193");
-                g_lte.rsrp = rsrp; g_lte.rsrq = rsrq; g_lte.rssi = rssi; g_lte.sinr = snr0;
-                g_lte.t_meas = g_lte.t_sinr = mono_ms();
-                g_lte.sinr_rx_mask = 0;
-                g_lte.sinr_agg[0] = 0;
+                if (have_rsrp) g_lte.rsrp = rsrp;
+                if (have_rsrq) g_lte.rsrq = rsrq;
+                g_lte.rssi = NA_F;
+                if (have_sinr) g_lte.sinr = sinr;
+                g_lte.t_meas = mono_ms();
+                if (have_sinr) g_lte.t_sinr = g_lte.t_meas;
+                g_lte.sinr_rx_mask = sinr_mask;
+                for (int rx = 0; rx < 4; rx++) g_lte.sinr_rx[rx] = sinr_rx[rx];
+                snprintf(g_lte.sinr_agg, sizeof(g_lte.sinr_agg), "%s", have_sinr ? "max_rx" : "");
                 snprintf(g_lte.src, sizeof(g_lte.src), "B193");
                 snprintf(g_lte.sinr_src, sizeof(g_lte.sinr_src), "B193");
             }
         }
-        /* The v66 path reports here through its own counters; v48/v50 used to
-           report nothing, so the diagnostics pane showed received=929 with
-           decoded_blocks=0 and gave no hint that anything was parsed. */
         neighbor_decoded(0xB193, emitted, power_count, quality_count, 0, 0);
-        /* #119: RMX2202 (SM8350) sent 2485 B193 frames of 160 bytes (v48/v50,
-           one 140-byte cell) and every cell failed the RSRP window above.
-           Keep one whole frame per subpacket version in the export so the
-           offsets can be calibrated offline; the 64-byte unknown_layout head
-           ends before the RSRQ/RSSI fields. */
         if (!emitted && ncells > 0) b193_unsettled_sample(sv, b, n);
     }
 }

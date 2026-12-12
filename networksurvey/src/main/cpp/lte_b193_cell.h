@@ -21,11 +21,9 @@
  *         u32 @68 RSSI bits 0-10 (raw/16 - 110 dBm),
  *         per-RX SINR: 10-bit codes at bits 832/842/864/874 (lte_b193_sinr.h).
  *
- * The v36/v48/v50 paths in root_diag.c keep their replay-derived offsets.
- * v66 modems never emit those versions, so they cannot be calibrated with an
- * SM8750 capture; they need a QMDL recorded on an older modem (SD765G class)
- * while camped on LTE. tools/b193_calibrate.py prints the subpacket-version
- * histogram and decoded values of any B193 trace to support that work.
+ * The v36/v48/v50 paths in root_diag.c use the calibrated legacy layouts
+ * from qcom-band-menu. v66 remains in this header because its cell structure
+ * is shared by the production decoder and the frame regression test.
  */
 #include <stdint.h>
 

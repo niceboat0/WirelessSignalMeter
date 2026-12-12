@@ -574,6 +574,10 @@ private val DiagRecord.isUnknownRrc: Boolean
     get() = type == "rrc" && data.optBoolean("decode_incomplete") &&
         data.optString("ch").let { it == "?" || it.startsWith("pdu", ignoreCase = true) }
 
+private val DiagRecord.isUnknownMrEvent: Boolean
+    get() = type == "event" && data.optString("event") == "mr_trigger" &&
+        MeasEventName.name(data.optString("report")) == null
+
 private val DiagRecord.isPacket: Boolean get() = type == "rrc" || type == "nas" || type == "nas_pdu" || type == "sip"
 private val DiagRecord.isTimelineEvent: Boolean
     get() = protocol == SignalingProtocol.Event || data.optBoolean("timeline_event")
@@ -833,10 +837,8 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     var search by rememberSaveable { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showPaging by rememberSaveable { mutableStateOf(true) }
-    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showPrivateFields by remember { mutableStateOf(RootDiagPrefs.showPrivateFields(context)) }
     var menuOpen by remember { mutableStateOf(false) }
-    var verifySim by remember { mutableStateOf(false) }
     val exportScope = rememberCoroutineScope()
     val signalingExporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
@@ -869,7 +871,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    val visible = remember(cardRecords, workbench, filter, eventFilter, search, showPaging, showDiagnostics) {
+    val visible = remember(cardRecords, workbench, filter, eventFilter, search, showPaging) {
         val query = search.trim()
         cardRecords.filter { record ->
             val nas = record.data.optString("nested_nas").ifBlank {
@@ -877,13 +879,13 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
             }
             val shown = if (workbench == Workbench.Signaling) {
                 record.isSignalingMessage &&
-                    record.matches(filter, showDiagnostics || query.isNotEmpty()) &&
-                    (!record.isUnknownRrc || showDiagnostics || query.isNotEmpty()) &&
+                    record.matches(filter, query.isNotEmpty()) &&
+                    (!record.isUnknownRrc || query.isNotEmpty()) &&
                     (showPaging || query.isNotEmpty() || !record.isPaging)
             } else {
                 record.isWorkbenchEvent && record.matchesEvent(eventFilter)
             }
-            shown && (query.isEmpty() || record.title().contains(query, ignoreCase = true) ||
+            shown && !record.isUnknownMrEvent && (query.isEmpty() || record.title().contains(query, ignoreCase = true) ||
                 record.data.optString("msg").contains(query, ignoreCase = true) ||
                 record.data.optString("event").contains(query, ignoreCase = true) ||
                 record.data.optString("title_key").contains(query, ignoreCase = true) ||
@@ -936,7 +938,6 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
         )
         return
     }
-    DiagSimVerificationDialog(verifySim, viewModel) { verifySim = false }
     Scaffold(
         topBar = {
             TitleBar(stringResource(R.string.tool_signaling_title), compact = true, onBackClick = onBack,
@@ -946,7 +947,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                         if (!searchOpen) search = ""
                     }, active = searchOpen),
                     AppBarAction(R.drawable.ic_filter, R.string.diag_message_options, onClick = { menuOpen = true },
-                        active = !showPaging || showDiagnostics),
+                        active = !showPaging),
                 ))
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -976,11 +977,6 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                         )
                         HorizontalDivider()
                         AppMenuItem(
-                            title = stringResource(R.string.diag_sim_verify),
-                            enabled = !replay.active,
-                            onClick = { menuOpen = false; verifySim = true },
-                        )
-                        AppMenuItem(
                             title = stringResource(if (running) R.string.diag_pause else R.string.diag_retry),
                             enabled = !replay.active,
                             onClick = { menuOpen = false; if (running) viewModel.pause() else viewModel.retry() },
@@ -988,10 +984,6 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                         AppMenuItem(
                             title = stringResource(if (showPaging) R.string.diag_hide_paging else R.string.diag_show_paging),
                             onClick = { menuOpen = false; showPaging = !showPaging },
-                        )
-                        AppMenuItem(
-                            title = stringResource(if (showDiagnostics) R.string.diag_hide_diagnostics else R.string.diag_show_diagnostics),
-                            onClick = { menuOpen = false; showDiagnostics = !showDiagnostics },
                         )
                     }
             }
@@ -1126,7 +1118,6 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
     val exportProgress by viewModel.qmdlExportProgress.collectAsStateWithLifecycle()
     var confirmQmdl by rememberSaveable { mutableStateOf(false) }
     var confirmExport by rememberSaveable { mutableStateOf(false) }
-    var recordDlf by rememberSaveable { mutableStateOf(false) }
     val qmdlExporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
@@ -1147,17 +1138,13 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
         dismissText = stringResource(android.R.string.cancel),
         onConfirm = {
             confirmQmdl = false
-            viewModel.startQmdl(if (recordDlf) DiagLogFormat.Dlf else DiagLogFormat.Qmdl)
+            viewModel.startQmdl(DiagLogFormat.Qmdl)
         },
     ) {
         Text(stringResource(R.string.diag_qmdl_description))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = !recordDlf, onClick = { recordDlf = false })
+            RadioButton(selected = true, onClick = null)
             Text(stringResource(R.string.diag_qmdl_format_qmdl))
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = recordDlf, onClick = { recordDlf = true })
-            Text(stringResource(R.string.diag_qmdl_format_dlf))
         }
     }
     AppDialog(
@@ -1203,7 +1190,7 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
                 Text(stringResource(R.string.diag_qmdl_exporting, progress))
             }
         }
-        val formatName = if (qmdl.format == DiagLogFormat.Dlf) "DLF" else "QMDL"
+        val formatName = "QMDL"
         val result = qmdl.result
         if (qmdl.droppedRecords > 0 && (active || result != null)) {
             Text(
