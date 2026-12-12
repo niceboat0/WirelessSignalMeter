@@ -310,7 +310,9 @@ fun BaiduTowerMapScreen(
                     pointsDb.getByRange(
                         minLat - latSpan * 0.12, minLon - lonSpan * 0.12,
                         maxLat + latSpan * 0.12, maxLon + lonSpan * 0.12,
-                        netFilter, metric == "SINR", 600,
+                        // The map is also the viewer for background samples, so show every
+                        // point in the current viewport instead of truncating at 600.
+                        netFilter, metric == "SINR", 0,
                     )
                 }
             }.getOrDefault(emptyList())

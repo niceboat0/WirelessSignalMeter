@@ -193,22 +193,23 @@ class NetworkSurveyActivity : AppCompatActivity(), StartupDialogActions {
         isForeground = false
         stopFrameMetrics()
         runCatching { unregisterReceiver(wallpaperChangedReceiver) }
-        mapTrack.detach()
+        // Map tracking stays attached while the app is backgrounded so points continue to be sampled.
 
-        if (networkSurveyService != null) {
+        networkSurveyService?.let { service ->
             val applicationContext = applicationContext
+            service.onUiHidden()
 
-            networkSurveyService!!.onUiHidden()
-
-            if (!networkSurveyService!!.isBeingUsed) {
-                // We can safely shutdown the service since both logging and the connections are turned off
+            if (!service.isBeingUsed) {
+                // We can safely shut down the service since both logging and the connections are off.
+                // Detach the map listener as well; explicit unbind does not guarantee a
+                // subsequent onServiceDisconnected callback.
                 val networkSurveyServiceIntent = Intent(
                     applicationContext,
                     NetworkSurveyService::class.java
                 )
                 stopService(networkSurveyServiceIntent)
+                mapTrack.detach()
             }
-
         }
 
         if (surveyServiceBound) {
@@ -231,6 +232,7 @@ class NetworkSurveyActivity : AppCompatActivity(), StartupDialogActions {
         stopFrameMetrics()
         // Clear the GNSS failure listener to prevent callbacks to a destroyed activity
         networkSurveyService?.clearGnssFailureListener()
+        mapTrack.detach()
         networkSurveyService = null
         super.onDestroy()
     }
@@ -692,9 +694,7 @@ class NetworkSurveyActivity : AppCompatActivity(), StartupDialogActions {
             networkSurveyService = binder.service as NetworkSurveyService
             networkSurveyService!!.onUiVisible(this@NetworkSurveyActivity)
             networkSurveyService!!.registerGnssFailureListener(gnssFailureListener)
-            if (isForeground) {
-                mapTrack.attach(networkSurveyService!!)
-            }
+            mapTrack.attach(networkSurveyService!!)
 
             val cellularLoggingEnabled = networkSurveyService!!.isCellularLoggingEnabled
             if (turnOnCellularLoggingOnNextServiceConnection && !cellularLoggingEnabled) {

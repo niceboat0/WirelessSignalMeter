@@ -206,7 +206,7 @@ internal object TaskDatasetPackage {
                 TaskDatasetSource(stage, mapOf("captures/input${if (journal) ".cqt.jsonl" else ".cqt.json"}" to archive), task)
             } else {
                 if (name.endsWith(".qmdl", true) || name.endsWith(".dlf", true)) {
-                    throw IOException("单独的 QMDL/DLF 不包含完整回放索引，请选择完整任务数据包")
+                    throw IOException("单独的 QMDL 不包含完整回放索引，请选择完整数据集")
                 }
                 unpack(archive, stage) { job.ensureActive() }
             }

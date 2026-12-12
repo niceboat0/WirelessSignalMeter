@@ -37,7 +37,8 @@ internal enum class TaskRecordingFormat(val label: String, val diagFormat: DiagL
          * can record it, otherwise CSV (no root / no DIAG means QMDL/DLF cannot start).
          */
         fun startDefault(planChoice: TaskRecordingFormat?, diagAvailable: Boolean): TaskRecordingFormat {
-            val chosen = planChoice?.takeIf { it.records } ?: if (diagAvailable) Qmdl else Csv
+            val saved = planChoice?.takeIf { it.records } ?: if (diagAvailable) Qmdl else Csv
+            val chosen = if (saved == Dlf) Qmdl else saved
             return if (chosen.diagFormat != null && !diagAvailable) Csv else chosen
         }
 

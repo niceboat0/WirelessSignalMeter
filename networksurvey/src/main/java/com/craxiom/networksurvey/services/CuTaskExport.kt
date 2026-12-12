@@ -33,7 +33,7 @@ internal object CuTaskExport {
 
     suspend fun sources(context: Context, taskId: String): List<Source> = withContext(Dispatchers.IO) {
         val files = TaskDatasetStore.recordingFiles(context, taskId).filter { it.extension in setOf("qmdl", "dlf") }
-        check(files.isNotEmpty()) { "请先录制 QMDL 或 DLF，再导出 CU" }
+        check(files.isNotEmpty()) { "请先录制 QMDL，再导出 CU" }
         val found = sortedSetOf<Int>()
         val job = currentCoroutineContext()
         for (directory in files.mapNotNull(File::getParentFile).distinct()) {
@@ -91,7 +91,7 @@ internal object CuTaskExport {
             }
             val hasTaskCqt = source.files.keys.any { it.startsWith("task-data/") && it.endsWith(".cqt.jsonl") }
             val rawFiles = source.files.filter { (path, file) -> path.startsWith("raw/") && file.extension in setOf("qmdl", "dlf") }
-            check(rawFiles.isNotEmpty()) { "没有 QMDL/DLF 原始记录，无法生成 CU" }
+            check(rawFiles.isNotEmpty()) { "没有 QMDL 原始记录，无法生成 CU" }
             /* TestInfo is emitted before the frame scan below. Resolve the first
              * valid DT position up front so the standard XML carries the same
              * origin as the 228-byte CU header. */
@@ -541,7 +541,7 @@ internal object CuTaskExport {
     }
 
     internal fun frameDlf(record: ByteArray): ByteArray {
-        check(record.size in 12..65535 && ((record[0].toInt() and 255) or ((record[1].toInt() and 255) shl 8)) == record.size) { "DLF 原始记录长度无效" }
+        check(record.size in 12..65535 && ((record[0].toInt() and 255) or ((record[1].toInt() and 255) shl 8)) == record.size) { "原始记录长度无效" }
         val out = java.io.ByteArrayOutputStream(record.size + 8)
         var crc = 0xffff
         fun escaped(b: Int) { if (b == 0x7d || b == 0x7e) { out.write(0x7d); out.write(b xor 0x20) } else out.write(b) }

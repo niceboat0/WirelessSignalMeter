@@ -305,7 +305,7 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
             item {
                 Text("数据格式", style = MaterialTheme.typography.titleSmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TaskRecordingFormat.entries.filter { it.records }.forEach { format ->
+                    TaskRecordingFormat.entries.filter { it.records && it != TaskRecordingFormat.Dlf }.forEach { format ->
                         FilterChip(format == startRecording, { startRecording = format },
                             label = { Text(format.label) })
                     }

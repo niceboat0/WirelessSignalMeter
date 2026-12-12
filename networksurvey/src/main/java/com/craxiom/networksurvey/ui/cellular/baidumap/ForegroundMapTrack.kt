@@ -124,13 +124,13 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
             }
         }
         val samples = Channel<Capture>(64)
-        val throttle = MapTickThrottle(500L)
+        val throttle = MapTickThrottle(1_000L)
         val tickJob = scope.launch {
             while (isActive) {
-                delay(500L)
+                delay(1_000L)
                 val point = latestPoint ?: continue
                 val currentTask = tasks?.observationTask()
-                if (currentTask?.id != point.taskId ||
+                if ((point.taskId?.isNotBlank() == true && currentTask?.id != point.taskId) ||
                     currentTask?.let { recallSurveyLocationMode(app, it.id) } == com.craxiom.networksurvey.model.SurveyLocationMode.CQT ||
                     System.currentTimeMillis() - point.timestamp !in 0..10_000L) {
                     latestPoint = null
@@ -172,11 +172,11 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                 }
                 try {
                     when (sample) {
-                        is Capture.Cell -> withContext(Dispatchers.IO) {
+                        is Capture.Cell -> if (sample.cell.taskId.isNotBlank()) withContext(Dispatchers.IO) {
                             store.bindMission(sample.cell.taskId, sample.mission)
                             cellEvents.accept(sample.cell).forEach(store::append)
                         }
-                        is Capture.Service -> withContext(Dispatchers.IO) {
+                        is Capture.Service -> if (sample.state.taskId.isNotBlank()) withContext(Dispatchers.IO) {
                             store.bindMission(sample.state.taskId, sample.mission)
                             serviceEvents.accept(sample.state).forEach(store::append)
                         }
@@ -200,13 +200,14 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                 val task = try { tasks?.observationTask() } catch (error: android.database.SQLException) {
                     Timber.w(error, "Could not start survey task")
                     null
-                } ?: return
-                val indoor = recallSurveyLocationMode(app, task.id) == com.craxiom.networksurvey.model.SurveyLocationMode.CQT
+                }
+                val taskId = task?.id.orEmpty()
+                val indoor = task?.let { recallSurveyLocationMode(app, it.id) } == com.craxiom.networksurvey.model.SurveyLocationMode.CQT
                 val now = SystemClock.elapsedRealtimeNanos()
                 val stamp = System.currentTimeMillis()
                 val slot = SubscriptionManager.getSlotIndex(subscriptionId).takeIf { it >= 0 }
                 val rat = if (station.networkType in setOf("NR", "5G")) "NR" else "LTE"
-                val cell = ObservedCell(task.id, subscriptionId, slot, stamp, now / 1_000_000,
+                val cell = ObservedCell(taskId, subscriptionId, slot, stamp, now / 1_000_000,
                     SurveyTaskStore.CLOCK_ID, rat, station.cellId.takeIf { it > 0 },
                     station.pci.takeIf { it in 0..1007 }, station.earfcn.takeIf { it >= 0 },
                     "${station.mcc}-${station.mnc}".takeIf { station.mcc > 0 })
@@ -217,7 +218,7 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                 val mission = service.missionIdForRecords.takeIf { service.isMissionSessionActive }
                 val point = if (indoor || location == null || station.rsrp !in -160..-20 && station.sinr !in -40..50) null
                 else MapPointRecord().apply {
-                    taskId = task.id
+                    taskId = taskId.ifBlank { null }
                     missionId = mission
                     this.subscriptionId = subscriptionId
                     timestamp = stamp
@@ -253,11 +254,12 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                 val task = try { tasks?.observationTask() } catch (error: android.database.SQLException) {
                     Timber.w(error, "Could not start survey task")
                     null
-                } ?: return
+                }
+                val taskId = task?.id.orEmpty()
                 val now = SystemClock.elapsedRealtimeNanos()
                 val slot = SubscriptionManager.getSlotIndex(subscriptionId).takeIf { it >= 0 }
                 val state = ObservedServiceState(
-                    task.id, subscriptionId, slot, System.currentTimeMillis(), now / 1_000_000,
+                    taskId, subscriptionId, slot, System.currentTimeMillis(), now / 1_000_000,
                     SurveyTaskStore.CLOCK_ID, technologyInfo.registrationLost, technologyInfo.dataDisplay,
                     technologyInfo.voiceDisplay, technologyInfo.registeredPlmn?.takeIf { it.isNotBlank() },
                 )
