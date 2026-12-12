@@ -619,7 +619,7 @@
     <string name="diag_event_cell_change">服务小区变化</string>
     <string name="diag_qmdl_recording">正在录制 %1$s · %2$d 包 · %3$s</string>
     <string name="diag_qmdl_saved">录制已保存</string>
-    <string name="diag_qmdl_limit">录制已达到 128 MB</string>
+    <string name="diag_qmdl_limit">录制已达到单文件上限</string>
     <string name="diag_qmdl_interrupted">录制已中断</string>
     <string name="diag_qmdl_empty">没有录到 DIAG 数据包。</string>
     <string name="diag_qmdl_failed">录制失败</string>

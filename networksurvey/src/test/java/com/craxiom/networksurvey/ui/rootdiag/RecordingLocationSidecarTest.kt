@@ -80,7 +80,8 @@ class RecordingLocationSidecarTest {
         side.open("task-1", SurveyLocationMode.DT, "clock-a")
         side.accept(fix(latitude = 31.0, longitude = 121.0, elapsedRealtimeMs = 1_000, clockId = "clock-a"))
         side.accept(fix(latitude = 31.00001, longitude = 121.0, elapsedRealtimeMs = 2_000, clockId = "clock-a",
-            altitudeM = 12.5, speedMps = 3.25, provider = "gps", ageMs = 400, accuracyM = 6.0, wallTimeMs = 1_700_000_000_000))
+            altitudeM = 12.5, speedMps = 3.25, provider = "gps", ageMs = 400, accuracyM = 6.0,
+            wallTimeMs = 1_700_000_000_000, satelliteCount = 11))
         side.accept(fix(elapsedRealtimeMs = 3_000, clockId = "clock-b"))
         side.accept(fix(taskId = "other", elapsedRealtimeMs = 4_000, clockId = "clock-b"))
         side.stopAccepting()
@@ -95,6 +96,7 @@ class RecordingLocationSidecarTest {
         assertTrue(text.contains("<ele>12.5</ele>"))
         assertTrue(text.contains("<accuracy_m>6</accuracy_m>"))
         assertTrue(text.contains("<speed_mps>3.25</speed_mps>"))
+        assertTrue(text.contains("<satellite_count>11</satellite_count>"))
         assertTrue(text.contains("<provider>gps</provider>"))
         assertTrue(text.contains("<age_ms>400</age_ms>"))
         assertTrue(text.contains("<wall_time_ms>1700000000000</wall_time_ms>"))
@@ -343,9 +345,10 @@ class RecordingLocationSidecarTest {
         elapsedRealtimeMs: Long = 50_000,
         clockId: String = "clock-a",
         taskId: String = "task-1",
+        satelliteCount: Int? = null,
     ) = RecordedFix(
         latitude, longitude, altitudeM, accuracyM, speedMps, provider, ageMs, wallTimeMs,
-        elapsedRealtimeMs, clockId, taskId,
+        elapsedRealtimeMs, clockId, taskId, satelliteCount,
     )
 
     private fun temp(): File = createTempDirectory("location-sidecar-").toFile().also { it.deleteOnExit() }

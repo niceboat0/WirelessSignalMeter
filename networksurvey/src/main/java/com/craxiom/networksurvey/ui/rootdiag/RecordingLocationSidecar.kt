@@ -29,6 +29,7 @@ internal data class RecordedFix(
     val elapsedRealtimeMs: Long,
     val clockId: String,
     val taskId: String,
+    val satelliteCount: Int? = null,
 ) {
     fun qualified(): Boolean =
         latitude in -90.0..90.0 && longitude in -180.0..180.0 &&
@@ -652,6 +653,7 @@ private fun trackPoint(fix: RecordedFix): String {
         append("<time>").append(time).append("</time><extensions>")
         fix.accuracyM?.takeIf { it.isFinite() }?.let { append("<accuracy_m>").append(jsonNumber(it)).append("</accuracy_m>") }
         fix.speedMps?.takeIf { it.isFinite() }?.let { append("<speed_mps>").append(jsonNumber(it)).append("</speed_mps>") }
+        fix.satelliteCount?.takeIf { it in 0..65535 }?.let { append("<satellite_count>").append(it).append("</satellite_count>") }
         fix.provider?.let { append("<provider>").append(xmlEscape(it)).append("</provider>") }
         append("<age_ms>").append(fix.ageMs).append("</age_ms>")
         append("<wall_time_ms>").append(fix.wallTimeMs).append("</wall_time_ms>")
@@ -743,6 +745,7 @@ private fun gnssJson(fix: RecordedFix?): String {
         append("{\"latitude\":").append(num(fix.latitude))
         append(",\"longitude\":").append(num(fix.longitude))
         append(",\"accuracy_m\":").append(num(fix.accuracyM))
+        append(",\"satellite_count\":").append(fix.satelliteCount?.takeIf { it in 0..65535 } ?: "null")
         append(",\"age_ms\":").append(fix.ageMs)
         append(",\"provider\":").append(if (fix.provider == null) "null" else jsonString(fix.provider))
         append(",\"elapsed_realtime_ms\":").append(fix.elapsedRealtimeMs)

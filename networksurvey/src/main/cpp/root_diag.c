@@ -8428,8 +8428,8 @@ static void qmdl_start(const char *path) {
                     else {
                         uint64_t limit = 0, duration = 0;
                         for (int i = 0; i < 8; i++) { limit |= (uint64_t)bytes[i] << (8 * i); duration |= (uint64_t)bytes[8 + i] << (8 * i); }
-                        /* limit=0 and duration=0 are the current unlimited policy.
-                           Non-zero legacy values remain readable for old sessions. */
+                        /* limit is the per-part rollover threshold; duration is optional.
+                           Zero disables that rollover. Neither value caps the whole session. */
                         if ((limit != 0 && (limit < 16ULL * 1024 * 1024 ||
                                 limit > 1024ULL * 1024 * 1024)) || duration > 7200000) marker_error = EINVAL;
                         else { g_record_files.limit = limit; g_record_files.duration_ms = duration; }

@@ -3,6 +3,7 @@ package com.craxiom.networksurvey.services
 import android.app.Application
 import kotlinx.coroutines.test.runTest
 import com.craxiom.networksurvey.ui.rootdiag.RecordIndexSim
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -65,11 +66,12 @@ class CuTaskExportTest {
         return recs.map(CuTaskExport::frameDlf)
     }
 
-    @Test fun headerMatches228ByteCuLayoutAndLeavesIdentityFieldsEmpty() {
+    @Test fun headerUsesCompatibilityVendorAndKeepsWsmProductIdentity() {
         val head = CuTaskExport.header(task(), "SM-S9370", "SM8750", false, "LTE/NR", 1, "9", null)
         assertEquals(228, head.size)
         assertEquals(0x72, head[0].toInt())
-        assertEquals("WSM", head.copyOfRange(1, 5).toString(Charsets.UTF_8).trimEnd('\u0000'))
+        assertEquals("DL", head.copyOfRange(1, 5).toString(Charsets.UTF_8).trimEnd('\u0000'))
+        assertTrue(head.copyOfRange(5, 13).toString(Charsets.UTF_8).trimEnd('\u0000').startsWith("WSM"))
         assertEquals(1, head[29].toInt())
         assertEquals(0, head[34].toInt())
         assertEquals(1, head[35].toInt())
@@ -91,8 +93,11 @@ class CuTaskExportTest {
             TaskDatasetSource(root, files, task()).use { source ->
                 assertEquals(2L, CuTaskExport.write(source, 1, output, "test model", "test modem"))
                 val rows = frames(output.toByteArray())
+                assertEquals(1, rows.count { it.kind == 19 })
                 assertEquals(19, rows.first().kind)
-                assertEquals("CU test", JSONObject(rows.first().payload.toString(Charsets.UTF_8)).getString("name"))
+                val info = rows.first().payload.toString(Charsets.UTF_8)
+                assertTrue(info.startsWith("<TestInfo>"))
+                assertTrue(info.contains("<TestPlanName>CU test</TestPlanName>"))
                 val raw = rows.filter { it.kind == 3 }
                 assertEquals(2, raw.size)
                 assertArrayEquals(originals[0], raw[0].payload)
@@ -111,7 +116,7 @@ class CuTaskExportTest {
             val files = linkedMapOf<String, File>()
             val originals = addRaw(root, files, dlf = true)
             files["task-data/location/track.gpx"] = File(root, "track.gpx").apply { writeText(
-                """<gpx><trk><trkseg><trkpt lat="31.2" lon="121.5"><ele>12.5</ele><extensions><wall_time_ms>${start + 500}</wall_time_ms></extensions></trkpt></trkseg></trk></gpx>""") }
+                """<gpx><trk><trkseg><trkpt lat="31.2" lon="121.5"><ele>12.5</ele><extensions><wall_time_ms>${start + 500}</wall_time_ms><satellite_count>9</satellite_count></extensions></trkpt></trkseg></trk></gpx>""") }
             TaskDatasetSource(root, files, task()).use { source ->
                 val out = ByteArrayOutputStream()
                 CuTaskExport.write(source, 1, out)
@@ -121,6 +126,49 @@ class CuTaskExportTest {
                 assertEquals(121.5f, gps.float, 0.0001f)
                 assertEquals(31.2f, gps.float, 0.0001f)
                 assertEquals(12.5f, gps.float, 0.0001f)
+                gps.position(20)
+                assertEquals(9, gps.short.toInt())
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun throughputUsesMeasuredBytesPerSecondFramesForEachTransferSecond() = runTest {
+        val root = createTempDirectory("cu-rate").toFile()
+        try {
+            val files = linkedMapOf<String, File>()
+            addRaw(root, files)
+            val plan = JSONObject().put("steps", JSONArray()
+                .put(JSONObject().put("id", "down").put("protocol", "HTTP").put("upload", false))
+                .put(JSONObject().put("id", "up").put("protocol", "FTP").put("upload", true)))
+            val attempts = JSONArray()
+                .put(JSONObject().put("step_id", "down").put("started_at_ms", start + 1_000)
+                    .put("ended_at_ms", start + 5_000).put("bytes", 4_000).put("seconds", 4.0))
+                .put(JSONObject().put("step_id", "up").put("started_at_ms", start + 10_000)
+                    .put("ended_at_ms", start + 12_500).put("bytes", 1_250).put("seconds", 2.5))
+            files["execution.json"] = File(root, "execution.json")
+                .apply { writeText(JSONObject().put("plan", plan).put("attempts", attempts).toString()) }
+            TaskDatasetSource(root, files, task().put("ended_at", start + 20_000)).use { source ->
+                val out = ByteArrayOutputStream()
+                CuTaskExport.write(source, 1, out)
+                val rows = frames(out.toByteArray())
+                val down = rows.filter { it.kind == 4 }
+                val up = rows.filter { it.kind == 5 }
+                assertEquals(4, down.size)
+                assertEquals(3, up.size)
+                down.forEach { frame ->
+                    val payload = ByteBuffer.wrap(frame.payload).order(ByteOrder.LITTLE_ENDIAN)
+                    assertEquals(1_000L, payload.int.toLong() and 0xffffffffL)
+                    assertEquals(8_000L, payload.int.toLong() and 0xffffffffL)
+                }
+                up.forEach { frame ->
+                    val payload = ByteBuffer.wrap(frame.payload).order(ByteOrder.LITTLE_ENDIAN)
+                    assertEquals(500L, payload.int.toLong() and 0xffffffffL)
+                    assertEquals(4_000L, payload.int.toLong() and 0xffffffffL)
+                }
+                assertEquals(listOf(2_000L, 3_000L, 4_000L, 5_000L),
+                    down.map { it.time - start })
+                assertEquals(listOf(11_000L, 12_000L, 12_500L), up.map { it.time - start })
+                assertEquals(1, rows.count { it.kind == 19 })
             }
         } finally { root.deleteRecursively() }
     }

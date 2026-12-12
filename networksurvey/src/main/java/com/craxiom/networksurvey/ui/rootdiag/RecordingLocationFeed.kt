@@ -135,7 +135,19 @@ private fun Location.toRecordedFix(taskId: String, clockId: String): RecordedFix
         elapsedRealtimeMs = elapsed,
         clockId = clockId,
         taskId = taskId,
+        satelliteCount = satelliteCount(),
     )
+}
+
+/** GPS_PROVIDER exposes this legacy Bundle extra on devices that have a GNSS fix. */
+private fun Location.satelliteCount(): Int? {
+    val values = extras ?: return null
+    return listOf("satellites", "satellite_count", "satelliteCount", "num_sats", "used_in_fix")
+        .firstNotNullOfOrNull { key ->
+            if (!values.containsKey(key)) null else runCatching { values.getInt(key) }.getOrNull()
+                ?: values.getString(key)?.toIntOrNull()
+        }
+        ?.takeIf { it in 0..65535 }
 }
 
 internal class RecordingLocationCoordinator(

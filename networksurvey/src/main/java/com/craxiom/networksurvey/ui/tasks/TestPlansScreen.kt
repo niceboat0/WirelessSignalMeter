@@ -225,7 +225,6 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                         step.copy(id = UUID.randomUUID().toString(), intervalSeconds = interval)
                     }
                 }
-                val base = selected.firstOrNull() ?: TestPlan()
                 val combined = TestPlan(
                     name = startName.trim().take(80),
                     steps = steps,
@@ -235,8 +234,6 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                     csvFields = startCsv.fields,
                     csvIntervalMs = startCsv.intervalMs,
                     locationMode = startLocation,
-                    volumeMiB = base.volumeMiB,
-                    volumeMinutes = 0,
                     recordingOnly = selected.isEmpty(),
                     keepRecordingUntilStopped = true,
                 )

@@ -17,7 +17,7 @@ import kotlin.io.path.createTempDirectory
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], application = Application::class)
 class TaskReplayControllerTest {
-    @Test fun frameKeepsSignalMapAndSignalingOnTheSameHistoricalTime() {
+    @Test fun frameKeepsSignalAndMapOnTheSameHistoricalTime() {
         val directory = createTempDirectory("replay-frame").toFile()
         try {
             val diagnostics = File(directory, "diagnostics-test.jsonl").apply {
@@ -42,13 +42,12 @@ class TaskReplayControllerTest {
                     time = 1500, now = 100_000)
                 assertEquals(100_000L, frame.signal.replayElapsedMs)
                 assertEquals(100, frame.signal.mapDiagServingStation()!!.pci)
-                assertEquals(1, frame.signaling.size)
-                assertEquals("measurementReport", frame.signaling.single().data.optString("msg"))
+                assertEquals(1, index.pageBackward(1500, "signaling").rows.size)
                 assertEquals(31.2, frame.position!!.getDouble("latitude"), 0.0)
                 assertEquals(1, frame.route.size)
                 assertTrue(frame.route.all { it.timestamp <= frame.time })
                 val later = TaskReplayController.frame(index, frame, time = 2000, now = 100_500)
-                assertEquals(2, later.signaling.size)
+                assertEquals(2, index.pageBackward(2000, "signaling").rows.size)
                 assertEquals(2, later.route.size)
                 assertEquals(2, later.route.map { it.id }.distinct().size)
             }
@@ -135,5 +134,96 @@ class TaskReplayControllerTest {
                 assertTrue(frame.signal.records.none { it.type == "nas_pdu" || it.type == "nas_qos" })
             }
         } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun replayCursorReachesEveryMessageAcrossPages() {
+        val directory = createTempDirectory("replay-pages").toFile()
+        try {
+            val signaling = File(directory, "diagnostics-pages.jsonl").apply {
+                writeText((1..450).joinToString("\n", postfix = "\n") { number ->
+                    JSONObject().put("type", "rrc").put("rat", "LTE").put("msg", "message-$number")
+                        .put("t", 1_000).toString()
+                })
+            }
+            TaskDatasetReplay(TaskDatasetSource(directory,
+                mapOf("task-data/${signaling.name}" to signaling), JSONObject().put("task_id", "test"))).use { index ->
+                val seen = mutableListOf<Long>()
+                var time = index.endTime
+                var beforeId = Long.MAX_VALUE
+                var pages = 0
+                var hasMore: Boolean
+                do {
+                    val page = index.pageBackward(time, "signaling", beforeId, inclusive = pages == 0)
+                    seen += page.rows.map(TaskReplayRow::id)
+                    val last = page.rows.lastOrNull()
+                    if (last != null) {
+                        time = last.time
+                        beforeId = last.id
+                    }
+                    pages++
+                    hasMore = page.hasMore
+                } while (hasMore)
+
+                assertEquals(3, pages)
+                assertEquals(450, seen.size)
+                assertEquals(450, seen.distinct().size)
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun eventTimelineCursorMergesTaskAndSignalingEventsAcrossPages() {
+        val directory = createTempDirectory("replay-event-pages").toFile()
+        try {
+            val diagnostics = File(directory, "diagnostics-events.jsonl").apply {
+                writeText(buildString {
+                    repeat(450) { number ->
+                        appendJSONObject(JSONObject().put("type", "process_event").put("rat", "LTE")
+                            .put("title_key", "handover_request").put("t", 1_000))
+                    }
+                    repeat(20) { number ->
+                        appendJSONObject(JSONObject().put("type", "rrc").put("rat", "LTE")
+                            .put("msg", "unrelated-$number").put("t", 1_000))
+                    }
+                })
+            }
+            val events = File(directory, "events.jsonl").apply {
+                writeText(buildString {
+                    repeat(450) { number ->
+                        appendJSONObject(JSONObject().put("id", "task-$number").put("type", "task_event")
+                            .put("kind", "handover").put("title", "task-event-$number"))
+                    }
+                })
+            }
+            TaskDatasetReplay(TaskDatasetSource(directory, mapOf(
+                "task-data/${diagnostics.name}" to diagnostics,
+                "events.jsonl" to events,
+            ), JSONObject().put("task_id", "test"))).use { index ->
+                val seen = mutableListOf<TaskReplayRow>()
+                var time = index.endTime
+                var beforeId = Long.MAX_VALUE
+                var pages = 0
+                var hasMore: Boolean
+                do {
+                    val page = index.pageBackward(time, "events", beforeId, inclusive = pages == 0)
+                    seen += page.rows
+                    val last = page.rows.lastOrNull()
+                    if (last != null) {
+                        time = last.time
+                        beforeId = last.id
+                    }
+                    pages++
+                    hasMore = page.hasMore
+                } while (hasMore)
+
+                assertEquals(5, pages)
+                assertEquals(900, seen.size)
+                assertEquals(900, seen.map(TaskReplayRow::id).distinct().size)
+                assertTrue(seen.all { it.data.optString("type") in setOf("task_event", "process_event") })
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
+    private fun StringBuilder.appendJSONObject(value: JSONObject) {
+        append(value).append('\n')
     }
 }

@@ -23,6 +23,8 @@ import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.roundToLong
 
 /** Experimental CU 7.x export. Source recordings are never modified or replaced. */
 internal object CuTaskExport {
@@ -116,14 +118,8 @@ internal object CuTaskExport {
                     }
                 }
                 check(rawCount > 0) { "该订阅没有有效原始记录" }
-                val metadata = JSONObject(task.toString()).apply { remove("execution") }
-                    .put("format", "WirelessSignalMeter CU experimental")
-                    .put("diag_subscription", sim).put("subscription_identity", if (sim == 0) "unknown" else "modem_tag")
-                    .put("raw_event_packets_included", false).put("non_modem_ims_included", false)
-                    .put("identity_fields", "not collected").put("cu_version", "7.2")
-                source.files["execution.json"]?.let { file ->
+                val execution = source.files["execution.json"]?.let { file ->
                     val execution = JSONObject(file.readText())
-                    metadata.put("execution", JSONObject(execution.toString()).apply { remove("attempts") })
                     val steps = execution.optJSONObject("plan")?.optJSONArray("steps")
                     val types = (0 until (steps?.length() ?: 0)).mapNotNull { n -> steps?.optJSONObject(n) }
                         .associateBy { it.optString("id") }
@@ -143,25 +139,21 @@ internal object CuTaskExport {
                             put(began, 13, le(2).putShort(code.toShort()).array())
                             put(ended, 13, le(2).putShort((code + 1).toShort()).array())
                         }
-                        put(ended, 19, JSONObject().put("schema", "wsm-test-result-1").put("task_id", task.opt("task_id"))
-                            .put("attempt", attempt).toString().toByteArray(Charsets.UTF_8))
+                        val transferred = attempt.opt("bytes") as? Number
+                        if (code != null && transferred != null) {
+                            val measuredSeconds = attempt.optDouble("seconds", 0.0)
+                            val kind = if (step.optBoolean("upload")) 5 else 4
+                            throughputFrames(transferred.toLong(), began, ended, measuredSeconds).forEach { (at, rate) ->
+                                put(at, kind, throughputPayload(rate))
+                            }
+                        }
                     }
+                    execution
                 }
-                val encoded = metadata.toString().toByteArray(Charsets.UTF_8)
-                check(encoded.size <= 65535) { "任务信息超过 CU 单帧上限，请减少测试项目后重试" }
-                put(start, 19, encoded)
-                put(end, 13, le(2).putShort(0x1019).array())
 
                 for ((path, file) in source.files) {
                     job.ensureActive()
                     when {
-                        path == "events.jsonl" -> scanDatasetLines(file) { _, _, text ->
-                            job.ensureActive()
-                            val event = JSONObject(text)
-                            put(event.optLong("time_ms", start), 19, JSONObject()
-                                .put("schema", "wsm-task-event-1").put("event", event)
-                                .toString().toByteArray(Charsets.UTF_8))
-                        }
                         file.name.startsWith("diagnostics-") && file.extension == "jsonl" -> scanDatasetLines(file) { _, _, text ->
                             job.ensureActive()
                             val value = JSONObject(text)
@@ -231,13 +223,10 @@ internal object CuTaskExport {
                                         val y = point.optDouble("y_px")
                                         val height = plan.optDouble("height_px")
                                         val ids = mutableListOf<Long>()
-                                        ids += put(point.optLong("wall_time_ms", time), 19, JSONObject()
-                                            .put("schema", "wsm-cqt-mark-1").put("point", point)
-                                            .put("floor_plan", plan).put("coordinate_unit", "pixels")
-                                            .toString().toByteArray(Charsets.UTF_8), true)
                                         if (scale.isFinite() && scale > 0 && x in 0.0..plan.optDouble("width_px") && y in 0.0..height) {
                                             ids += put(point.optLong("wall_time_ms", time), 1, le(22).putFloat((x * scale).toFloat())
-                                                .putFloat(((height - y) * scale).toFloat()).putFloat(0f).putFloat(0f).putFloat(0f).putShort(0).array(), true)
+                                                .putFloat(((height - y) * scale).toFloat()).putFloat(0f).putFloat(0f).putFloat(0f)
+                                                .putShort(satelliteCount(point).toShort()).array(), true)
                                         }
                                         marks += ids
                                     }
@@ -251,6 +240,11 @@ internal object CuTaskExport {
                         }
                     }
                 }
+                // CU type 19 is a single TestInfo document, not a general event/result stream.
+                val testInfo = testInfo(task, model, sim, firstPosition)
+                check(testInfo.size <= 65535) { "任务信息超过 CU 单帧上限，请缩短任务名称后重试" }
+                put(start, 19, testInfo)
+                put(end, 13, le(2).putShort(0x1019).array())
                 db.setTransactionSuccessful()
             } finally { db.endTransaction() }
             db.execSQL("CREATE INDEX cu_time ON cu(t,id)")
@@ -325,7 +319,9 @@ internal object CuTaskExport {
     internal fun header(task: JSONObject, model: String, baseband: String, indoor: Boolean,
                         network: String, operator: Int, services: String, position: JSONObject?): ByteArray {
         val data = le(228).put(0x72)
-        fixed(data, "WSM", 4); fixed(data, "WSM${BuildConfig.VERSION_NAME}", 8)
+        // Vendor 4-byte slot is the dispatch key used by commercial readers. The product
+        // identity and filename retain WSM; this does not claim PHU/Pioneer authorship.
+        fixed(data, "DL", 4); fixed(data, "WSM${BuildConfig.VERSION_NAME}", 8)
         time(data, task.getLong("started_at"))
         data.putFloat(position?.optDouble("longitude")?.toFloat() ?: 0f)
             .putFloat(position?.optDouble("latitude")?.toFloat() ?: 0f).put((if (indoor) 2 else 1).toByte())
@@ -400,7 +396,54 @@ internal object CuTaskExport {
 
     private fun gps(point: JSONObject): ByteArray = le(22).putFloat(point.getDouble("longitude").toFloat())
         .putFloat(point.getDouble("latitude").toFloat()).putFloat(point.optDouble("altitude", 0.0).toFloat())
-        .putFloat(0f).putFloat((point.optDouble("speed_mps", 0.0) * 3.6).toFloat()).putShort(0).array()
+        .putFloat(0f).putFloat((point.optDouble("speed_mps", 0.0) * 3.6).toFloat())
+        .putShort(satelliteCount(point).toShort()).array()
+
+    /**
+     * The observed CU rate records contain (bytes/s, bits/s), once per second for the
+     * duration of a transfer. We only have an aggregate byte count, so a constant
+     * measured rate is a truthful interpolation rather than a fabricated live sample.
+     */
+    private fun throughputFrames(totalBytes: Long, began: Long, ended: Long, measuredSeconds: Double): List<Pair<Long, Long>> {
+        val measured = measuredSeconds.takeIf { it.isFinite() && it > 0.0 }
+            ?: (ended.coerceAtLeast(began + 1) - began).coerceAtLeast(1) / 1000.0
+        val cadenceEnd = maxOf(ended, began + ceil(measured * 1000.0).toLong())
+        val count = ceil((cadenceEnd - began).coerceAtLeast(1) / 1000.0).toInt().coerceAtLeast(1)
+        val rate = (totalBytes.coerceAtLeast(0) / measured).roundToLong()
+        return (1..count).map { index -> minOf(cadenceEnd, began + index * 1000L) to rate }
+    }
+
+    private fun throughputPayload(bytesPerSecond: Long): ByteArray {
+        val bytes = bytesPerSecond.coerceIn(0L, 0xffffffffL)
+        val bits = (bytesPerSecond * 8.0).roundToLong().coerceIn(0L, 0xffffffffL)
+        return le(8).putInt(bytes.toInt()).putInt(bits.toInt()).array()
+    }
+
+    private fun testInfo(task: JSONObject, model: String, sim: Int, position: JSONObject?): ByteArray {
+        fun xml(value: Any?): String = value?.toString().orEmpty().replace("&", "&amp;")
+            .replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        val longitude = position?.optDouble("longitude")?.takeIf { it.isFinite() } ?: 0.0
+        val latitude = position?.optDouble("latitude")?.takeIf { it.isFinite() } ?: 0.0
+        return buildString {
+            append("<TestInfo><DeviceID></DeviceID><Vendor>0</Vendor><DeviceType>2</DeviceType>")
+            append("<DeviceModel>").append(xml(model)).append("</DeviceModel>")
+            append("<TestPlanID>").append(xml(task.optString("task_id"))).append("</TestPlanID>")
+            append("<TestPlanName>").append(xml(task.optString("name"))).append("</TestPlanName>")
+            append("<TestType>0</TestType><TestLevel>-9999</TestLevel><Testscenario>-9999</Testscenario>")
+            append("<Address></Address><SecondAddress>Null</SecondAddress>")
+            append("<Longitude>").append(longitude).append("</Longitude>")
+            append("<Latitude>").append(latitude).append("</Latitude>")
+            append("<TestPoint>").append(sim).append("</TestPoint><Tester>Null</Tester>")
+            append("<MOT>-9999</MOT><MOT_GUID>Null</MOT_GUID><Number></Number></TestInfo>")
+        }.toByteArray(Charsets.UTF_8)
+    }
+
+    private fun satelliteCount(point: JSONObject): Int {
+        val count = point.optInt("satellite_count", -1).takeIf { it >= 0 }
+            ?: point.optJSONObject("gnss")?.optInt("satellite_count", -1)?.takeIf { it >= 0 }
+            ?: 0
+        return count.coerceIn(0, 65535)
+    }
 
     private fun cuGpx(file: File, consume: (Long, JSONObject) -> Unit) {
         val parser = org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser()
@@ -415,6 +458,10 @@ internal object CuTaskExport {
                             .put("longitude", parser.getAttributeValue(null, "lon").toDouble())
                         "time", "wall_time_ms", "ele", "speed_mps" -> if (point != null) {
                             point.put(if (parser.name == "ele") "altitude" else parser.name, parser.nextText())
+                        }
+                        "satellite_count", "satellites", "sat", "num_sats", "used_in_fix" -> if (point != null) {
+                            parser.nextText().toIntOrNull()?.takeIf { it in 0..65535 }
+                                ?.let { point.put("satellite_count", it) }
                         }
                     }
                     org.xmlpull.v1.XmlPullParser.END_TAG -> if (parser.name == "trkpt") {

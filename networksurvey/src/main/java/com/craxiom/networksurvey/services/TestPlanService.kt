@@ -201,8 +201,8 @@ class TestPlanService : Service() {
                 check(tasks.observationTask() == null) { "请先结束当前测试任务" }
                 val task = tasks.start(plan.name, plan.needLog, plan.locationMode,
                     plan.recording.storageName, requireIdle = true, executionPlanId = plan.id,
-                    // Raw recordings are unlimited; the legacy plan fields remain readable for
-                    // old databases but no longer impose a size or duration stop.
+                    // The session is unlimited; this policy rotates parts at 256 MiB. Legacy plan
+                    // fields remain readable for old databases but no longer impose a total stop.
                     volumePolicy = com.craxiom.networksurvey.db.RecordingVolumePolicy(),
                     csvConfig = if (needsCsv) SignalCsvConfig(plan.csvFields, plan.csvIntervalMs) else null)
                 taskId = task.id

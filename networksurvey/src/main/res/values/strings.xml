@@ -829,7 +829,7 @@
     <string name="diag_event_cell_change">Serving cell change</string>
     <string name="diag_qmdl_recording">Recording %1$s · %2$d packets · %3$s</string>
     <string name="diag_qmdl_saved">Recording saved</string>
-    <string name="diag_qmdl_limit">Recording reached 128 MB</string>
+    <string name="diag_qmdl_limit">Recording reached its file limit</string>
     <string name="diag_qmdl_interrupted">Recording interrupted</string>
     <string name="diag_qmdl_empty">No DIAG packets were recorded.</string>
     <string name="diag_qmdl_failed">Recording failed</string>
