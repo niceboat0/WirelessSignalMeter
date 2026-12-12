@@ -208,6 +208,11 @@ static void emit_status_locked(const char *state, int rc) {
 #include "diag_dci_recover_under_test.inc"
 
 DCI_EXPORT int test_diag_dci(void) {
+    CHECK(!diag_direct_compat(0) && diag_preferred_proc(0) == 0);
+    CHECK(diag_rebuild_proc(0, 0) == 0 && diag_rebuild_proc(0, 1) == 1);
+    CHECK(diag_direct_compat(1) && diag_preferred_proc(1) == 1);
+    CHECK(diag_rebuild_proc(1, 1) == 0 && diag_rebuild_proc(1, 0) == 1);
+    CHECK(diag_direct_compat(-1) && diag_preferred_proc(-1) == 1);
     pipe_failure = 1;
     dci_start_notifications();
     CHECK(g_dci_notice_rc == -24 && g_dci_notice_pipe[0] == -1);

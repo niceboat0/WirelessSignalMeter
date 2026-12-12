@@ -226,11 +226,7 @@ static uint16_t k_neighbor_probe_codes[] = { 0xB119, 0xB123, 0xB96D, 0xB96E, 0xB
 #define N_NEIGHBOR_PROBES ((int)(sizeof(k_neighbor_probe_codes) / sizeof(k_neighbor_probe_codes[0])))
 
 static uint16_t g_codes[N_DEFAULT];
-/* Qualcomm devices expose the modem DCI path as the MDM/DC channel.  Older
- * builds happened to route signal logs through the MSM/APSS channel, but on
- * Xiaomi firmware that channel can register successfully while never
- * delivering a modem frame.  Start with MDM and retain a runtime MSM fallback
- * for devices whose vendor library only exposes the APSS route. */
+/* Selected after libdiag initializes its transport. */
 static atomic_int g_proc = ATOMIC_VAR_INIT(1); /* DIAG_PROC_MDM */
 
 static const char *diag_proc_name(int proc) {
@@ -7061,7 +7057,7 @@ static void dci_health_status_locked(struct jb *j, int64_t now) {
 static void emit_status_locked(const char *state, int rc) {
     struct jb j; jb_init(&j, "status");
     int64_t now = mono_ms();
-    jb_add(&j, ",\"collector_revision\":\"20261211-legacy-diag-fallback-v1\"");
+    jb_add(&j, ",\"collector_revision\":\"20261212-transport-split-v1\"");
     jb_add(&j, ",\"state\":\"%s\",\"rc\":%d,\"uptime_s\":%lld,\"pkts\":%lu",
            state, rc, (long long)((mono_ms() - g_start_mono) / 1000), g_total_pkts);
     jb_add(&j, ",\"dci_callbacks\":%lu,\"dci_bad_frames\":%lu",
@@ -7345,6 +7341,7 @@ static void dci_start_notifications(void) {
 
 /* Ask this DCI client for real-time delivery and record the modem-side state. */
 static void dci_vote_for_realtime(int client, int enable, const char *phase) {
+    if (!diag_direct_compat(atomic_load(&g_dci_use_dev_node))) return;
     int vote_rc = p_vote_real_time ? p_vote_real_time(client, enable) : -2;
     int status = -1;
     int status_rc = p_get_real_time_status ? p_get_real_time_status(&status) : -2;
@@ -7360,6 +7357,7 @@ static void dci_vote_for_realtime(int client, int enable, const char *phase) {
  * no-op, so keep the result in diagnostics and continue if the optional API
  * is absent. */
 static void dci_register_signal_data(int client, const char *phase) {
+    if (!diag_direct_compat(atomic_load(&g_dci_use_dev_node))) return;
     int rc = p_reg_signal_data ? p_reg_signal_data(client, SIGCONT) : -2;
     g_dci_signal_data_rc = rc;
     g_dci_signal_data_signal = p_reg_signal_data ? SIGCONT : -1;
@@ -7368,6 +7366,7 @@ static void dci_register_signal_data(int client, const char *phase) {
 }
 
 static void dci_deregister_signal_data(int client, const char *phase) {
+    if (!diag_direct_compat(atomic_load(&g_dci_use_dev_node))) return;
     if (!p_dereg_signal_data || client < 0) return;
     int rc = p_dereg_signal_data(client);
     elog("%s diag_deregister_dci_signal_data(client=%d) -> %d", phase, client, rc);
@@ -7654,17 +7653,18 @@ static int dci_start(void) {
         return 4;
     }
     g_inited = 1;
-    legacy_enable("startup");
     int use_dev_node = p_use_dev_node ? *p_use_dev_node : -1;
     atomic_store(&g_dci_use_dev_node, use_dev_node);
+    /* Socket DCI already owns delivery. Never change its global logging mode. */
+    if (diag_direct_compat(use_dev_node)) legacy_enable("startup");
     elog("Diag_LSM_Init ok; transport=%s", use_dev_node == 1 ? "/dev/diag" :
          use_dev_node == 0 ? "abstract socket" : "unknown");
     int sigtype = SIGCONT; uint16_t list = 0xFFFF; int cid = -1;
-    int proc = atomic_load(&g_proc);
+    int proc = diag_preferred_proc(use_dev_node);
+    atomic_store(&g_proc, proc);
     int r = g_dci_client_rc = p_reg(&cid, &list, proc, &sigtype);
     elog("diag_register_dci_client(proc=%d/%s) -> %d client=%d", proc, diag_proc_name(proc), r, cid);
-    /* Some vendor libraries expose only the APSS route.  Keep the MDM-first
-     * policy, but do not fail startup when that older ABI rejects proc=1. */
+    /* Some vendors only accept one processor. */
     if (r != DCI_OK) {
         int fallback = proc == 1 ? 0 : 1;
         cid = -1;
@@ -7830,21 +7830,19 @@ static int dci_reregister_client(void) {
     g_dci_setver_rc = g_dci_stream_rc = -2;
     pthread_mutex_unlock(&g_mu);
     int sigtype = SIGCONT; uint16_t list = 0xFFFF; int cid = -1;
-    /* A silent client is usually on the wrong processor route.  Alternate
-     * MDM/MSM on each rebuild so a device-specific route can recover without
-     * restarting the collector or changing the mask parser. */
+    /* Router idle periods do not imply that the processor changed. */
     int current_proc = atomic_load(&g_proc);
-    int target_proc = current_proc == 1 ? 0 : 1;
+    int target_proc = diag_rebuild_proc(atomic_load(&g_dci_use_dev_node), current_proc);
     rc = p_reg(&cid, &list, target_proc, &sigtype);
     elog("recovery: diag_register_dci_client(proc=%d/%s) -> %d client=%d",
          target_proc, diag_proc_name(target_proc), rc, cid);
     if (rc != DCI_OK) {
         cid = -1;
         list = 0xFFFF;
-        rc = p_reg(&cid, &list, current_proc, &sigtype);
+        target_proc = 1 - target_proc;
+        rc = p_reg(&cid, &list, target_proc, &sigtype);
         elog("recovery: diag_register_dci_client fallback(proc=%d/%s) -> %d client=%d",
-             current_proc, diag_proc_name(current_proc), rc, cid);
-        target_proc = current_proc;
+             target_proc, diag_proc_name(target_proc), rc, cid);
     }
     pthread_mutex_lock(&g_mu);
     g_dci_client_rc = rc;

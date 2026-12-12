@@ -15,6 +15,20 @@
 
 enum diag_channel_state { DIAG_CHANNEL_UNKNOWN = -1, DIAG_CHANNEL_CLOSED, DIAG_CHANNEL_OPEN };
 
+/* An explicit libdiag transport wins over the mere presence of a device node.
+ * Keep the existing compatibility path when the transport is unknown. */
+static inline int diag_direct_compat(int use_dev_node) {
+    return use_dev_node != 0;
+}
+
+static inline int diag_preferred_proc(int use_dev_node) {
+    return diag_direct_compat(use_dev_node) ? 1 : 0;
+}
+
+static inline int diag_rebuild_proc(int use_dev_node, int current) {
+    return diag_direct_compat(use_dev_node) ? 1 - current : current;
+}
+
 static inline int diag_dci_notice_state(uint32_t notice) {
     unsigned flags = notice & (DIAG_DCI_STATUS_OPEN | DIAG_DCI_STATUS_CLOSED);
     if (!(notice & DIAG_DCI_MODEM)) return DIAG_CHANNEL_UNKNOWN;
