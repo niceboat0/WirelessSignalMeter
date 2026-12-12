@@ -151,10 +151,16 @@ fun BaiduTowerMapScreen(
         ) { padding ->
             val content = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
             if (replay.active) com.craxiom.networksurvey.ui.tasks.CqtReplayCanvas(replay, content)
-            else CqtFloorPlanPanel(content, showReplayButton = false, rsrpDbm = {
-                rootDiag?.signal?.value?.mapDiagServingStation()?.rsrp?.toDouble()
-                    ?.takeIf { it in -160.0..-20.0 }
-            })
+            else {
+                val target by SimSelection.target.collectAsStateWithLifecycle()
+                val measurements = rememberMapMeasurements(servingCellInfo, target.subscriptionId ?: subscriptionId, target.count == 1)
+                CqtFloorPlanPanel(content, showReplayButton = false, station = {
+                    (rootDiag?.signal?.value?.mapDiagServingStation()
+                        ?: com.craxiom.networksurvey.ui.rootdiag.DiagMapFeed.servingStation())
+                        ?.takeIf { it.rsrp in -160..-20 }
+                        ?: measurements?.serving?.servingCell?.toStationInfo()
+                })
+            }
         }
         return
     }
@@ -448,11 +454,6 @@ fun BaiduTowerMapScreen(
     }
     // Map tracking is always on. Entering the page must not bump MapTrack's
     // generation: that reset the writer's event state and dropped in-flight samples.
-    val signalSource = when {
-        diagServingStation != null -> MapPointSource.Diag.label
-        servingStation != null -> MapPointSource.Android.label
-        else -> null
-    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -476,7 +477,6 @@ fun BaiduTowerMapScreen(
                 cell = servingParam,
                 linkStatus = linkStatus,
                 pointCount = pointCount,
-                source = signalSource,
                 onOpenCell = {
                     servingParam?.let { param ->
                         selected = param
@@ -724,7 +724,6 @@ private fun MapSignalCard(
     pointCount: Int,
     onOpenCell: () -> Unit,
     modifier: Modifier = Modifier,
-    source: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -744,13 +743,6 @@ private fun MapSignalCard(
                     Surface(shape = CircleShape, color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
                         Text(technology, Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
                             style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                if (source != null) {
-                    // Which feed the card and the stored track points use right now.
-                    Surface(shape = CircleShape, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
-                        Text(source, Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
-                            style = MaterialTheme.typography.labelSmall)
                     }
                 }
                 Column(

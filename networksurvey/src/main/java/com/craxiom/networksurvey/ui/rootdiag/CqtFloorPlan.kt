@@ -60,6 +60,9 @@ internal data class CqtCanvasPoint(
     val floorId: String = "floor-1",
     val floorRevision: Int = 1,
     val rsrpDbm: Double? = null,
+    val rat: String? = null,
+    val rsrqDb: Int? = null,
+    val sinrDb: Int? = null,
 ) {
     fun fits(plan: CqtFloorPlan): Boolean =
         canvasWidthPx == plan.widthPx && canvasHeightPx == plan.heightPx &&
@@ -73,6 +76,25 @@ internal data class CqtCanvasPoint(
 }
 
 internal data class CanvasFit(val left: Float, val top: Float, val width: Float, val height: Float)
+
+internal data class CqtViewport(val zoom: Float = 1f, val dx: Float = 0f, val dy: Float = 0f) {
+    fun transform(cx: Float, cy: Float, panX: Float, panY: Float, factor: Float, w: Float, h: Float): CqtViewport {
+        val next = (zoom * factor).coerceIn(1f, 10f)
+        fun shift(offset: Float, focus: Float, pan: Float, span: Float): Float {
+            val bound = (next - 1f) * span / 2f
+            return (focus + (offset - focus) * next / zoom + pan).coerceIn(-bound, bound)
+        }
+        return CqtViewport(next, shift(dx, cx - w / 2f, panX, w), shift(dy, cy - h / 2f, panY, h))
+    }
+
+    fun fit(w: Float, h: Float, width: Float, height: Float): CanvasFit? {
+        val base = fitContent(w, h, width, height) ?: return null
+        val x = ((base.width * zoom - w) / 2).coerceAtLeast(0f)
+        val y = ((base.height * zoom - h) / 2).coerceAtLeast(0f)
+        return CanvasFit((w - base.width * zoom) / 2 + dx.coerceIn(-x, x),
+            (h - base.height * zoom) / 2 + dy.coerceIn(-y, y), base.width * zoom, base.height * zoom)
+    }
+}
 
 /** Letterboxed rectangle used to draw [contentWidth] x [contentHeight] inside the view. */
 internal fun fitContent(viewWidth: Float, viewHeight: Float, contentWidth: Float, contentHeight: Float): CanvasFit? {
@@ -91,8 +113,9 @@ internal fun mapTapToCanvas(
     viewHeight: Float,
     canvasWidthPx: Int,
     canvasHeightPx: Int,
+    viewport: CqtViewport = CqtViewport(),
 ): Pair<Double, Double>? {
-    val fit = fitContent(viewWidth, viewHeight, canvasWidthPx.toFloat(), canvasHeightPx.toFloat()) ?: return null
+    val fit = viewport.fit(viewWidth, viewHeight, canvasWidthPx.toFloat(), canvasHeightPx.toFloat()) ?: return null
     if (tapX < fit.left || tapY < fit.top || tapX > fit.left + fit.width || tapY > fit.top + fit.height) return null
     val x = (tapX - fit.left) / fit.width * canvasWidthPx
     val y = (tapY - fit.top) / fit.height * canvasHeightPx

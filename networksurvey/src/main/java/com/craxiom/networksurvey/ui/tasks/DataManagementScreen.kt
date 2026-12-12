@@ -297,7 +297,7 @@ internal fun DataManagementScreen(
     details?.let { row ->
         var signalStats by remember(row.task.id) { mutableStateOf<DataSignalStats?>(null) }
         LaunchedEffect(row.task.id) {
-            signalStats = withContext(Dispatchers.IO) { loadDataSignalStats(context, row.task.id) }
+            signalStats = withContext(Dispatchers.IO) { loadDataSignalStats(context, row) }
         }
         AppDialog(true, "数据统计 · ${row.task.name}", { details = null }, "关闭", { details = null }, scrollContent = false) {
             LazyColumn(Modifier.heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -320,6 +320,7 @@ internal fun DataManagementScreen(
                     } else {
                         Text("总样本 ${stats.total} · 4G ${stats.lte} · 5G ${stats.nr}")
                         Text("有效 RSRP ${stats.rsrpValid} · RSRQ ${stats.rsrqValid} · SINR ${stats.sinrValid}")
+                        stats.rsrpRange?.let { Text(it) }
                         Text("4G 覆盖：${stats.lteCoverage}")
                         Text("5G 覆盖：${stats.nrCoverage}")
                     }
@@ -412,10 +413,11 @@ private data class DataSignalStats(
     val sinrValid: Int,
     val lteCoverage: String,
     val nrCoverage: String,
+    val rsrpRange: String?,
 )
 
-private fun loadDataSignalStats(context: android.content.Context, taskId: String): DataSignalStats {
-    val points = MapPointDbHelper.getInstance(context).getByTask(taskId)
+private fun loadDataSignalStats(context: android.content.Context, row: TaskDatasetStore.Summary): DataSignalStats {
+    val points = row.indoorSamples ?: MapPointDbHelper.getInstance(context).getByTask(row.task.id)
     val lte = points.filter { it.netType?.equals("LTE", true) == true || it.netType?.equals("4G", true) == true }
     val nr = points.filter { it.netType?.equals("NR", true) == true || it.netType?.equals("5G", true) == true }
     fun validRsrp(value: Int) = value in -160..-20
@@ -441,6 +443,9 @@ private fun loadDataSignalStats(context: android.content.Context, taskId: String
         sinrValid = points.count { validSinr(it.sinr) },
         lteCoverage = coverage(lte, false),
         nrCoverage = coverage(nr, true),
+        rsrpRange = row.indoorSamples?.map { it.rsrp }?.filter(::validRsrp)?.takeIf { it.isNotEmpty() }?.let {
+            "RSRP ${it.min()} 至 ${it.max()} dBm · 平均 %.1f dBm".format(java.util.Locale.ROOT, it.average())
+        },
     )
 }
 private fun formatBytes(bytes: Long): String = when {

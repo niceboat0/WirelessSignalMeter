@@ -18,6 +18,39 @@ import kotlin.io.path.createTempDirectory
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], application = android.app.Application::class)
 class CqtFloorPlanTest {
+    @Test fun zoomAndPanKeepTapsInOriginalFloorCoordinates() {
+        val zoomed = CqtViewport().transform(75f, 50f, 0f, 0f, 2f, 100f, 100f)
+        val moved = zoomed.transform(50f, 50f, -10f, 12f, 1f, 100f, 100f)
+        val point = mapTapToCanvas(65f, 62f, 100f, 100f, 1000, 1000, moved)!!
+        assertEquals(750.0, point.first, 0.001)
+        assertEquals(500.0, point.second, 0.001)
+        assertEquals(1f, moved.transform(0f, 0f, 0f, 0f, 0.1f, 100f, 100f).zoom)
+    }
+
+    @Test fun indoorStatsRespectFloorUndoAndAvoidSnapshotDuplicates() {
+        val root = temp()
+        val journal = File(root, "test.cqt.jsonl")
+        val snapshot = File(root, "test.cqt.json")
+        snapshot.writeText("""{"points":[{"x_px":10,"y_px":20,"rsrp_dbm":-92}]}""")
+        journal.writeText("""
+            {"type":"session","task_id":"t"}
+            {"type":"mark","point":{"x_px":1,"y_px":2,"rat":"LTE","rsrp_dbm":-100}}
+            {"type":"floor_plan"}
+            {"type":"undo"}
+            {"type":"mark","point":{"x_px":1,"y_px":2,"rat":"NR","rsrp_dbm":-70}}
+            {"type":"undo"}
+            {"type":"mark","point":{"x_px":3,"y_px":4,"rat":"NR","rsrp_dbm":-92,"sinr_db":14}}
+            {"type":"mark","task_id":"other","point":{"x_px":1,"y_px":1}}
+            {"type":
+        """.trimIndent())
+        val points = com.craxiom.networksurvey.services.readCqtSamples(listOf(journal, snapshot), "t")
+        assertEquals(listOf(-100, -92), points.map { it.rsrp })
+        assertEquals(listOf("LTE", "NR"), points.map { it.netType })
+        assertEquals(14, points.last().sinr)
+        assertEquals(-999, points.first().sinr)
+        assertEquals(-92, com.craxiom.networksurvey.services.readCqtSamples(listOf(snapshot), "t").single().rsrp)
+    }
+
     @Test fun tapMappingUsesTheFittedSheetAndIgnoresTheLetterbox() {
         val inside = mapTapToCanvas(100f, 50f, 200f, 100f, 100, 100)
         assertEquals(50.0, inside!!.first, 0.001)
