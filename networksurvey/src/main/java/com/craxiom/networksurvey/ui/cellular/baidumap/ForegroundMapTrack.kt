@@ -218,7 +218,7 @@ internal class ForegroundMapTrack(context: Context, private val scope: Coroutine
                 val mission = service.missionIdForRecords.takeIf { service.isMissionSessionActive }
                 val point = if (indoor || location == null || station.rsrp !in -160..-20 && station.sinr !in -40..50) null
                 else MapPointRecord().apply {
-                    taskId = taskId.ifBlank { null }
+                    this.taskId = taskId.ifBlank { null }
                     missionId = mission
                     this.subscriptionId = subscriptionId
                     timestamp = stamp

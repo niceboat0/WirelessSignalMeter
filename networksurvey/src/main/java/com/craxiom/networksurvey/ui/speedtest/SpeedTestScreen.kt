@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.consume
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -89,7 +88,9 @@ private fun SwipeToDeleteSpeedRecord(
                     detectHorizontalDragGestures(
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
-                            offset.snapTo((offset.value + dragAmount).coerceIn(-maxOffset, 0f))
+                            scope.launch {
+                                offset.snapTo((offset.value + dragAmount).coerceIn(-maxOffset, 0f))
+                            }
                         },
                         onDragEnd = {
                             scope.launch {
