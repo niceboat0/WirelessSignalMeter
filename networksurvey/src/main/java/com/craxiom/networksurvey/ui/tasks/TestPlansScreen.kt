@@ -225,7 +225,6 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                         step.copy(id = UUID.randomUUID().toString(), intervalSeconds = interval)
                     }
                 }
-                val base = selected.firstOrNull() ?: TestPlan()
                 val combined = TestPlan(
                     name = startName.trim().take(80),
                     steps = steps,
@@ -235,8 +234,6 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                     csvFields = startCsv.fields,
                     csvIntervalMs = startCsv.intervalMs,
                     locationMode = startLocation,
-                    volumeMiB = base.volumeMiB,
-                    volumeMinutes = 0,
                     recordingOnly = selected.isEmpty(),
                     keepRecordingUntilStopped = true,
                 )
@@ -305,7 +302,7 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
             item {
                 Text("数据格式", style = MaterialTheme.typography.titleSmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TaskRecordingFormat.entries.filter { it.records }.forEach { format ->
+                    TaskRecordingFormat.entries.filter { it.records && it != TaskRecordingFormat.Dlf }.forEach { format ->
                         FilterChip(format == startRecording, { startRecording = format },
                             label = { Text(format.label) })
                     }

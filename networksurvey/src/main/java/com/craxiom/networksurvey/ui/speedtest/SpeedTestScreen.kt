@@ -8,6 +8,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
@@ -17,6 +21,7 @@ import top.yukonga.miuix.kmp.basic.Switch
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.geometry.Offset
@@ -53,6 +58,55 @@ import java.util.Locale
 
 private data class ServerBrowser(val path: String, val upload: Boolean)
 
+@Composable
+private fun SwipeToDeleteSpeedRecord(
+    record: SpeedTestRecord,
+    onDelete: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val maxOffset = with(density) { 160.dp.toPx() }
+    val threshold = with(density) { 84.dp.toPx() }
+    val offset = remember(record.id) { androidx.compose.animation.core.Animatable(0f) }
+    Box(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier.matchParentSize().background(MaterialTheme.colorScheme.errorContainer),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            IconButton(onClick = {
+                scope.launch {
+                    offset.animateTo(-maxOffset)
+                    onDelete()
+                }
+            }) { Icon(Icons.Rounded.Delete, "删除") }
+        }
+        Box(
+            Modifier.fillMaxWidth()
+                .graphicsLayer { translationX = offset.value }
+                .pointerInput(record.id) {
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            scope.launch {
+                                offset.snapTo((offset.value + dragAmount).coerceIn(-maxOffset, 0f))
+                            }
+                        },
+                        onDragEnd = {
+                            scope.launch {
+                                if (offset.value <= -threshold) {
+                                    offset.animateTo(-maxOffset)
+                                    onDelete()
+                                } else {
+                                    offset.animateTo(0f)
+                                }
+                            }
+                        },
+                    )
+                },
+        ) { content() }
+    }
+}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
@@ -260,6 +314,18 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
 
     val colors = MaterialTheme.colorScheme
     val scrollBehavior = MiuixScrollBehavior()
+    fun deleteRecentRecord(id: Long) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { db.delete(id) }
+                records = withContext(Dispatchers.IO) { db.getRecent(15) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message = "无法删除测速记录"
+            }
+        }
+    }
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = colors.background,
@@ -449,13 +515,15 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 if (records.isEmpty()) item("noHistory") { SpeedPanel("暂无测速记录") {} }
                 items(records, key = { it.id }) { record ->
                     val upstream = record.uploadSpeed > 0
-                    SpeedPanel(if (upstream) "上传 · ${formatRate(record.uploadSpeed)}" else "下载 · ${formatRate(record.downloadSpeed)}") {
-                        Text("${record.timeText}  ·  ${record.serverType}  ·  ${formatTraffic(record.dataSize)}",
-                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        Text(record.serverUrl.orEmpty().substringBefore('?'), color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        record.taskId?.let { Text("任务 $it", style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    SwipeToDeleteSpeedRecord(record, onDelete = { deleteRecentRecord(record.id) }) {
+                        SpeedPanel(if (upstream) "上传 · ${formatRate(record.uploadSpeed)}" else "下载 · ${formatRate(record.downloadSpeed)}") {
+                            Text("${record.timeText}  ·  ${record.serverType}  ·  ${formatTraffic(record.dataSize)}",
+                                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Text(record.serverUrl.orEmpty().substringBefore('?'), color = colors.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            record.taskId?.let { Text("任务 $it", style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        }
                     }
                 }
             }

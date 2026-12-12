@@ -35,12 +35,19 @@ internal data class TaskReplayState(
     val end: Long = 0,
     val mode: SurveyLocationMode = SurveyLocationMode.DT,
     val signal: RootSignalState = RootSignalState(RootDiagStatus.Running),
-    val signaling: List<DiagRecord> = emptyList(),
     val position: JSONObject? = null,
     val route: List<MapPointRecord> = emptyList(),
     val indoor: Pair<JSONObject, List<JSONObject>>? = null,
     val floorImage: ByteArray? = null,
     val error: String? = null,
+)
+
+internal data class TaskReplayCursor(val time: Long, val id: Long)
+
+internal data class TaskReplayBrowsePage(
+    val records: List<DiagRecord>,
+    val next: TaskReplayCursor?,
+    val hasMore: Boolean,
 )
 
 /** One cursor for all screens. Historical records never enter the live collector or task archive. */
@@ -111,6 +118,33 @@ internal object TaskReplayController {
         }
     }
 
+    /**
+     * Loads one backwards page from the complete task index. The caller keeps the returned
+     * cursor and appends pages until [TaskReplayBrowsePage.hasMore] is false.
+     */
+    suspend fun browse(
+        category: String,
+        atOrBefore: Long,
+        after: TaskReplayCursor? = null,
+        limit: Int = 200,
+    ): TaskReplayBrowsePage = withContext(Dispatchers.IO) {
+        ioLock.withLock {
+            val current = replay ?: return@withLock TaskReplayBrowsePage(emptyList(), null, false)
+            val page = current.pageBackward(
+                time = after?.time ?: atOrBefore,
+                category = category,
+                beforeId = after?.id ?: Long.MAX_VALUE,
+                limit = limit,
+                inclusive = after == null,
+            )
+            val now = SystemClock.elapsedRealtime()
+            val records = page.rows.map { it.toReplayRecord(now, current.endTime) }
+            val next = page.rows.lastOrNull()?.let { TaskReplayCursor(it.time, it.id) }
+                ?.takeIf { page.hasMore }
+            TaskReplayBrowsePage(records, next, page.hasMore)
+        }
+    }
+
     fun seek(time: Long) {
         pause()
         seekJob?.cancel()
@@ -177,15 +211,7 @@ internal object TaskReplayController {
 
     internal fun frame(index: TaskDatasetReplay, base: TaskReplayState, time: Long,
                        now: Long = SystemClock.elapsedRealtime()): TaskReplayState {
-        fun record(row: TaskReplayRow): DiagRecord {
-            val data = JSONObject(row.data.toString())
-            if (row.category == "events" && data.optString("type") == "task_event") {
-                data.put("type", "event").put("display_msg", data.optString("title"))
-                    .put("msg", data.optString("title")).put("event", data.optString("kind"))
-                    .put("timeline_event", true)
-            }
-            return DiagRecord(row.id, now - (time - row.time).coerceAtLeast(0), data)
-        }
+        fun record(row: TaskReplayRow): DiagRecord = row.toReplayRecord(now, time)
         val parameters = index.parametersAt(time, since = time - 30_000).map(::record).toMutableList()
         val nas = linkedMapOf<String, DiagRecord>()
         for (row in index.nasStateAt(time)) {
@@ -220,8 +246,6 @@ internal object TaskReplayController {
                 .put("seen_age_ms", 0).put("meas_age_ms", 0)
             parameters += DiagRecord(-1, now, serving)
         }
-        val messages = (index.recent(time, "signaling") + index.recent(time, "events", 100))
-            .sortedWith(compareByDescending<TaskReplayRow> { it.time }.thenByDescending { it.id }).map(::record)
         val radioSim = parameters.filter { it.type == "serving" }.maxByOrNull { it.receivedAt }?.data?.diagSim() ?: 0
         val carriers = RootNrCarriers()
         parameters.filter { it.data.diagSim() == radioSim }.sortedBy { it.receivedAt }.forEach {
@@ -235,12 +259,21 @@ internal object TaskReplayController {
                 nrCarriers = carriers.snapshot(now),
                 hasModemPackets = parameters.isNotEmpty(), selectedSim = radioSim,
                 simTagged = radioSim > 0, replayElapsedMs = now),
-            signaling = messages,
             route = index.routeRows(time).mapNotNull { it.data.toReplayMapPoint(it.id) },
             indoor = indoor,
             floorImage = indoor?.first?.let(index::indoorImage), error = null,
         )
     }
+}
+
+private fun TaskReplayRow.toReplayRecord(now: Long, clockEnd: Long): DiagRecord {
+    val data = JSONObject(data.toString())
+    if (category == "events" && data.optString("type") == "task_event") {
+        data.put("type", "event").put("display_msg", data.optString("title"))
+            .put("msg", data.optString("title")).put("event", data.optString("kind"))
+            .put("timeline_event", true)
+    }
+    return DiagRecord(id, now - (clockEnd - time).coerceAtLeast(0), data)
 }
 
 private fun replayScheduling(records: List<DiagRecord>): List<DiagRecord> = buildList {

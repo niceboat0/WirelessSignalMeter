@@ -55,7 +55,7 @@ import com.craxiom.networksurvey.ui.rootdiag.CqtFloorMarks
 import com.craxiom.networksurvey.ui.rootdiag.CqtFloorPlan
 import com.craxiom.networksurvey.ui.rootdiag.CqtFloorPlanLibrary
 import com.craxiom.networksurvey.ui.rootdiag.StoredCqtFloor
-import com.craxiom.networksurvey.ui.rootdiag.fitContent
+import com.craxiom.networksurvey.ui.rootdiag.CqtViewport
 import com.craxiom.networksurvey.ui.rootdiag.floorSourceName
 import com.craxiom.networksurvey.ui.rootdiag.mapTapToCanvas
 import com.craxiom.networksurvey.ui.common.AppDialog
@@ -69,7 +69,7 @@ internal fun CqtFloorPlanPanel(
     modifier: Modifier = Modifier,
     onShowReplay: () -> Unit = {},
     showReplayButton: Boolean = true,
-    rsrpDbm: () -> Double? = { null },
+    station: () -> com.craxiom.networksurvey.model.StationInfo? = { null },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -86,7 +86,8 @@ internal fun CqtFloorPlanPanel(
     val points by CqtFloorMarks.points.collectAsState()
     val floor = if (sessionActive) sessionFloor else libraryFloor
     val library = remember(context) { CqtFloorPlanLibrary(cqtFloorDirectory(context)) }
-    val currentRsrp by androidx.compose.runtime.rememberUpdatedState(rsrpDbm)
+    val currentStation by androidx.compose.runtime.rememberUpdatedState(station)
+    val viewport = remember(taskId, floor) { mutableStateOf(CqtViewport()) }
     val track = remember(points, floor) {
         points.filter { it.fits(floor) && it.floorId == floor.floorId && it.floorRevision == floor.revision }
             .map { CqtTrackVertex(it.xPx, it.yPx, it.rsrpDbm) }
@@ -194,14 +195,16 @@ internal fun CqtFloorPlanPanel(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .cqtGestures(viewport)
                 .pointerInput(floor, sessionActive, taskId) {
                     detectTapGestures { offset ->
                         if (!sessionActive || writeBusy) return@detectTapGestures
                         val mapped = mapTapToCanvas(
                             offset.x, offset.y, size.width.toFloat(), size.height.toFloat(),
-                            floor.widthPx, floor.heightPx,
+                            floor.widthPx, floor.heightPx, viewport.value,
                         ) ?: return@detectTapGestures
                         val id = taskId ?: return@detectTapGestures
+                        val sample = currentStation()?.takeIf { it.rsrp in -160..-20 }
                         val point = CqtCanvasPoint(
                                 xPx = mapped.first,
                                 yPx = mapped.second,
@@ -212,7 +215,9 @@ internal fun CqtFloorPlanPanel(
                                 clockId = "",
                                 taskId = id,
                                 gnss = null,
-                                rsrpDbm = currentRsrp(),
+                                rsrpDbm = sample?.rsrp?.toDouble(), rat = sample?.networkType,
+                                rsrqDb = sample?.rsrq?.takeIf { it in -45..10 },
+                                sinrDb = sample?.sinr?.takeIf { it in -40..50 },
                             )
                         writeBusy = true
                         scope.launch {
@@ -223,7 +228,7 @@ internal fun CqtFloorPlanPanel(
                     }
                 },
         ) {
-            val fit = fitContent(size.width, size.height, floor.widthPx.toFloat(), floor.heightPx.toFloat())
+            val fit = viewport.value.fit(size.width, size.height, floor.widthPx.toFloat(), floor.heightPx.toFloat())
                 ?: return@Canvas
             if (sheet != null) {
                 drawImage(

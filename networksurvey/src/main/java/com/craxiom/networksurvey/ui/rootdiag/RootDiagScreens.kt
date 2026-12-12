@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -65,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.widget.Toast
 import com.craxiom.networksurvey.R
+import com.craxiom.networksurvey.services.TaskReplayCursor
 import com.craxiom.networksurvey.ui.common.AppDialog
 import com.craxiom.networksurvey.ui.common.AppMenu
 import com.craxiom.networksurvey.ui.common.AppMenuItem
@@ -378,6 +381,16 @@ private enum class ProtocolFilter(val label: Int) {
 
 private enum class Workbench { Signaling, Events }
 
+private data class ReplayBrowseState(
+    val records: List<DiagRecord> = emptyList(),
+    val next: TaskReplayCursor? = null,
+    val hasMore: Boolean = false,
+    val loading: Boolean = false,
+)
+
+private val Workbench.replayCategory: String
+    get() = if (this == Workbench.Signaling) "signaling" else "events"
+
 private enum class EventFilter(val label: Int) {
     All(R.string.diag_filter_all),
     Handover(R.string.diag_filter_handover),
@@ -560,6 +573,10 @@ private val DiagRecord.protocol: SignalingProtocol
 private val DiagRecord.isUnknownRrc: Boolean
     get() = type == "rrc" && data.optBoolean("decode_incomplete") &&
         data.optString("ch").let { it == "?" || it.startsWith("pdu", ignoreCase = true) }
+
+private val DiagRecord.isUnknownMrEvent: Boolean
+    get() = type == "event" && data.optString("event") == "mr_trigger" &&
+        MeasEventName.name(data.optString("report")) == null
 
 private val DiagRecord.isPacket: Boolean get() = type == "rrc" || type == "nas" || type == "nas_pdu" || type == "sip"
 private val DiagRecord.isTimelineEvent: Boolean
@@ -772,14 +789,10 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     val liveRecords by viewModel.signaling.collectAsStateWithLifecycle()
     val replay by com.craxiom.networksurvey.services.TaskReplayController.state.collectAsStateWithLifecycle()
     val status = if (replay.active) replay.signal else liveStatus
-    val records = if (replay.active) replay.signaling else liveRecords
     val selectedSim by SimSelection.target.collectAsStateWithLifecycle()
     val simBindings by SimSelection.bindings.collectAsStateWithLifecycle()
     val diagnosticSim = remember(selectedSim, simBindings, status.simTagged) {
         SimSelection.diagnosticSim(status.simTagged)
-    }
-    val cardRecords = remember(records, selectedSim, diagnosticSim, replay.active) {
-        if (replay.active) records else records.filter { it.matchesSelectedSim(selectedSim, diagnosticSim) }
     }
     val qmdl by viewModel.qmdl.collectAsStateWithLifecycle()
     DisposableEffect(Unit) {
@@ -787,15 +800,45 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
         onDispose { com.craxiom.networksurvey.util.FramePerformanceDiagnostics.tag("") }
     }
     var workbench by rememberSaveable { mutableStateOf(Workbench.Signaling) }
+    var replayBrowse by remember { mutableStateOf<Map<Workbench, ReplayBrowseState>>(emptyMap()) }
+    var replayBrowseTask by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(replay.active, replay.loading, replay.taskId, replay.end, workbench) {
+        if (!replay.active) {
+            replayBrowse = emptyMap()
+            replayBrowseTask = null
+            return@LaunchedEffect
+        }
+        if (replayBrowseTask != replay.taskId) {
+            replayBrowse = emptyMap()
+            replayBrowseTask = replay.taskId
+        }
+        if (!replay.loading && replay.end > 0 && replayBrowse[workbench] == null) {
+            replayBrowse = replayBrowse + (workbench to ReplayBrowseState(loading = true))
+            val page = runCatching {
+                com.craxiom.networksurvey.services.TaskReplayController.browse(
+                    category = workbench.replayCategory,
+                    atOrBefore = replay.end,
+                )
+            }.getOrNull()
+            replayBrowse = replayBrowse + (workbench to ReplayBrowseState(
+                records = page?.records.orEmpty(),
+                next = page?.next,
+                hasMore = page?.hasMore == true,
+            ))
+        }
+    }
+    val replayHistory = replayBrowse[workbench]
+    val records = if (replay.active) replayHistory?.records.orEmpty() else liveRecords
+    val cardRecords = remember(records, selectedSim, diagnosticSim, replay.active) {
+        if (replay.active) records else records.filter { it.matchesSelectedSim(selectedSim, diagnosticSim) }
+    }
     var filter by rememberSaveable { mutableStateOf(ProtocolFilter.All) }
     var eventFilter by rememberSaveable { mutableStateOf(EventFilter.All) }
     var search by rememberSaveable { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showPaging by rememberSaveable { mutableStateOf(true) }
-    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showPrivateFields by remember { mutableStateOf(RootDiagPrefs.showPrivateFields(context)) }
     var menuOpen by remember { mutableStateOf(false) }
-    var verifySim by remember { mutableStateOf(false) }
     val exportScope = rememberCoroutineScope()
     val signalingExporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
@@ -828,7 +871,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    val visible = remember(cardRecords, workbench, filter, eventFilter, search, showPaging, showDiagnostics) {
+    val visible = remember(cardRecords, workbench, filter, eventFilter, search, showPaging) {
         val query = search.trim()
         cardRecords.filter { record ->
             val nas = record.data.optString("nested_nas").ifBlank {
@@ -836,13 +879,13 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
             }
             val shown = if (workbench == Workbench.Signaling) {
                 record.isSignalingMessage &&
-                    record.matches(filter, showDiagnostics || query.isNotEmpty()) &&
-                    (!record.isUnknownRrc || showDiagnostics || query.isNotEmpty()) &&
+                    record.matches(filter, query.isNotEmpty()) &&
+                    (!record.isUnknownRrc || query.isNotEmpty()) &&
                     (showPaging || query.isNotEmpty() || !record.isPaging)
             } else {
                 record.isWorkbenchEvent && record.matchesEvent(eventFilter)
             }
-            shown && (query.isEmpty() || record.title().contains(query, ignoreCase = true) ||
+            shown && !record.isUnknownMrEvent && (query.isEmpty() || record.title().contains(query, ignoreCase = true) ||
                 record.data.optString("msg").contains(query, ignoreCase = true) ||
                 record.data.optString("event").contains(query, ignoreCase = true) ||
                 record.data.optString("title_key").contains(query, ignoreCase = true) ||
@@ -895,7 +938,6 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
         )
         return
     }
-    DiagSimVerificationDialog(verifySim, viewModel) { verifySim = false }
     Scaffold(
         topBar = {
             TitleBar(stringResource(R.string.tool_signaling_title), compact = true, onBackClick = onBack,
@@ -905,7 +947,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                         if (!searchOpen) search = ""
                     }, active = searchOpen),
                     AppBarAction(R.drawable.ic_filter, R.string.diag_message_options, onClick = { menuOpen = true },
-                        active = !showPaging || showDiagnostics),
+                        active = !showPaging),
                 ))
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -935,11 +977,6 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                         )
                         HorizontalDivider()
                         AppMenuItem(
-                            title = stringResource(R.string.diag_sim_verify),
-                            enabled = !replay.active,
-                            onClick = { menuOpen = false; verifySim = true },
-                        )
-                        AppMenuItem(
                             title = stringResource(if (running) R.string.diag_pause else R.string.diag_retry),
                             enabled = !replay.active,
                             onClick = { menuOpen = false; if (running) viewModel.pause() else viewModel.retry() },
@@ -947,10 +984,6 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                         AppMenuItem(
                             title = stringResource(if (showPaging) R.string.diag_hide_paging else R.string.diag_show_paging),
                             onClick = { menuOpen = false; showPaging = !showPaging },
-                        )
-                        AppMenuItem(
-                            title = stringResource(if (showDiagnostics) R.string.diag_hide_diagnostics else R.string.diag_show_diagnostics),
-                            onClick = { menuOpen = false; showDiagnostics = !showDiagnostics },
                         )
                     }
             }
@@ -1041,6 +1074,32 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                         openedIndex = visible.indexOf(record)
                     }
                 }
+                if (replay.active && replayHistory?.hasMore == true && replayHistory.next != null) {
+                    item("replay-more") {
+                        LaunchedEffect(replayHistory.next) {
+                            val before = replayBrowse[workbench] ?: return@LaunchedEffect
+                            val cursor = before.next ?: return@LaunchedEffect
+                            replayBrowse = replayBrowse + (workbench to before.copy(loading = true))
+                            val page = runCatching {
+                                com.craxiom.networksurvey.services.TaskReplayController.browse(
+                                    category = workbench.replayCategory,
+                                    atOrBefore = replay.end,
+                                    after = cursor,
+                                )
+                            }.getOrNull()
+                            val current = replayBrowse[workbench] ?: before
+                            replayBrowse = replayBrowse + (workbench to current.copy(
+                                records = (current.records + page?.records.orEmpty()).distinctBy(DiagRecord::id),
+                                next = page?.next,
+                                hasMore = page?.hasMore == true,
+                                loading = false,
+                            ))
+                        }
+                        Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                }
             }
         }
     }
@@ -1059,7 +1118,6 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
     val exportProgress by viewModel.qmdlExportProgress.collectAsStateWithLifecycle()
     var confirmQmdl by rememberSaveable { mutableStateOf(false) }
     var confirmExport by rememberSaveable { mutableStateOf(false) }
-    var recordDlf by rememberSaveable { mutableStateOf(false) }
     val qmdlExporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
@@ -1080,17 +1138,13 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
         dismissText = stringResource(android.R.string.cancel),
         onConfirm = {
             confirmQmdl = false
-            viewModel.startQmdl(if (recordDlf) DiagLogFormat.Dlf else DiagLogFormat.Qmdl)
+            viewModel.startQmdl(DiagLogFormat.Qmdl)
         },
     ) {
         Text(stringResource(R.string.diag_qmdl_description))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = !recordDlf, onClick = { recordDlf = false })
+            RadioButton(selected = true, onClick = null)
             Text(stringResource(R.string.diag_qmdl_format_qmdl))
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = recordDlf, onClick = { recordDlf = true })
-            Text(stringResource(R.string.diag_qmdl_format_dlf))
         }
     }
     AppDialog(
@@ -1136,7 +1190,7 @@ internal fun TaskRecordingControls(viewModel: RootDiagViewModel) {
                 Text(stringResource(R.string.diag_qmdl_exporting, progress))
             }
         }
-        val formatName = if (qmdl.format == DiagLogFormat.Dlf) "DLF" else "QMDL"
+        val formatName = "QMDL"
         val result = qmdl.result
         if (qmdl.droppedRecords > 0 && (active || result != null)) {
             Text(

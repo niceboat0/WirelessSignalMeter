@@ -12,6 +12,8 @@ import org.apache.commons.csv.CSVFormat
 
 internal data class TaskReplayRow(val id: Long, val time: Long, val category: String, val data: JSONObject)
 
+internal data class TaskReplayPage(val rows: List<TaskReplayRow>, val hasMore: Boolean)
+
 /** A disposable index keeps playback RAM bounded even when a task contains millions of messages. */
 internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
     private val db = SQLiteDatabase.openOrCreateDatabase(File(source.directory, "replay-index.db"), null)
@@ -123,6 +125,33 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
         }
     }
 
+    /**
+     * Pages backwards from a stable (time, id) cursor so the UI can browse the whole task.
+     * The event workbench is a logical timeline: task events and DIAG-derived events live in
+     * different physical categories and must share one cursor.
+     */
+    fun pageBackward(time: Long, category: String, beforeId: Long = Long.MAX_VALUE,
+                     limit: Int = 200, inclusive: Boolean = true): TaskReplayPage {
+        val size = limit.coerceIn(1, 200)
+        val idOperator = if (inclusive) "<=" else "<"
+        val scope = if (category == "events") {
+            val placeholders = workbenchEventTypes.joinToString(",") { "?" }
+            "(category='events' OR (category='signaling' AND kind IN ($placeholders)))"
+        } else "category=?"
+        val scopeArgs = if (category == "events") workbenchEventTypes.toList() else listOf(category)
+        val args = scopeArgs + listOf(time.toString(), time.toString(), beforeId.toString(), (size + 1).toString())
+        return db.rawQuery(
+            "SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay " +
+                "WHERE $scope AND (time_ms<? OR (time_ms=? AND id$idOperator?)) " +
+                "ORDER BY time_ms DESC,id DESC LIMIT ?",
+            args.toTypedArray(),
+        ).use { c ->
+            val result = ArrayList<TaskReplayRow>(size + 1)
+            while (c.moveToNext()) result += readRow(c)
+            TaskReplayPage(result.take(size), result.size > size)
+        }
+    }
+
     private fun readRow(c: android.database.Cursor): TaskReplayRow {
         val id = c.getLong(0)
         val cached = rowCache.remove(id)
@@ -151,11 +180,6 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
                 SELECT 1 FROM replay n WHERE n.category=r.category AND n.kind=r.kind AND n.source_key=r.source_key
                 AND n.time_ms<=? AND (n.time_ms>r.time_ms OR (n.time_ms=r.time_ms AND n.id>r.id)))
             ORDER BY r.time_ms DESC,r.id DESC LIMIT 512""", arrayOf(time.toString(), since.toString(), time.toString()),
-    ).use { c -> buildList { while (c.moveToNext()) add(readRow(c)) } }
-
-    fun recent(time: Long, category: String, limit: Int = 300): List<TaskReplayRow> = db.rawQuery(
-        "SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE category=? AND time_ms<=? ORDER BY time_ms DESC,id DESC LIMIT ?",
-        arrayOf(category, time.toString(), limit.coerceIn(1, 1000).toString()),
     ).use { c -> buildList { while (c.moveToNext()) add(readRow(c)) } }
 
     fun nasStateAt(time: Long): List<TaskReplayRow> = db.rawQuery(
@@ -387,6 +411,8 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
     companion object {
         val signaling = setOf("rrc", "nas", "nas_pdu", "nas_qos", "nas_mm", "nas_release", "nas_reject", "sip", "event",
             "nr_rach", "lte_rach", "ims_call", "ims_reg", "ims_session", "ims_reg_log", "ims_state", "cell_change", "process_event")
+        val workbenchEventTypes = setOf("process_event", "event", "cell_change", "nas_release",
+            "ims_call", "ims_reg", "ims_state", "threshold_period")
     }
 }
 

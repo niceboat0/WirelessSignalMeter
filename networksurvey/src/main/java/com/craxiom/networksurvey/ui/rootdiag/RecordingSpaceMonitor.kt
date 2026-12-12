@@ -3,10 +3,9 @@ package com.craxiom.networksurvey.ui.rootdiag
 import kotlinx.coroutines.delay
 
 /**
- * Checks free space while a QMDL/DLF recording runs. Recordings are no longer
- * split into volumes, so the 8 MB check made when the file opens is the only
- * other guard; without this one a long recording fills the partition and ends
- * with ENOSPC and a truncated file.
+ * Checks free space while a QMDL/DLF recording runs. Automatic volume rollover
+ * removes the file-size cap, but physical storage still needs this guard so a
+ * long recording does not end with ENOSPC and a truncated final part.
  */
 internal class RecordingSpaceMonitor(
     private val freeBytes: suspend () -> Long?,

@@ -47,7 +47,15 @@ static int64_t pkt_now_ms(void) { return clock_ms; }
 static void emit_locked(const char *json) { (void)json; }
 static void elog(const char *format, ...) { (void)format; }
 static int (*p_health)(int, struct diag_dci_health *, int);
-static int g_stop, g_proc, g_dci_client_id, g_dci_client_rc, g_dci_setver_rc, g_dci_stream_rc, g_sim_tags;
+static int g_stop, g_dci_client_id, g_dci_client_rc, g_dci_setver_rc, g_dci_stream_rc, g_sim_tags;
+static _Atomic(int) g_proc;
+static _Atomic(int) g_dci_use_dev_node = 1;
+static const char *diag_proc_name(int proc) { return proc ? "mdm" : "msm"; }
+static void dci_vote_for_realtime(int client, int enable, const char *phase) {
+    (void)client; (void)enable; (void)phase;
+}
+static void dci_register_signal_data(int client, const char *phase) { (void)client; (void)phase; }
+static void dci_deregister_signal_data(int client, const char *phase) { (void)client; (void)phase; }
 static unsigned g_dci_client_generation;
 static int (*p_reg)(int *, uint16_t *, int, void *);
 static int (*p_rel)(int *);
@@ -117,7 +125,9 @@ static int release_client(int *id) {
 }
 static int register_client(int *id, uint16_t *list, int proc, void *signal) {
     registered_calls++;
-    if (client_depth != 1 || collector_depth || request_depth || proc != g_proc ||
+    int expected_proc = registered_calls == 2 || !atomic_load(&g_dci_use_dev_node)
+        ? atomic_load(&g_proc) : 1 - atomic_load(&g_proc);
+    if (client_depth != 1 || collector_depth || request_depth || proc != expected_proc ||
         *list != 0xffff || *(int *)signal != SIGCONT) lock_errors++;
     *id = next_client;
     return register_rc;
@@ -269,6 +279,7 @@ HEALTH_EXPORT int test_diag_dci_health(void) {
     release_rc = DCI_OK;
     register_rc = 1009;
     CHECK(dci_reregister_client() == 1009);
+    CHECK(registered_calls == 2 && atomic_load(&g_proc) == 0);
     CHECK(g_client == -1 && g_dci_client_id == -1 && !g_health.valid && !g_sim_tags);
     CHECK(g_dci_client_generation == 1 && !version_calls && !stream_calls && !client_depth);
     register_rc = DCI_OK;
@@ -289,6 +300,9 @@ HEALTH_EXPORT int test_diag_dci_health(void) {
     version_rc = 1008;
     CHECK(dci_reregister_client() == DCI_OK && !g_sim_tags && g_dci_setver_rc == 1008);
     CHECK(!client_depth && g_client == 8);
+    atomic_store(&g_dci_use_dev_node, 0);
+    atomic_store(&g_proc, 0);
+    CHECK(dci_reregister_client() == DCI_OK && atomic_load(&g_proc) == 0 && !vendor_errors);
     int released_before = released_calls;
     g_stop = 1;
     CHECK(dci_reregister_client() == -ECANCELED && released_before == released_calls && !client_depth);

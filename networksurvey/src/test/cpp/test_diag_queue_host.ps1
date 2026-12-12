@@ -29,10 +29,10 @@ if ($LASTEXITCODE) { throw 'Health production extraction failed' }
     'util' = ((Block '#define NA_I ' "`n") + "`n" +
         (Block '#define NA_F ' "`n") + "`n" + (Block 'struct jb {' 'static atomic_int g_qmdl_active'))
     'state' = (Block 'static int g_dci_notice_pipe' 'static void emit_status_locked(')
-    'notify' = (Block 'static void dci_channel_signal(' 'static pthread_mutex_t g_health_mu')
+    'notify' = (Block 'static void dci_channel_signal(' 'static void dci_vote_for_realtime(')
     'health' = (Block 'static pthread_mutex_t g_health_mu' 'static void dci_health_start(')
     'drain' = (Block 'static int dci_drain_notifications(' 'static int recording_open(')
-    'event' = (Block 'static void on_event(' 'static void emit_serving_locked(')
+    'event' = (Block 'static void on_event(unsigned char *data, int len) {' 'static void emit_serving_locked(')
     'reopen' = (Block 'static void dci_resubscribe_open(' 'static int dci_reregister_client(')
     'recover' = (Block 'static void dci_resubscribe_base(' 'static void dci_stop(')
 }.GetEnumerator() | ForEach-Object {

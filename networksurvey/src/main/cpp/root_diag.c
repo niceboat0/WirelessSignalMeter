@@ -226,11 +226,7 @@ static uint16_t k_neighbor_probe_codes[] = { 0xB119, 0xB123, 0xB96D, 0xB96E, 0xB
 #define N_NEIGHBOR_PROBES ((int)(sizeof(k_neighbor_probe_codes) / sizeof(k_neighbor_probe_codes[0])))
 
 static uint16_t g_codes[N_DEFAULT];
-/* Qualcomm devices expose the modem DCI path as the MDM/DC channel.  Older
- * builds happened to route signal logs through the MSM/APSS channel, but on
- * Xiaomi firmware that channel can register successfully while never
- * delivering a modem frame.  Start with MDM and retain a runtime MSM fallback
- * for devices whose vendor library only exposes the APSS route. */
+/* Selected after libdiag initializes its transport. */
 static atomic_int g_proc = ATOMIC_VAR_INIT(1); /* DIAG_PROC_MDM */
 
 static const char *diag_proc_name(int proc) {
@@ -260,6 +256,7 @@ static void on_sig(int signo) {
    burst without taking sample-queue slots or delaying RRC/NAS. */
 static struct diag_queue g_dq;
 static struct diag_queue g_dq_lo;
+static unsigned long g_nr_v26_unknown[4];
 static struct diag_latest_set g_latest;
 static pthread_mutex_t g_dq_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_dq_cv = PTHREAD_COND_INITIALIZER;
@@ -2120,6 +2117,7 @@ static void parse_nr_rrc(const uint8_t *b, int n) {
         return;
     }
     int ch = nr_ch(ver, pdu);
+    if (ch == CH_UNK && ver == 0x1a && pdu >= 19 && pdu <= 22) g_nr_v26_unknown[pdu - 19]++;
     /* unknown PDU ids (seen on SM8750 v26: 19-22 right after rrcRelease, likely stored SIB/config dumps): no msg decode */
     const char *mt = ch == CH_UNK ? "" : (seg <= 1) ? msg_type(1, ch, b + off, avail) : "(segment)";
     char chbuf[16];
@@ -2289,7 +2287,8 @@ static void parse_lte_b17f(const uint8_t *b, int n) {
 #include "lte_b179_serving.h"
 /* --- 0xB193 LTE ML1 serving cell meas response (subpacket 0x19) --- */
 /* Field offsets and the run10 QMDL cross-check live in lte_b193_cell.h.
- * v36/v48/v50/v66 subpacket headers differ; see parse_lte_b193 below. */
+ * v36/v48/v50/v66 subpacket headers differ; parse_lte_b193 uses the
+ * calibrated legacy layouts and the v66 helper below. */
 /* 2.3: in RRC connected B193 arrives ~75x/s (run9: 12,825 packets in 170 s, 5.5 MB/h of JSON). The serving cell
    state still updates on every packet; the lte_meas JSON line is limited to one per cell every 500 ms with the mean
    RSRP/RSRQ/RSSI/SINR over the window. The raw QMDL keeps every packet. */
@@ -2393,10 +2392,92 @@ static void b193_unsettled_sample(int sv, const uint8_t *b, int n) {
         head[i * 3 + 2] = (i + 1 < hn) ? ' ' : '\0';
     }
     struct jb j; jb_init(&j, "unknown_layout");
-    jb_add(&j, ",\"code\":\"0xB193\",\"ver\":\"0x%x\",\"len\":%d,\"why\":\"rsrp window (v%d offsets unsettled)\",\"head\":\"%s\"",
+    jb_add(&j, ",\"code\":\"0xB193\",\"ver\":\"0x%x\",\"len\":%d,\"why\":\"no valid decoded fields (v%d)\",\"head\":\"%s\"",
            (unsigned)sv, n, sv, head);
     jb_emit(&j);
 }
+/* B193 ML1 fields use the same fixed-point scales across the legacy layouts.
+ * The combined RSRP field is the only one whose base differs on v48: the
+ * modem stores it with a +40 dB offset (raw + 640), while each RX-chain
+ * field remains on the -180 dBm base. */
+static int b193_decode_rsrp(unsigned raw, int bits, int add, double *out) {
+    unsigned invalid = bits >= 31 ? UINT_MAX : ((1U << bits) - 1U);
+    if (raw == invalid || raw == 0x961) return 0;
+    double value = -180.0 + ((double)raw + add) * 0.0625;
+    if (value < -144.0 || value > -40.0) return 0;
+    *out = value;
+    return 1;
+}
+
+static int b193_decode_rsrq(unsigned raw, int bits, double *out) {
+    unsigned invalid = bits >= 31 ? UINT_MAX : ((1U << bits) - 1U);
+    if (raw == invalid || raw == 0x281) return 0;
+    double value = -30.0 + raw * 0.0625;
+    if (value <= -30.0 || value > 5.0) return 0;
+    *out = value;
+    return 1;
+}
+
+static int b193_decode_sinr(unsigned raw, int bits, double *out) {
+    unsigned invalid = bits >= 31 ? UINT_MAX : ((1U << bits) - 1U);
+    int max_code = (30 + 20) * 10;
+    if (raw == invalid || raw > (unsigned)max_code) return 0;
+    double value = -20.0 + raw * 0.1;
+    if (value < -20.0 || value > 30.0) return 0;
+    *out = value;
+    return 1;
+}
+
+/* Older LTE modems wrap the flat v57 measurement block in subpacket 0x19.
+ * This layout is common in CU/RCU exports (the block is 172 bytes and the
+ * two CRS SINR values live at the same content+164/+168 offsets used by the
+ * offline decoder).  The block has no calibrated RSRP field; keep the MR /
+ * B179 chain as the RSRP source and only publish the Q8.8 SINR values here. */
+static void parse_lte_b193_v57(const uint8_t *sb, int sbl, long earfcn, unsigned report) {
+    if (!sb || sbl < 164) {
+        unknown_layout(0xB193, 57, sb, sbl, "v57 block too short");
+        return;
+    }
+    double values[2] = { NA_F, NA_F };
+    int valid = 0;
+    for (int rx = 0; rx < 2; rx++) {
+        unsigned raw = rd16(sb + 156 + rx * 4);
+        if (raw == 0x8000) continue;
+        int16_t signed_raw = (int16_t)raw;
+        double value = (double)signed_raw / 256.0;
+        if (value < -40.0 || value > 60.0) continue;
+        values[rx] = value;
+        valid++;
+    }
+    layout_seen(0xB193, 57, sb, sbl);
+    if (!valid) return;
+
+    double sinr = values[0];
+    if (values[1] != NA_F && (sinr == NA_F || values[1] > sinr)) sinr = values[1];
+    int pci = (g_lte.arfcn == earfcn) ? g_lte.pci : -1;
+    struct jb j; jb_init(&j, "lte_meas");
+    jb_add(&j, ",\"src\":\"B193\",\"pci\":%d,\"earfcn\":%ld,\"cc\":0,\"is_serving\":1,\"ca_report\":%u",
+           pci, earfcn, report);
+    jb_f(&j, "sinr", sinr);
+    if (values[0] != NA_F) jb_f(&j, "sinr_rx0", values[0]);
+    if (values[1] != NA_F) jb_f(&j, "sinr_rx1", values[1]);
+    jb_add(&j, ",\"subver\":57,\"sinr_agg\":\"max_rx\"}");
+    jb_emit(&j);
+
+    /* Preserve the serving RSRP/RSRQ values already anchored by MR/B179. */
+    if (g_lte.arfcn < 0 || g_lte.arfcn == earfcn) {
+        g_lte.arfcn = earfcn;
+        g_lte.sinr = sinr;
+        g_lte.t_meas = mono_ms();
+        g_lte.t_sinr = g_lte.t_meas;
+        g_lte.sinr_rx_mask = (values[0] != NA_F ? 1 : 0) | (values[1] != NA_F ? 2 : 0);
+        g_lte.sinr_rx[0] = values[0];
+        g_lte.sinr_rx[1] = values[1];
+        snprintf(g_lte.sinr_agg, sizeof(g_lte.sinr_agg), "max_rx");
+        snprintf(g_lte.sinr_src, sizeof(g_lte.sinr_src), "B193");
+    }
+}
+
 static void parse_lte_b193(const uint8_t *b, int n) {
     if (n < 8 || b[0] != 1) { unknown_layout(0xB193, n ? b[0] : 0, b, n, "version"); return; }
     unsigned report = ++g_b193_report;
@@ -2408,12 +2489,49 @@ static void parse_lte_b193(const uint8_t *b, int n) {
         int sbl = size - 4;
         pos += size;
         if (id != 0x19 || sbl < 8) continue;
-        long earfcn = rd32(sb); int ncells = rd16(sb + 4);
+        long earfcn = rd32(sb); int ncells = 0;
         if (earfcn < 0 || earfcn > 262143) continue;
-        int cell0 = 0, csz = 0, snr_off = 0;
-        if (sv == 36) { cell0 = 8; csz = 128; snr_off = 80; }
-        else if (sv == 48 || sv == 50) { cell0 = 12; csz = 140; snr_off = 92; }
-        else if (sv == 66) { parse_lte_b193_v66(sb, sbl, earfcn, report); continue; }
+        int cell0 = 0, csz = 0, valid_rx = 0, valid_rx_bits = 0;
+        int pci_bit = 0, slot_bit = 9, serving_bit = 12;
+        int rsrp_bit = 0, rsrp_add = 0, rsrq_bit = 0;
+        int rsrp_rx_bit[4] = { 0, 0, 0, 0 }, rsrq_rx_bit[4] = { 0, 0, 0, 0 };
+        int sinr_bit[4] = { 0, 0, 0, 0 };
+        if (sv == 36) {
+            /* qbm layout: cells @64, 1024-bit records, 16-bit count. */
+            cell0 = 8; csz = 128; ncells = lebits(sb, 32, 16);
+            rsrp_bit = 236; rsrq_bit = 352;
+            rsrp_rx_bit[0] = 138; rsrp_rx_bit[1] = 172;
+            rsrq_rx_bit[0] = 288; rsrq_rx_bit[1] = 308;
+            rsrq_rx_bit[2] = 330; rsrq_rx_bit[3] = 340;
+            sinr_bit[0] = 640; sinr_bit[1] = 649; sinr_bit[2] = 672; sinr_bit[3] = 681;
+        } else if (sv == 48) {
+            /* qbm layout: cells @96, 1120-bit records, 16-bit count. */
+            cell0 = 12; csz = 140; ncells = lebits(sb, 32, 16);
+            rsrp_bit = 268; rsrp_add = 640; rsrq_bit = 384;
+            rsrp_rx_bit[0] = 138; rsrp_rx_bit[1] = 172;
+            rsrp_rx_bit[2] = 204; rsrp_rx_bit[3] = 256;
+            rsrq_rx_bit[0] = 320; rsrq_rx_bit[1] = 340;
+            rsrq_rx_bit[2] = 362; rsrq_rx_bit[3] = 372;
+            sinr_bit[0] = 736; sinr_bit[1] = 745; sinr_bit[2] = 768; sinr_bit[3] = 777;
+        } else if (sv == 50) {
+            /* qbm layout: cells @64, 1312-bit records, 3-bit count and a
+             * 16-bit RX-valid mask at the beginning of each cell. */
+            cell0 = 8; csz = 164; ncells = lebits(sb, 32, 3);
+            pci_bit = 64; slot_bit = 73; serving_bit = 76;
+            valid_rx = 0; valid_rx_bits = 16;
+            rsrp_bit = 332; rsrq_bit = 448;
+            rsrp_rx_bit[0] = 202; rsrp_rx_bit[1] = 236;
+            rsrp_rx_bit[2] = 268; rsrp_rx_bit[3] = 320;
+            rsrq_rx_bit[0] = 384; rsrq_rx_bit[1] = 404;
+            rsrq_rx_bit[2] = 426; rsrq_rx_bit[3] = 436;
+            sinr_bit[0] = 864; sinr_bit[1] = 873; sinr_bit[2] = 896; sinr_bit[3] = 905;
+        } else if (sv == 66) {
+            parse_lte_b193_v66(sb, sbl, earfcn, report);
+            continue;
+        } else if (sv == 57) {
+            parse_lte_b193_v57(sb, sbl, earfcn, report);
+            continue;
+        }
         if (!csz) {
             unknown_layout(0xB193, (uint32_t)sv, b, n, "subpkt version");
             continue;
@@ -2422,56 +2540,99 @@ static void parse_lte_b193(const uint8_t *b, int n) {
         for (int c = 0; c < ncells && c < 8; c++) {
             if (cell0 + (c + 1) * csz > sbl) break;
             const uint8_t *cb = sb + cell0 + c * csz;
-            uint16_t v0 = rd16(cb);
-            int pci = v0 & 0x1ff, scell_idx = (v0 >> 9) & 7, is_scell = (v0 >> 12) & 1;
+            int pci = lebits(cb, pci_bit, 9);
+            int scell_idx = lebits(cb, slot_bit, 3);
+            int is_serving = lebits(cb, serving_bit, 1);
             if (pci > 503) continue;
-            const uint8_t *rb = cb + 16;
-            /* The v48/v50 bit offsets are carried over from the v36 replay and are
-                NOT settled: v66 modems (SM8750, run10 QMDL 2026-11-29) never emit
-                these subpacket versions, so the capture pipeline cannot calibrate
-                them by itself and they need a QMDL from an older modem (SD765G
-                class) camped on LTE — tools/b193_calibrate.py prints the version
-                histogram for such a capture. Until then the offsets stay guesswork:
-                the 2026-11-27 Redmi K30 export reported rsrp=+10 dBm together with
-                rsrq=-30 and rssi=-110, the last two being exactly the formula
-                floors, i.e. those bit fields read as zero. That reading is not
-                usable, and without a window check it overwrites the serving cell
-                and the UI shows RSRP=+10. Apply the physical window the v66 path
-                already has, so an unsettled offset cannot publish a value. */
-            double rsrp = -180.0 + lebits(rb, 108, 12) * 0.0625 + 40.0;
-            if (rsrp < -144.0 || rsrp > -40.0) continue;
-            double rsrq = -30.0 + lebits(rb, 224, 10) * 0.0625;
-            double rssi = -110.0 + lebits(rb, 320, 11) * 0.0625;
-            double snr0 = lebits(cb + snr_off, 0, 9) * 0.1 - 20.0;
-            double snr1 = lebits(cb + snr_off, 9, 9) * 0.1 - 20.0;
+            int rx_mask = valid_rx_bits ? (int)lebits(cb, valid_rx, valid_rx_bits) & 0xf : 0xf;
+            double rsrp = NA_F, rsrq = NA_F, sinr = NA_F;
+            int have_rsrp = b193_decode_rsrp(lebits(cb, rsrp_bit, 12), 12, rsrp_add, &rsrp);
+            if (!have_rsrp) {
+                for (int rx = 0; rx < 4; rx++) {
+                    if (!(rx_mask & (1 << rx)) || !rsrp_rx_bit[rx]) continue;
+                    double value;
+                    if (b193_decode_rsrp(lebits(cb, rsrp_rx_bit[rx], 12), 12, 0, &value) &&
+                        (!have_rsrp || value > rsrp)) { rsrp = value; have_rsrp = 1; }
+                }
+            }
+            int have_rsrq = b193_decode_rsrq(lebits(cb, rsrq_bit, 10), 10, &rsrq);
+            if (!have_rsrq) {
+                for (int rx = 0; rx < 4; rx++) {
+                    if (!(rx_mask & (1 << rx)) || !rsrq_rx_bit[rx]) continue;
+                    double value;
+                    if (b193_decode_rsrq(lebits(cb, rsrq_rx_bit[rx], 10), 10, &value) &&
+                        (!have_rsrq || value > rsrq)) { rsrq = value; have_rsrq = 1; }
+                }
+            }
+            int have_sinr = 0, sinr_mask = 0;
+            double sinr_rx[4] = { NA_F, NA_F, NA_F, NA_F };
+            for (int rx = 0; rx < 4; rx++) {
+                if (!(rx_mask & (1 << rx)) || !sinr_bit[rx]) continue;
+                double value;
+                if (b193_decode_sinr(lebits(cb, sinr_bit[rx], 9), 9, &value)) {
+                    sinr_rx[rx] = value; sinr_mask |= 1 << rx;
+                    if (!have_sinr || value > sinr) { sinr = value; have_sinr = 1; }
+                }
+            }
+            /* A chain with no valid RSRP is not a usable SINR antenna. This
+             * also filters the zero-filled unused chains in v36/v48 records. */
+            int rsrp_chain_mask = 0;
+            for (int rx = 0; rx < 4; rx++) {
+                if (!(rx_mask & (1 << rx)) || !rsrp_rx_bit[rx]) continue;
+                double value;
+                if (b193_decode_rsrp(lebits(cb, rsrp_rx_bit[rx], 12), 12, 0, &value))
+                    rsrp_chain_mask |= 1 << rx;
+            }
+            sinr_mask &= rsrp_chain_mask;
+            sinr = NA_F; have_sinr = 0;
+            for (int rx = 0; rx < 4; rx++) {
+                if (!(sinr_mask & (1 << rx))) continue;
+                if (!have_sinr || sinr_rx[rx] > sinr) { sinr = sinr_rx[rx]; have_sinr = 1; }
+            }
+            if (!have_rsrp && !have_rsrq && !have_sinr) continue;
             emitted++;
-            if (rsrp >= -140.0) power_count++;
-            if (rsrq > -30.0 && rsrq <= 5.0) quality_count++;
+            if (have_rsrp) power_count++;
+            if (have_rsrq) quality_count++;
             struct jb j; jb_init(&j, "lte_meas");
-            jb_add(&j, ",\"src\":\"B193\",\"pci\":%d,\"earfcn\":%ld,\"cc\":%d,\"is_scell\":%d", pci, earfcn, scell_idx, is_scell);
-            jb_f(&j, "rsrp", rsrp); jb_f(&j, "rsrq", rsrq); jb_f(&j, "rssi", rssi);
-            jb_f(&j, "sinr", snr0); jb_f(&j, "sinr_rx0", snr0); jb_f(&j, "sinr_rx1", snr1);
+            jb_add(&j, ",\"src\":\"B193\",\"pci\":%d,\"earfcn\":%ld,\"cc\":%d,\"is_serving\":%d,\"ca_report\":%u", pci, earfcn, scell_idx, is_serving, report);
+            if (have_rsrp) jb_f(&j, "rsrp", rsrp);
+            if (have_rsrq) jb_f(&j, "rsrq", rsrq);
+            if (have_sinr) jb_f(&j, "sinr", sinr);
+            for (int rx = 0; rx < 4; rx++) {
+                if (rsrp_rx_bit[rx] && (rx_mask & (1 << rx))) {
+                    double value;
+                    if (b193_decode_rsrp(lebits(cb, rsrp_rx_bit[rx], 12), 12, 0, &value)) {
+                        char key[16]; snprintf(key, sizeof(key), "rsrp_rx%d", rx); jb_f(&j, key, value);
+                    }
+                }
+                if (rsrq_rx_bit[rx] && (rx_mask & (1 << rx))) {
+                    double value;
+                    if (b193_decode_rsrq(lebits(cb, rsrq_rx_bit[rx], 10), 10, &value)) {
+                        char key[16]; snprintf(key, sizeof(key), "rsrq_rx%d", rx); jb_f(&j, key, value);
+                    }
+                }
+                if (sinr_mask & (1 << rx)) {
+                    char key[16]; snprintf(key, sizeof(key), "sinr_rx%d", rx); jb_f(&j, key, sinr_rx[rx]);
+                }
+            }
             jb_add(&j, ",\"subver\":%d", sv);
             jb_emit(&j);
-            if (c == 0 && scell_idx == 0) {
+            if (is_serving && scell_idx == 0) {
                 serving_update(&g_lte, pci, earfcn, "B193");
-                g_lte.rsrp = rsrp; g_lte.rsrq = rsrq; g_lte.rssi = rssi; g_lte.sinr = snr0;
-                g_lte.t_meas = g_lte.t_sinr = mono_ms();
-                g_lte.sinr_rx_mask = 0;
-                g_lte.sinr_agg[0] = 0;
+                if (have_rsrp) g_lte.rsrp = rsrp;
+                if (have_rsrq) g_lte.rsrq = rsrq;
+                g_lte.rssi = NA_F;
+                if (have_sinr) g_lte.sinr = sinr;
+                g_lte.t_meas = mono_ms();
+                if (have_sinr) g_lte.t_sinr = g_lte.t_meas;
+                g_lte.sinr_rx_mask = sinr_mask;
+                for (int rx = 0; rx < 4; rx++) g_lte.sinr_rx[rx] = sinr_rx[rx];
+                snprintf(g_lte.sinr_agg, sizeof(g_lte.sinr_agg), "%s", have_sinr ? "max_rx" : "");
                 snprintf(g_lte.src, sizeof(g_lte.src), "B193");
                 snprintf(g_lte.sinr_src, sizeof(g_lte.sinr_src), "B193");
             }
         }
-        /* The v66 path reports here through its own counters; v48/v50 used to
-           report nothing, so the diagnostics pane showed received=929 with
-           decoded_blocks=0 and gave no hint that anything was parsed. */
         neighbor_decoded(0xB193, emitted, power_count, quality_count, 0, 0);
-        /* #119: RMX2202 (SM8350) sent 2485 B193 frames of 160 bytes (v48/v50,
-           one 140-byte cell) and every cell failed the RSRP window above.
-           Keep one whole frame per subpacket version in the export so the
-           offsets can be calibrated offline; the 64-byte unknown_layout head
-           ends before the RSRQ/RSSI fields. */
         if (!emitted && ncells > 0) b193_unsettled_sample(sv, b, n);
     }
 }
@@ -6783,8 +6944,9 @@ static void on_log(unsigned char *ptr, int len) {
             if (diag_code_lane(code) == DIAG_LANE_COALESCE)
                 diag_latest_push(&g_latest, code, rec, (uint16_t)rl, (uint8_t)sim);
             else {
-                struct diag_queue *q = diag_code_lane(code) == DIAG_LANE_LOW ? &g_dq_lo : &g_dq;
-                diag_q_push(q, rec, (uint16_t)rl, (uint8_t)sim);
+                if (diag_code_lane(code) == DIAG_LANE_LOW)
+                    diag_q_push_sample(&g_dq_lo, code, rec, (uint16_t)rl, (uint8_t)sim);
+                else diag_q_push(&g_dq, rec, (uint16_t)rl, (uint8_t)sim);
             }
             pthread_cond_signal(&g_dq_cv);
             pthread_mutex_unlock(&g_dq_mu);
@@ -7026,7 +7188,7 @@ enum dci_health_reason {
 static struct {
     struct diag_dci_health counters;
     unsigned long queries, failures;
-    int available, rc, valid;
+    int available, rc, valid, quiet_probe_ok;
     unsigned generation, reason_flags;
     int64_t sampled_at, finished_at, duration_ms;
 } g_health = {.rc = -1};
@@ -7058,7 +7220,7 @@ static void dci_health_status_locked(struct jb *j, int64_t now) {
 static void emit_status_locked(const char *state, int rc) {
     struct jb j; jb_init(&j, "status");
     int64_t now = mono_ms();
-    jb_add(&j, ",\"collector_revision\":\"20261211-legacy-diag-fallback-v1\"");
+    jb_add(&j, ",\"collector_revision\":\"20261212-transport-split-v1\"");
     jb_add(&j, ",\"state\":\"%s\",\"rc\":%d,\"uptime_s\":%lld,\"pkts\":%lu",
            state, rc, (long long)((mono_ms() - g_start_mono) / 1000), g_total_pkts);
     jb_add(&j, ",\"dci_callbacks\":%lu,\"dci_bad_frames\":%lu",
@@ -7170,6 +7332,9 @@ static void emit_status_locked(const char *state, int rc) {
     if (recovery_attempts) jb_i(&j, "diag_recovery_attempts", recovery_attempts);
     if (recovery_rc != -2) jb_i(&j, "diag_recovery_last_rc", recovery_rc);
     if (recovery_last_ms) jb_i(&j, "diag_recovery_age_s", (now - recovery_last_ms) / 1000);
+    jb_add(&j, ",\"nr_v26_unknown_19_22\":[%lu,%lu,%lu,%lu]", g_nr_v26_unknown[0], g_nr_v26_unknown[1],
+           g_nr_v26_unknown[2], g_nr_v26_unknown[3]);
+    pthread_mutex_lock(&g_dq_mu);
     jb_add(&j, ",\"decode_queued\":%u,\"decode_dropped\":%lu,\"decode_high_water\":%u,\"decode_oversized\":%lu",
            diag_q_count(&g_dq) + diag_q_count(&g_dq_lo) + diag_latest_count(&g_latest),
            g_dq.stats.dropped + g_dq_lo.stats.dropped,
@@ -7180,6 +7345,10 @@ static void emit_status_locked(const char *state, int rc) {
            g_dq.stats.dropped, g_dq_lo.stats.dropped);
     jb_add(&j, ",\"decode_epoch_dropped\":%lu,\"decode_coalesced\":%lu",
            g_dq_lo.stats.epoch_dropped + g_latest.epoch_dropped, g_latest.superseded);
+    jb_add(&j, ",\"decode_drops_by_code\":{\"B16C\":%lu,\"B885\":%lu,\"B193\":%lu,\"other_samples\":%lu}",
+           g_dq_lo.stats.dropped_b16c, g_dq_lo.stats.dropped_b885, g_dq_lo.stats.dropped_b193,
+           g_dq_lo.stats.shed_samples);
+    pthread_mutex_unlock(&g_dq_mu);
     jb_add(&j, ",\"logcat_alive\":%d,\"logcat_fmt\":%s,\"logcat_sip\":%lu,\"logcat_rcs_skipped\":%lu,\"diag_ims_pkts\":%d,"
                "\"pcap_pkts\":%lu,\"pcap_sip\":%lu,\"pcap_ip_pkts\":%lu,\"pcap_ip4\":%lu,\"pcap_ip6\":%lu,"
                "\"pcap_udp\":%lu,\"pcap_tcp\":%lu,\"pcap_esp\":%lu,\"pcap_esp4\":%lu,\"pcap_esp6\":%lu,"
@@ -7335,6 +7504,7 @@ static void dci_start_notifications(void) {
 
 /* Ask this DCI client for real-time delivery and record the modem-side state. */
 static void dci_vote_for_realtime(int client, int enable, const char *phase) {
+    if (!diag_direct_compat(atomic_load(&g_dci_use_dev_node))) return;
     int vote_rc = p_vote_real_time ? p_vote_real_time(client, enable) : -2;
     int status = -1;
     int status_rc = p_get_real_time_status ? p_get_real_time_status(&status) : -2;
@@ -7350,6 +7520,7 @@ static void dci_vote_for_realtime(int client, int enable, const char *phase) {
  * no-op, so keep the result in diagnostics and continue if the optional API
  * is absent. */
 static void dci_register_signal_data(int client, const char *phase) {
+    if (!diag_direct_compat(atomic_load(&g_dci_use_dev_node))) return;
     int rc = p_reg_signal_data ? p_reg_signal_data(client, SIGCONT) : -2;
     g_dci_signal_data_rc = rc;
     g_dci_signal_data_signal = p_reg_signal_data ? SIGCONT : -1;
@@ -7358,6 +7529,7 @@ static void dci_register_signal_data(int client, const char *phase) {
 }
 
 static void dci_deregister_signal_data(int client, const char *phase) {
+    if (!diag_direct_compat(atomic_load(&g_dci_use_dev_node))) return;
     if (!p_dereg_signal_data || client < 0) return;
     int rc = p_dereg_signal_data(client);
     elog("%s diag_deregister_dci_signal_data(client=%d) -> %d", phase, client, rc);
@@ -7427,6 +7599,7 @@ static void *dci_health_worker(void *unused) {
         g_health.reason_flags = reasons;
         g_health.finished_at = finished;
         g_health.duration_ms = finished - started;
+        g_health.quiet_probe_ok = rc == DCI_OK && continuous && !delta.log_dropped && !delta.event_dropped;
         if (rc == DCI_OK) {
             jb_add(&j, ",\"log_dropped\":%u,\"event_dropped\":%u,\"log_received\":%u,\"event_received\":%u",
                    sample.log_dropped, sample.event_dropped, sample.log_received, sample.event_received);
@@ -7643,17 +7816,18 @@ static int dci_start(void) {
         return 4;
     }
     g_inited = 1;
-    legacy_enable("startup");
     int use_dev_node = p_use_dev_node ? *p_use_dev_node : -1;
     atomic_store(&g_dci_use_dev_node, use_dev_node);
+    /* Socket DCI already owns delivery. Never change its global logging mode. */
+    if (diag_direct_compat(use_dev_node)) legacy_enable("startup");
     elog("Diag_LSM_Init ok; transport=%s", use_dev_node == 1 ? "/dev/diag" :
          use_dev_node == 0 ? "abstract socket" : "unknown");
     int sigtype = SIGCONT; uint16_t list = 0xFFFF; int cid = -1;
-    int proc = atomic_load(&g_proc);
+    int proc = diag_preferred_proc(use_dev_node);
+    atomic_store(&g_proc, proc);
     int r = g_dci_client_rc = p_reg(&cid, &list, proc, &sigtype);
     elog("diag_register_dci_client(proc=%d/%s) -> %d client=%d", proc, diag_proc_name(proc), r, cid);
-    /* Some vendor libraries expose only the APSS route.  Keep the MDM-first
-     * policy, but do not fail startup when that older ABI rejects proc=1. */
+    /* Some vendors only accept one processor. */
     if (r != DCI_OK) {
         int fallback = proc == 1 ? 0 : 1;
         cid = -1;
@@ -7819,21 +7993,19 @@ static int dci_reregister_client(void) {
     g_dci_setver_rc = g_dci_stream_rc = -2;
     pthread_mutex_unlock(&g_mu);
     int sigtype = SIGCONT; uint16_t list = 0xFFFF; int cid = -1;
-    /* A silent client is usually on the wrong processor route.  Alternate
-     * MDM/MSM on each rebuild so a device-specific route can recover without
-     * restarting the collector or changing the mask parser. */
+    /* Router idle periods do not imply that the processor changed. */
     int current_proc = atomic_load(&g_proc);
-    int target_proc = current_proc == 1 ? 0 : 1;
+    int target_proc = diag_rebuild_proc(atomic_load(&g_dci_use_dev_node), current_proc);
     rc = p_reg(&cid, &list, target_proc, &sigtype);
     elog("recovery: diag_register_dci_client(proc=%d/%s) -> %d client=%d",
          target_proc, diag_proc_name(target_proc), rc, cid);
     if (rc != DCI_OK) {
         cid = -1;
         list = 0xFFFF;
-        rc = p_reg(&cid, &list, current_proc, &sigtype);
+        target_proc = 1 - target_proc;
+        rc = p_reg(&cid, &list, target_proc, &sigtype);
         elog("recovery: diag_register_dci_client fallback(proc=%d/%s) -> %d client=%d",
-             current_proc, diag_proc_name(current_proc), rc, cid);
-        target_proc = current_proc;
+             target_proc, diag_proc_name(target_proc), rc, cid);
     }
     pthread_mutex_lock(&g_mu);
     g_dci_client_rc = rc;
@@ -8419,8 +8591,8 @@ static void qmdl_start(const char *path) {
                     else {
                         uint64_t limit = 0, duration = 0;
                         for (int i = 0; i < 8; i++) { limit |= (uint64_t)bytes[i] << (8 * i); duration |= (uint64_t)bytes[8 + i] << (8 * i); }
-                        /* limit=0 and duration=0 are the current unlimited policy.
-                           Non-zero legacy values remain readable for old sessions. */
+                        /* limit is the per-part rollover threshold; duration is optional.
+                           Zero disables that rollover. Neither value caps the whole session. */
                         if ((limit != 0 && (limit < 16ULL * 1024 * 1024 ||
                                 limit > 1024ULL * 1024 * 1024)) || duration > 7200000) marker_error = EINVAL;
                         else { g_record_files.limit = limit; g_record_files.duration_ms = duration; }
@@ -8523,6 +8695,7 @@ int main(int argc, char **argv) {
     int64_t connected_at = mono_ms(), last_snapshot = connected_at;
     int64_t last_health_request = connected_at;
     int64_t last_diag_output = connected_at;
+    int64_t quiet_probe_at = 0;
     unsigned long last_diag_callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
     unsigned live_requested = LIVE_MASK_NONE;
     while (!g_stop && rc == 0) {
@@ -8564,12 +8737,24 @@ int main(int argc, char **argv) {
         unsigned long diag_callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
         if (diag_callbacks != last_diag_callbacks) {
             last_diag_callbacks = diag_callbacks;
+            quiet_probe_at = 0;
             last_diag_output = now;
             atomic_store_explicit(&g_diag_recovery_attempts, 0, memory_order_relaxed);
         } else {
             int attempts = atomic_load_explicit(&g_diag_recovery_attempts, memory_order_relaxed);
             int64_t silent_ms = now - last_diag_output;
-            if (diag_recovery_due(silent_ms, attempts) &&
+            if (diag_callbacks && !attempts && !quiet_probe_at && silent_ms >= DIAG_RECOVERY_PROBE_MS) {
+                quiet_probe_at = now;
+                dci_health_request(DCI_HEALTH_BEFORE_RECOVERY);
+            }
+            int healthy = 0;
+            if (quiet_probe_at && silent_ms >= DIAG_RECOVERY_FIRST_MS && silent_ms < DIAG_RECOVERY_QUIET_MS) {
+                pthread_mutex_lock(&g_mu);
+                healthy = g_health.quiet_probe_ok && g_health.sampled_at - g_health.duration_ms >= quiet_probe_at &&
+                    g_health.generation == atomic_load(&g_dci_channel_generation);
+                pthread_mutex_unlock(&g_mu);
+            }
+            if (diag_recovery_after_probe(silent_ms, attempts, diag_callbacks, healthy, atomic_load(&g_qmdl_active)) &&
                 diag_channel_recovery_allowed(atomic_load(&g_dci_channel), atomic_load(&g_dci_closed_at), now)) {
                 atomic_store_explicit(&g_diag_recovery_silent_ms, silent_ms, memory_order_relaxed);
                 atomic_store_explicit(&g_diag_recovery_callbacks, diag_callbacks, memory_order_relaxed);

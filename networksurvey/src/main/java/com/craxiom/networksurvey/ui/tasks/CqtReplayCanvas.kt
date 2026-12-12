@@ -16,7 +16,8 @@ import com.craxiom.networksurvey.services.TaskReplayState
 import com.craxiom.networksurvey.ui.decodeFloorImage
 import com.craxiom.networksurvey.ui.CqtTrackVertex
 import com.craxiom.networksurvey.ui.drawCqtTrack
-import com.craxiom.networksurvey.ui.rootdiag.fitContent
+import com.craxiom.networksurvey.ui.rootdiag.CqtViewport
+import com.craxiom.networksurvey.ui.cqtGestures
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -28,6 +29,9 @@ internal fun CqtReplayCanvas(state: TaskReplayState, modifier: Modifier = Modifi
     }
     val floor = state.indoor?.first
     val marks = state.indoor?.second.orEmpty()
+    val viewport = remember(state.taskId, floor?.optString("floor_id"), floor?.optInt("revision")) {
+        mutableStateOf(CqtViewport())
+    }
     val track = remember(marks) {
         marks.map { CqtTrackVertex(it.optDouble("x_px"), it.optDouble("y_px"),
             it.optDouble("rsrp_dbm").takeIf { rsrp -> rsrp in -160.0..-20.0 }) }
@@ -36,10 +40,10 @@ internal fun CqtReplayCanvas(state: TaskReplayState, modifier: Modifier = Modifi
     Column(modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(listOfNotNull(floor?.optString("building"), floor?.optString("floor_name"), "${marks.size} 个点")
             .filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.titleSmall)
-        Canvas(Modifier.fillMaxWidth().weight(1f)) {
+        Canvas(Modifier.fillMaxWidth().weight(1f).cqtGestures(viewport)) {
             val width = floor?.optDouble("width_px", 1000.0)?.toFloat() ?: 1000f
             val height = floor?.optDouble("height_px", 1000.0)?.toFloat() ?: 1000f
-            val fit = fitContent(size.width, size.height, width, height) ?: return@Canvas
+            val fit = viewport.value.fit(size.width, size.height, width, height) ?: return@Canvas
             drawRect(colors.surfaceContainerHigh, Offset(fit.left, fit.top), Size(fit.width, fit.height))
             image?.let {
                 drawImage(it, dstOffset = IntOffset(fit.left.toInt(), fit.top.toInt()),

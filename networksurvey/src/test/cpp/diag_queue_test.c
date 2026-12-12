@@ -111,6 +111,23 @@ static int run_queue_tests(void) {
     CHECK(diag_code_priority(0x156E) == DIAG_PRIO_HIGH);   /* IMS SIP */
 
     /* No-output recovery is bounded and backs off before its one retry. */
+    diag_q_init(&q);
+    for (int index = 0; index < DIAG_Q_SLOTS - 12; index++)
+        CHECK(diag_q_push_sample(&q, 0xB887, a, 8, 0));
+    CHECK(!diag_q_push_sample(&q, 0xB887, a, 8, 0));
+    for (int index = 0; index < 4; index++) {
+        CHECK(diag_q_push_sample(&q, 0xB885, b, 4, 1));
+        CHECK(diag_q_push_sample(&q, 0xB16C, b, 4, 1));
+        CHECK(diag_q_push_sample(&q, 0xB193, b, 4, 1));
+    }
+    CHECK(!diag_q_push_sample(&q, 0xB885, b, 4, 1));
+    CHECK(q.stats.shed_samples == 1 && q.stats.dropped_b885 == 1 && q.stats.dropped == 2);
+    CHECK(diag_recovery_after_probe(8000, 0, 0, 1, 0));
+    CHECK(diag_recovery_after_probe(8000, 0, 17, 0, 0));
+    CHECK(diag_recovery_after_probe(8000, 0, 17, 1, 1));
+    CHECK(!diag_recovery_after_probe(11999, 0, 17, 1, 0));
+    CHECK(diag_recovery_after_probe(12000, 0, 17, 1, 0));
+    CHECK(!diag_recovery_after_probe(37000, 1, 17, 1, 0));
     CHECK(!diag_recovery_due(-1, 0));
     CHECK(!diag_recovery_due(DIAG_RECOVERY_FIRST_MS - 1, 0));
     CHECK(diag_recovery_due(DIAG_RECOVERY_FIRST_MS, 0));

@@ -4,6 +4,8 @@
 #include <stdint.h>
 
 #define DIAG_RECOVERY_FIRST_MS 8000LL
+#define DIAG_RECOVERY_PROBE_MS 6000LL
+#define DIAG_RECOVERY_QUIET_MS 12000LL
 #define DIAG_RECOVERY_RETRY_MS 30000LL
 #define DIAG_RECOVERY_MAX_ATTEMPTS 2
 #define DIAG_CHANNEL_CLOSED_GRACE_MS 30000LL
@@ -12,6 +14,20 @@
 #define DIAG_DCI_MODEM 0x2u
 
 enum diag_channel_state { DIAG_CHANNEL_UNKNOWN = -1, DIAG_CHANNEL_CLOSED, DIAG_CHANNEL_OPEN };
+
+/* An explicit libdiag transport wins over the mere presence of a device node.
+ * Keep the existing compatibility path when the transport is unknown. */
+static inline int diag_direct_compat(int use_dev_node) {
+    return use_dev_node != 0;
+}
+
+static inline int diag_preferred_proc(int use_dev_node) {
+    return diag_direct_compat(use_dev_node) ? 1 : 0;
+}
+
+static inline int diag_rebuild_proc(int use_dev_node, int current) {
+    return diag_direct_compat(use_dev_node) ? 1 - current : current;
+}
 
 static inline int diag_dci_notice_state(uint32_t notice) {
     unsigned flags = notice & (DIAG_DCI_STATUS_OPEN | DIAG_DCI_STATUS_CLOSED);
@@ -31,6 +47,12 @@ static inline int diag_channel_recovery_allowed(int state, int64_t closed_at, in
 static inline int diag_recovery_due(int64_t silent_ms, int attempts) {
     if (silent_ms < 0 || attempts < 0 || attempts >= DIAG_RECOVERY_MAX_ATTEMPTS) return 0;
     return silent_ms >= DIAG_RECOVERY_FIRST_MS + attempts * DIAG_RECOVERY_RETRY_MS;
+}
+
+static inline int diag_recovery_after_probe(int64_t silent_ms, int attempts, unsigned long callbacks,
+                                            int healthy, int recording) {
+    if (!diag_recovery_due(silent_ms, attempts)) return 0;
+    return !callbacks || attempts || recording || !healthy || silent_ms >= DIAG_RECOVERY_QUIET_MS;
 }
 
 static inline int diag_client_rebuild_allowed(int attempt, unsigned long callbacks, int state) {

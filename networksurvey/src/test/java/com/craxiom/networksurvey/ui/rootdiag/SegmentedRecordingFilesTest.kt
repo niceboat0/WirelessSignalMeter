@@ -1,6 +1,7 @@
 package com.craxiom.networksurvey.ui.rootdiag
 
 import android.app.Application
+import com.craxiom.networksurvey.db.RecordingVolumePolicy
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,6 +28,18 @@ class SegmentedRecordingFilesTest {
         assertEquals("CQT 计划", owner.getJSONObject("task_metadata").getString("name"))
         assertEquals("part-000001.qmdl", session.finish()?.name)
         assertArrayEquals(byteArrayOf(1, 2, 3), File(directory, "part-000001.qmdl").readBytes())
+    }
+
+    @Test fun defaultPolicyAutoRotatesPartsWithoutCappingTheSession() = files { _, session ->
+        session.startSegmented("task", DiagLogFormat.Qmdl, "clock").writeBytes(byteArrayOf(1))
+        val directory = session.activeDirectory
+        val policy = File(directory, "recording-policy.bin").readBytes()
+        val buffer = java.nio.ByteBuffer.wrap(policy).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(RecordingVolumePolicy.DEFAULT_SEGMENT_MIB.toLong() * 1024 * 1024, buffer.long)
+        assertEquals(0L, buffer.long)
+        val owner = JSONObject(File(directory, "session.json").readText())
+        assertTrue(owner.getLong("segment_limit_bytes") > 0)
+        session.finish()
     }
 
     @Test fun multiVolumeSessionKeepsOwnershipAndDoesNotOverwriteAnotherRun() = files { root, session ->

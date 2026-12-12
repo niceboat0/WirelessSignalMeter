@@ -80,7 +80,8 @@ class RecordingLocationSidecarTest {
         side.open("task-1", SurveyLocationMode.DT, "clock-a")
         side.accept(fix(latitude = 31.0, longitude = 121.0, elapsedRealtimeMs = 1_000, clockId = "clock-a"))
         side.accept(fix(latitude = 31.00001, longitude = 121.0, elapsedRealtimeMs = 2_000, clockId = "clock-a",
-            altitudeM = 12.5, speedMps = 3.25, provider = "gps", ageMs = 400, accuracyM = 6.0, wallTimeMs = 1_700_000_000_000))
+            altitudeM = 12.5, speedMps = 3.25, provider = "gps", ageMs = 400, accuracyM = 6.0,
+            wallTimeMs = 1_700_000_000_000, satelliteCount = 11))
         side.accept(fix(elapsedRealtimeMs = 3_000, clockId = "clock-b"))
         side.accept(fix(taskId = "other", elapsedRealtimeMs = 4_000, clockId = "clock-b"))
         side.stopAccepting()
@@ -95,6 +96,7 @@ class RecordingLocationSidecarTest {
         assertTrue(text.contains("<ele>12.5</ele>"))
         assertTrue(text.contains("<accuracy_m>6</accuracy_m>"))
         assertTrue(text.contains("<speed_mps>3.25</speed_mps>"))
+        assertTrue(text.contains("<satellite_count>11</satellite_count>"))
         assertTrue(text.contains("<provider>gps</provider>"))
         assertTrue(text.contains("<age_ms>400</age_ms>"))
         assertTrue(text.contains("<wall_time_ms>1700000000000</wall_time_ms>"))
@@ -310,13 +312,16 @@ class RecordingLocationSidecarTest {
         val dir = temp()
         val side = RecordingLocationSidecar(dir)
         side.open("task-1", SurveyLocationMode.CQT, "clock-a")
-        assertTrue(side.mark(tap().copy(rsrpDbm = -97.5)))
+        assertTrue(side.mark(tap().copy(rsrpDbm = -97.5, rat = "NR", rsrqDb = -12, sinrDb = 10)))
         assertTrue(side.mark(tap(x = 30.0).copy(rsrpDbm = -999.0)))
         val journal = File(dir, RecordingLocationSidecar.ACTIVE_CQT_JOURNAL).readLines()
         assertEquals(-97.5, org.json.JSONObject(journal[1]).getJSONObject("point").getDouble("rsrp_dbm"), 0.0)
         assertTrue(org.json.JSONObject(journal[2]).getJSONObject("point").isNull("rsrp_dbm"))
         val snapshot = org.json.JSONObject(side.finish()!!.readText()).getJSONArray("points")
         assertEquals(-97.5, snapshot.getJSONObject(0).getDouble("rsrp_dbm"), 0.0)
+        assertEquals("NR", snapshot.getJSONObject(0).getString("rat"))
+        assertEquals(-12, snapshot.getJSONObject(0).getInt("rsrq_db"))
+        assertEquals(10, snapshot.getJSONObject(0).getInt("sinr_db"))
         assertTrue(snapshot.getJSONObject(1).isNull("rsrp_dbm"))
     }
 
@@ -343,9 +348,10 @@ class RecordingLocationSidecarTest {
         elapsedRealtimeMs: Long = 50_000,
         clockId: String = "clock-a",
         taskId: String = "task-1",
+        satelliteCount: Int? = null,
     ) = RecordedFix(
         latitude, longitude, altitudeM, accuracyM, speedMps, provider, ageMs, wallTimeMs,
-        elapsedRealtimeMs, clockId, taskId,
+        elapsedRealtimeMs, clockId, taskId, satelliteCount,
     )
 
     private fun temp(): File = createTempDirectory("location-sidecar-").toFile().also { it.deleteOnExit() }

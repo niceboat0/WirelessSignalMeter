@@ -164,7 +164,11 @@ public class MapPointDbHelper extends SQLiteOpenHelper {
         if ("4G".equals(network)) selection += " AND UPPER(" + COL_NET + ") IN ('4G','LTE')";
         if ("5G".equals(network)) selection += " AND UPPER(" + COL_NET + ") IN ('5G','NR')";
         String[] bounds = {String.valueOf(minLat), String.valueOf(maxLat), String.valueOf(minLon), String.valueOf(maxLon)};
-        return queryPoints(selection, bounds, COL_TIME + " DESC, " + COL_ID + " DESC", String.valueOf(limit));
+        // A non-positive limit means the caller wants the complete viewport. Keep the
+        // bounded path for replay and large historical queries, but do not silently
+        // turn a request for all points into SQLite LIMIT 0.
+        return queryPoints(selection, bounds, COL_TIME + " DESC, " + COL_ID + " DESC",
+                limit > 0 ? String.valueOf(limit) : null);
     }
 
     private List<MapPointRecord> queryPoints(String selection, String[] args, String orderBy, String limit) {

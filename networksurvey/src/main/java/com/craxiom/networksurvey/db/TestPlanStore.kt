@@ -255,6 +255,6 @@ internal fun testPlanFromJson(json: JSONObject): TestPlan {
         else com.craxiom.networksurvey.ui.rootdiag.SignalCsvField.DEFAULTS,
         SignalCsvFormat.clampInterval(json.optLong("csv_interval_ms", SignalCsvFormat.DEFAULT_INTERVAL_MS)),
         SurveyLocationMode.valueOf(json.getString("location_mode")),
-        json.optInt("volume_mib", 128), json.optInt("volume_minutes", 0), json.optBoolean("recording_only", false),
+        json.optInt("volume_mib", 0), json.optInt("volume_minutes", 0), json.optBoolean("recording_only", false),
         json.optBoolean("keep_recording_until_stopped", false))
 }

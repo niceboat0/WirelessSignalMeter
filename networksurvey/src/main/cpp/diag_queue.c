@@ -22,6 +22,21 @@ int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len, uint8_t
     return 1;
 }
 
+int diag_q_push_sample(struct diag_queue *queue, uint16_t code, const uint8_t *data, uint16_t len, uint8_t sim) {
+    if (!data || !len || sim >= DIAG_SIM_STATES) return 0;
+    if (queue->count >= DIAG_Q_SLOTS - 12 && code != 0xB16C && code != 0xB885 && code != 0xB193) {
+        queue->stats.shed_samples++;
+        queue->stats.dropped++;
+        queue->stats.dropped_bytes += len;
+        return 0;
+    }
+    if (diag_q_push(queue, data, len, sim)) return 1;
+    if (code == 0xB16C) queue->stats.dropped_b16c++;
+    if (code == 0xB885) queue->stats.dropped_b885++;
+    if (code == 0xB193) queue->stats.dropped_b193++;
+    return 0;
+}
+
 int diag_q_pop(struct diag_queue *q, struct diag_q_item *item) {
     if (!q->count) return 0;
     item->data = q->bytes[q->tail];

@@ -5,11 +5,10 @@ Parses a raw DIAG/QMDL capture, extracts every 0xB193 record and prints:
 
   1. the subpacket (id, version, size) histogram - this is the first thing to
      look at when calibrating a new modem, because the cell offsets differ per
-     subpacket version (v36/v48/v50 are the replay-derived, unsettled ones;
-     v66 is the SM8750 layout pinned in lte_b193_cell.h),
-  2. for v66 subpackets, the per-cell PCI/CC/serving/RSRP/RSRQ/RSSI/SINR values
-     decoded with the production formulas - cross-check them against the B192
-     neighbor readings or the RRC measurementReport of the same cells,
+     subpacket version (v36/v48/v50/v66 each have a different cell layout),
+  2. for v36/v48/v50/v66 subpackets, the per-cell PCI/CC/serving/RSRP/RSRQ/SINR
+     values decoded with the calibrated production formulas - cross-check them
+     against the B179/B192 readings or the RRC measurementReport of the same cells,
   3. per-EARFCN serving/neighbor occupancy.
 
 Usage:
@@ -19,10 +18,9 @@ The QMDL framing implemented here was verified against captures from
 SM-S9370 (SM8750): HDLC 0x7E framing with 0x7D escaping and CRC-16/X.25,
 records of the form [0x10][0x00][len u16][rlen u16][code u16][ts u64][body].
 
-Known limitation: v48/v50 offsets cannot be calibrated from an SM8750 capture
-because that modem only emits v66. Use a capture from an older modem
-(SD765G class) recorded while camped on LTE, then extend
-parse_lte_b193() in root_diag.c with the pinned offsets.
+Legacy layouts are pinned from qcom-band-menu: v36 (1024-bit cells), v48
+(1120-bit cells, combined RSRP +640 raw), and v50 (1312-bit cells with an RX
+valid mask). v66 uses the production helper shared with the native decoder.
 """
 import collections
 import struct
@@ -98,6 +96,73 @@ def v66_cells(sb, sbl):
         })
     return out
 
+def bits(b, start, width):
+    value = 0
+    for i in range(width):
+        value |= ((b[(start + i) // 8] >> ((start + i) % 8)) & 1) << i
+    return value
+
+
+LEGACY_LAYOUTS = {
+    36: dict(cell0=8, cell_bytes=128, count_bits=16, pci=0, slot=9, serving=12,
+             rsrp=236, rsrp_add=0, rsrp_rx=(138, 172, 0, 0), rsrq=352,
+             rsrq_rx=(288, 308, 330, 340), sinr=(640, 649, 672, 681), valid_rx=None),
+    48: dict(cell0=12, cell_bytes=140, count_bits=16, pci=0, slot=9, serving=12,
+             rsrp=268, rsrp_add=640, rsrp_rx=(138, 172, 204, 256), rsrq=384,
+             rsrq_rx=(320, 340, 362, 372), sinr=(736, 745, 768, 777), valid_rx=None),
+    50: dict(cell0=8, cell_bytes=164, count_bits=3, pci=64, slot=73, serving=76,
+             rsrp=332, rsrp_add=0, rsrp_rx=(202, 236, 268, 320), rsrq=448,
+             rsrq_rx=(384, 404, 426, 436), sinr=(864, 873, 896, 905), valid_rx=0),
+}
+
+
+def decode_rsrp(raw, add=0):
+    if raw in (0xFFF, 0x961):
+        return None
+    value = -180.0 + (raw + add) / 16.0
+    return round(value, 4) if -144.0 <= value <= -40.0 else None
+
+
+def decode_rsrq(raw):
+    if raw in (0x3FF, 0x281):
+        return None
+    value = -30.0 + raw / 16.0
+    return round(value, 4) if -30.0 < value <= 5.0 else None
+
+
+def decode_sinr(raw):
+    if raw in (0x1FF, 501):
+        return None
+    value = -20.0 + raw / 10.0
+    return round(value, 4) if -20.0 <= value <= 30.0 else None
+
+
+def legacy_cells(sb, version):
+    layout = LEGACY_LAYOUTS[version]
+    count = bits(sb, 32, layout["count_bits"])
+    out = []
+    for index in range(min(count, 8)):
+        start = layout["cell0"] + index * layout["cell_bytes"]
+        cell = sb[start:start + layout["cell_bytes"]]
+        if len(cell) < layout["cell_bytes"]:
+            break
+        mask = bits(cell, layout["valid_rx"], 16) & 0xF if layout["valid_rx"] is not None else 0xF
+        pci = bits(cell, layout["pci"], 9)
+        combined = decode_rsrp(bits(cell, layout["rsrp"], 12), layout["rsrp_add"])
+        chains = [decode_rsrp(bits(cell, bit, 12)) if bit else None for bit in layout["rsrp_rx"]]
+        rsrp = combined if combined is not None else max((v for i, v in enumerate(chains) if mask & (1 << i) and v is not None), default=None)
+        combined_rsrq = decode_rsrq(bits(cell, layout["rsrq"], 10))
+        rsrq_chains = [decode_rsrq(bits(cell, bit, 10)) if bit else None for bit in layout["rsrq_rx"]]
+        rsrq = combined_rsrq if combined_rsrq is not None else max((v for i, v in enumerate(rsrq_chains) if mask & (1 << i) and v is not None), default=None)
+        sinr_chains = [decode_sinr(bits(cell, bit, 9)) for bit in layout["sinr"]]
+        sinr = max((v for i, v in enumerate(sinr_chains) if mask & (1 << i) and v is not None), default=None)
+        if rsrp is None and rsrq is None and sinr is None:
+            continue
+        out.append({"idx": index, "pci": pci, "cc": bits(cell, layout["slot"], 3),
+                    "serving": bits(cell, layout["serving"], 1), "rsrp": rsrp,
+                    "rsrp_rx": chains, "rsrq": rsrq, "rsrq_rx": rsrq_chains,
+                    "sinr": sinr, "sinr_rx": sinr_chains})
+    return out
 
 def main():
     if len(sys.argv) != 2:
@@ -133,13 +198,19 @@ def main():
             sb = body[pos + 4:pos + size]
             pos += size
             sub_hist[(sid, sv, size)] += 1
-            if sid != 0x19 or sv != 66:
+            if sid != 0x19:
                 continue
             earfcn = rd32(sb, 0)
-            for cell in v66_cells(sb, len(sb)):
+            if sv == 66:
+                cells = v66_cells(sb, len(sb))
+            elif sv in LEGACY_LAYOUTS:
+                cells = legacy_cells(sb, sv)
+            else:
+                continue
+            for cell in cells:
                 per_earfcn[earfcn]["serving" if cell["serving"] else "neighbor"] += 1
                 if cells_printed < 24:
-                    print("  v66 earfcn=%d cell=%s" % (earfcn, cell))
+                    print("  v%d earfcn=%d cell=%s" % (sv, earfcn, cell))
                     cells_printed += 1
 
     print("\nB193 frames: %d (hdlc frames=%d, crc errors=%d, walk errors=%d)"
@@ -147,13 +218,13 @@ def main():
     print("\nsubpacket histogram:")
     for (sid, sv, size), count in sorted(sub_hist.items()):
         print("  id=0x%02X sv=%-3d size=%-5d count=%d" % (sid, sv, size, count))
-    print("\nper-EARFCN occupancy (v66):")
+    print("\nper-EARFCN occupancy (B193):")
     for earfcn in sorted(per_earfcn):
         o = per_earfcn[earfcn]
         print("  earfcn=%-6d serving=%d neighbor=%d" % (earfcn, o["serving"], o["neighbor"]))
-    unsettled = sorted({sv for (sid, sv, _) in sub_hist if sid == 0x19 and sv not in (36, 48, 50, 66)})
+    unsettled = sorted({sv for (sid, sv, _) in sub_hist if sid == 0x19 and sv not in (*LEGACY_LAYOUTS, 66)})
     if unsettled:
-        print("\nNOTE: unsettled subpacket versions present: %s - extend "
+        print("\nNOTE: unsupported subpacket versions present: %s - extend "
               "parse_lte_b193() in root_diag.c after pinning their offsets." % unsettled)
     return 0
 

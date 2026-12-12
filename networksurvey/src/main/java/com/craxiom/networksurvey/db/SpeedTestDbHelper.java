@@ -62,6 +62,10 @@ extends SQLiteOpenHelper {
         return id;
     }
 
+    public int delete(long id) {
+        if (id <= 0) return 0;
+        return getWritableDatabase().delete(TABLE, COL_ID + "=?", new String[]{String.valueOf(id)});
+    }
     public int deleteByTask(String taskId) {
         if (taskId == null || taskId.trim().isEmpty()) return 0;
         return getWritableDatabase().delete(TABLE, "task_id=?", new String[]{taskId});

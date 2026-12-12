@@ -273,7 +273,7 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
     val androidCells = fragment?.cellularModel?.observeAsState()?.value
     val protocol = androidCells?.servingCellProtocol?.observeAsState()?.value
     val nrBandwidthDiagnostic = androidCells?.nrBandwidthDiagnostic?.observeAsState()?.value
-    val nrServing = androidCells?.nrServingCell?.observeAsState()?.value
+    val hasNrServing = protocol == CellularProtocol.LTE && androidCells?.nrServingCell?.observeAsState()?.value != null
     fun presentation(): SignalPresentation {
         val signal = rootDiag.signal.value
         val now = SystemClock.elapsedRealtime()
@@ -295,7 +295,7 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
             )
         }.distinctUntilChanged()
     }
-    val presentation by presentationFlow.collectAsStateWithLifecycle(initialValue = presentation())
+    val presentation by presentationFlow.collectAsStateWithLifecycle(initialValue = remember(presentationFlow) { presentation() })
     // Dual SIM uses the DIAG view only when the router tags each record's
     // subscription (status.dci_sim_tags); the top-right SIM button then
     // switches the displayed card. Otherwise the Android Telephony view stays
@@ -307,7 +307,7 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
         SimSelection.diagnosticSim(simTagged)
     }
     val diagServing = presentation.liveServing ||
-        (protocol == CellularProtocol.LTE && nrServing != null && presentation.liveNrServing)
+        (hasNrServing && presentation.liveNrServing)
     val simMappingReady = simCount <= 1 || diagnosticSim in 1..2
     // A returning HomeScreen can have live DIAG data before the selected SIM fragment is restored.
     val diagCells = androidCells?.takeIf {
@@ -376,9 +376,7 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
                     onFragmentChanged = { fragment = it },
                 )
             }
-            if (diagCells != null) {
-                RootSignalContent(rootDiag, bottomPadding, diagCells, active, visible)
-            }
+            RootSignalContent(rootDiag, bottomPadding, diagCells, active, visible)
         }
     }
 }
@@ -394,12 +392,12 @@ private data class SignalPresentation(
 private fun RootSignalContent(
     rootDiag: RootDiagViewModel,
     bottomPadding: Dp,
-    androidCells: com.craxiom.networksurvey.fragments.model.CellularViewModel,
+    androidCells: com.craxiom.networksurvey.fragments.model.CellularViewModel?,
     active: Boolean,
     visible: Boolean,
 ) {
     val retainedState = rememberSaveableStateHolder()
-    if (visible) {
+    if (visible && androidCells != null) {
         retainedState.SaveableStateProvider("diag-signal") {
             val signal by rootDiag.signal.collectAsStateWhenVisible(visible = true)
             RootSignalScreen(signal, rootDiag::chartFor, bottomPadding, androidCells, active)

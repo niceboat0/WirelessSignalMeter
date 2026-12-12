@@ -45,7 +45,7 @@ internal object DiagRecordingPolicy {
 
     /** Name of the task row that owns a recording started without a task. */
     fun standaloneRecordingName(nowMs: Long, format: DiagLogFormat, locale: java.util.Locale = java.util.Locale.getDefault()): String =
-        "手动录制 ${if (format == DiagLogFormat.Dlf) "DLF" else "QMDL"} " +
+        "手动录制 QMDL " +
             java.text.SimpleDateFormat("MM-dd HH:mm:ss", locale).format(java.util.Date(nowMs))
 
     fun shouldHoldService(mode: Mode): Boolean = shouldListen(mode)

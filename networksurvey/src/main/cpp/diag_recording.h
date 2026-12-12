@@ -6,7 +6,8 @@
 #include <stdint.h>
 
 #ifndef DIAG_REC_LIMIT
-#define DIAG_REC_LIMIT (128LL * 1024 * 1024)
+/* Per-file rollover threshold. This is never a limit on the recording session. */
+#define DIAG_REC_LIMIT (256LL * 1024 * 1024)
 #endif
 #define DIAG_REC_SLOTS 256
 #define DIAG_REC_RECORD 65535
@@ -218,8 +219,8 @@ static int diag_rec_rotate(struct diag_rec_sink *sink, const struct diag_rec_ite
 static int diag_rec_append(struct diag_rec_sink *sink, const struct diag_rec_item *item) {
     if (sink->fd < 0 || sink->error) return 0;
     size_t size = sink->raw ? item->len : diag_rec_frame(item->data, item->len, sink->frame);
-    /* A zero limit is the explicit unlimited policy. The file still has normal
-       filesystem and I/O limits, but the recorder will not split or stop by size. */
+    /* limit is a per-file rollover threshold, not a session total. A zero limit
+       disables size rollover; non-zero values continue seamlessly in the next part. */
     if (sink->limit && size > sink->limit) { sink->error = 90; return 0; } /* EMSGSIZE */
     if (sink->duration_ms && sink->segment.packets + sink->pending_packets > 0 &&
         item->mono_ms >= sink->segment.start_mono_ms &&

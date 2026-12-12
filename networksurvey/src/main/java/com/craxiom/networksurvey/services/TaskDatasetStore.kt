@@ -9,6 +9,7 @@ import com.craxiom.networksurvey.db.SpeedTestDbHelper
 import com.craxiom.networksurvey.db.recallSurveyLocationMode
 import com.craxiom.networksurvey.db.recallSurveyRecordingFormat
 import com.craxiom.networksurvey.model.SurveyTask
+import com.craxiom.networksurvey.model.MapPointRecord
 import com.craxiom.networksurvey.model.SurveyLocationMode
 import com.craxiom.networksurvey.ui.rootdiag.SignalCsvCapture
 import com.craxiom.networksurvey.ui.rootdiag.CqtFloorPlanLibrary
@@ -26,6 +27,7 @@ internal object TaskDatasetStore {
         val points: Long,
         val events: Long,
         val decodedRows: Long,
+        val indoorSamples: List<MapPointRecord>? = null,
     ) {
         val bytes: Long = files.sumOf { it.length() }
         val recordings: List<File> = files.filter { it.extension in setOf("qmdl", "dlf", "csv") && it.length() > 0 }
@@ -87,9 +89,14 @@ internal object TaskDatasetStore {
             val rows = files.filter { it.name.startsWith("archive-") && it.extension == "json" }.sumOf {
                 runCatching { JSONObject(it.readText()).optLong("written_rows") }.getOrDefault(0L)
             }
-            Summary(task, recallSurveyLocationMode(app, task.id), recallSurveyRecordingFormat(app, task.id),
-                files.distinctBy(File::getAbsolutePath), MapPointDbHelper.getInstance(app).countByTask(task.id),
-                tasks.eventCount(task.id), rows)
+            val distinct = files.distinctBy(File::getAbsolutePath)
+            val mode = recallSurveyLocationMode(app, task.id)
+            val indoor = if (mode == SurveyLocationMode.CQT || distinct.any { it.name.endsWith(".cqt.jsonl") || it.name.endsWith(".cqt.json") }) {
+                readCqtSamples(distinct, task.id)
+            } else null
+            Summary(task, mode, recallSurveyRecordingFormat(app, task.id), distinct,
+                indoor?.size?.toLong() ?: MapPointDbHelper.getInstance(app).countByTask(task.id),
+                tasks.eventCount(task.id), rows, indoor)
         }
     }
 

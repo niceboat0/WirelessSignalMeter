@@ -42,10 +42,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.craxiom.networksurvey.R
+import com.craxiom.networksurvey.db.MapPointDbHelper
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import com.craxiom.networksurvey.services.TaskDatasetPackage
 import com.craxiom.networksurvey.services.TaskDatasetStore
 import com.craxiom.networksurvey.services.TaskReplayController
 import com.craxiom.networksurvey.services.TaskRecordingExport
@@ -78,8 +78,6 @@ internal fun DataManagementScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var details by remember { mutableStateOf<TaskDatasetStore.Summary?>(null) }
     var deleteRow by remember { mutableStateOf<TaskDatasetStore.Summary?>(null) }
-    var exportTaskId by rememberSaveable { mutableStateOf<String?>(null) }
-    var shareTask by remember { mutableStateOf<TaskDatasetStore.Summary?>(null) }
     var recordingTask by remember { mutableStateOf<TaskDatasetStore.Summary?>(null) }
     var exportRecordingTaskId by rememberSaveable { mutableStateOf<String?>(null) }
     var exportRecordingPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -115,24 +113,6 @@ internal fun DataManagementScreen(
                 catch (failure: Exception) { error = failure.message ?: "无法读取数据文件" }
                 finally { operation = false }
             }
-        }
-    }
-
-    val export = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/zip"),
-    ) { uri ->
-        val taskId = exportTaskId
-        exportTaskId = null
-        if (uri != null && taskId != null) scope.launch {
-            operation = true
-            runCatching {
-                withContext(Dispatchers.IO) { TaskDatasetPackage.export(context, taskId, uri) }
-                Toast.makeText(context, "数据包已导出", Toast.LENGTH_SHORT).show()
-            }.onFailure {
-                if (it is CancellationException) throw it
-                Toast.makeText(context, "导出失败", Toast.LENGTH_SHORT).show()
-            }
-            operation = false
         }
     }
     val saveRecording = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -209,11 +189,6 @@ internal fun DataManagementScreen(
                     DatasetCard(
                         row = row,
                         onReplay = { openReplay(row.task.id) },
-                        onExport = {
-                            exportTaskId = row.task.id
-                            export.launch("wireless-task-${row.task.id.take(8)}.zip")
-                        },
-                        onShare = { shareTask = row },
                         onRecordings = { recordingTask = row },
                         onCu = {
                             operation = true
@@ -294,41 +269,6 @@ internal fun DataManagementScreen(
         }
     }
 
-    shareTask?.let { row ->
-        AppDialog(
-            show = true,
-            onDismissRequest = { shareTask = null },
-            title = "分享数据",
-            confirmText = "生成并分享",
-            dismissText = "取消",
-            onConfirm = {
-                shareTask = null
-                operation = true
-                scope.launch {
-                    runCatching {
-                        val file = withContext(Dispatchers.IO) {
-                            File(context.cacheDir, "share/task-${row.task.id.take(8)}-${System.currentTimeMillis()}.zip").also {
-                                TaskDatasetPackage.exportToFile(context, row.task.id, it)
-                            }
-                        }
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                            type = "application/zip"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }, "分享测试数据"))
-                    }.onFailure {
-                        if (it is CancellationException) throw it
-                        Toast.makeText(context, "分享失败", Toast.LENGTH_SHORT).show()
-                    }
-                    operation = false
-                }
-            },
-        ) {
-            Text("将生成包含事件、地图点、诊断记录和录制文件的任务包。")
-        }
-    }
-
     deleteRow?.let { row ->
         AppDialog(
             show = true,
@@ -355,9 +295,43 @@ internal fun DataManagementScreen(
         }
     }
     details?.let { row ->
-        AppDialog(true, row.task.name, { details = null }, "关闭", { details = null }, scrollContent = false) {
-            LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { Text("时长 ${durationText((row.task.endedAt ?: row.task.startedAt) - row.task.startedAt)} · ${row.volumes} 卷 · ${row.decodedRows} 条诊断记录") }
+        var signalStats by remember(row.task.id) { mutableStateOf<DataSignalStats?>(null) }
+        LaunchedEffect(row.task.id) {
+            signalStats = withContext(Dispatchers.IO) { loadDataSignalStats(context, row) }
+        }
+        AppDialog(true, "数据统计 · ${row.task.name}", { details = null }, "关闭", { details = null }, scrollContent = false) {
+            LazyColumn(Modifier.heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Text("基本信息", style = MaterialTheme.typography.titleSmall)
+                    Text("任务 ID：${row.task.id}")
+                    Text("开始：${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(row.task.startedAt))}")
+                    row.task.endedAt?.let { end ->
+                        Text("结束：${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(end))}")
+                    }
+                    Text("时长：${durationText((row.task.endedAt ?: row.task.startedAt) - row.task.startedAt)} · 模式：${row.mode?.label ?: "-"}")
+                    Text("录制：${row.format ?: "仅测量"} · ${row.volumes} 卷 · ${formatBytes(row.bytes)}")
+                    Text("诊断记录：${row.decodedRows} · 事件：${row.events} · 地图点：${row.points}")
+                }
+                item {
+                    Text("信号统计", style = MaterialTheme.typography.titleSmall)
+                    val stats = signalStats
+                    if (stats == null) {
+                        Text("正在计算…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        Text("总样本 ${stats.total} · 4G ${stats.lte} · 5G ${stats.nr}")
+                        Text("有效 RSRP ${stats.rsrpValid} · RSRQ ${stats.rsrqValid} · SINR ${stats.sinrValid}")
+                        stats.rsrpRange?.let { Text(it) }
+                        Text("4G 覆盖：${stats.lteCoverage}")
+                        Text("5G 覆盖：${stats.nrCoverage}")
+                    }
+                }
+                item {
+                    Text("覆盖率定义", style = MaterialTheme.typography.titleSmall)
+                    Text("覆盖率 = 对应制式中该等级的有效 RSRP 采样点数 ÷ 该制式有效 RSRP 采样点总数。")
+                    Text("4G：优秀 ≥ -85 dBm，良好 -85~-100，一般 -100~-110，差 < -110。")
+                    Text("5G：优秀 ≥ -80 dBm，良好 -80~-95，一般 -95~-105，差 < -105。")
+                }
+                item { Text("数据文件", style = MaterialTheme.typography.titleSmall) }
                 items(row.files, key = { it.absolutePath }) { file ->
                     Column { Text(file.name); Text(formatBytes(file.length()), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
@@ -371,8 +345,6 @@ internal fun DataManagementScreen(
 private fun DatasetCard(
     row: TaskDatasetStore.Summary,
     onReplay: () -> Unit,
-    onExport: () -> Unit,
-    onShare: () -> Unit,
     onRecordings: () -> Unit,
     onCu: () -> Unit,
     onDelete: () -> Unit,
@@ -394,7 +366,7 @@ private fun DatasetCard(
                     Text(row.task.name, style = MaterialTheme.typography.titleMedium)
                     Text(
                         "${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(row.task.startedAt))} · " +
-                            "${row.mode?.label ?: "-"} · ${row.format ?: "仅测量"}",
+                            "${row.mode?.label ?: "-"} · ${displayRecordingFormat(row.format)}",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -402,13 +374,11 @@ private fun DatasetCard(
                 androidx.compose.foundation.layout.Box {
                     IconButton(onClick = { menu = true }, enabled = enabled) { Icon(Icons.Rounded.MoreVert, "数据操作") }
                     com.craxiom.networksurvey.ui.common.AppMenu(menu, { menu = false }) {
-                        com.craxiom.networksurvey.ui.common.AppMenuItem(title = "文件与统计", onClick = { menu = false; onDetails() })
+                        com.craxiom.networksurvey.ui.common.AppMenuItem(title = "数据统计", onClick = { menu = false; onDetails() })
                         com.craxiom.networksurvey.ui.common.AppMenuItem(title = "导出录制文件", onClick = { menu = false; onRecordings() })
-                        if (row.recordings.any { it.extension in setOf("qmdl", "dlf") }) {
-                            com.craxiom.networksurvey.ui.common.AppMenuItem(title = "导出 CU（测试）", onClick = { menu = false; onCu() })
+                        if (row.recordings.any { it.extension == "qmdl" || it.extension == "dlf" }) {
+                            com.craxiom.networksurvey.ui.common.AppMenuItem(title = "导出 CU", onClick = { menu = false; onCu() })
                         }
-                        com.craxiom.networksurvey.ui.common.AppMenuItem(title = "分享任务包", onClick = { menu = false; onShare() })
-                        com.craxiom.networksurvey.ui.common.AppMenuItem(title = "导出任务包", onClick = { menu = false; onExport() })
                         com.craxiom.networksurvey.ui.common.AppMenuItem(title = "删除", onClick = { menu = false; onDelete() })
                     }
                 }
@@ -422,12 +392,62 @@ private fun DatasetCard(
     }
 }
 
+private fun displayRecordingFormat(format: String?): String = when (format?.lowercase()) {
+    "qmdl", "dlf" -> "QMDL"
+    "csv" -> "CSV"
+    else -> format ?: "仅测量"
+}
+
 private fun captureFileName(taskName: String, file: File): String {
     val name = taskName.filter { it.code >= 32 && it !in "\\/:*?\"<>|" }.trim().take(60).ifBlank { "wireless" }
     val session = file.parentFile?.name?.takeIf { it.matches(Regex("[a-f0-9]{32}")) }?.take(8)
     return listOfNotNull(name, session, file.name).joinToString("-")
 }
 
+private data class DataSignalStats(
+    val total: Int,
+    val lte: Int,
+    val nr: Int,
+    val rsrpValid: Int,
+    val rsrqValid: Int,
+    val sinrValid: Int,
+    val lteCoverage: String,
+    val nrCoverage: String,
+    val rsrpRange: String?,
+)
+
+private fun loadDataSignalStats(context: android.content.Context, row: TaskDatasetStore.Summary): DataSignalStats {
+    val points = row.indoorSamples ?: MapPointDbHelper.getInstance(context).getByTask(row.task.id)
+    val lte = points.filter { it.netType?.equals("LTE", true) == true || it.netType?.equals("4G", true) == true }
+    val nr = points.filter { it.netType?.equals("NR", true) == true || it.netType?.equals("5G", true) == true }
+    fun validRsrp(value: Int) = value in -160..-20
+    fun validRsrq(value: Int) = value in -45..10
+    fun validSinr(value: Int) = value in -40..50
+    fun coverage(samples: List<com.craxiom.networksurvey.model.MapPointRecord>, nrMode: Boolean): String {
+        val valid = samples.filter { validRsrp(it.rsrp) }
+        if (valid.isEmpty()) return "暂无有效 RSRP"
+        val thresholds = if (nrMode) intArrayOf(-80, -95, -105) else intArrayOf(-85, -100, -110)
+        val excellent = valid.count { it.rsrp >= thresholds[0] }
+        val good = valid.count { it.rsrp < thresholds[0] && it.rsrp >= thresholds[1] }
+        val fair = valid.count { it.rsrp < thresholds[1] && it.rsrp >= thresholds[2] }
+        val poor = valid.size - excellent - good - fair
+        fun pct(value: Int) = "${String.format(java.util.Locale.ROOT, "%.1f", value * 100.0 / valid.size)}%"
+        return "优秀 ${pct(excellent)} · 良好 ${pct(good)} · 一般 ${pct(fair)} · 差 ${pct(poor)}"
+    }
+    return DataSignalStats(
+        total = points.size,
+        lte = lte.size,
+        nr = nr.size,
+        rsrpValid = points.count { validRsrp(it.rsrp) },
+        rsrqValid = points.count { validRsrq(it.rsrq) },
+        sinrValid = points.count { validSinr(it.sinr) },
+        lteCoverage = coverage(lte, false),
+        nrCoverage = coverage(nr, true),
+        rsrpRange = row.indoorSamples?.map { it.rsrp }?.filter(::validRsrp)?.takeIf { it.isNotEmpty() }?.let {
+            "RSRP ${it.min()} 至 ${it.max()} dBm · 平均 %.1f dBm".format(java.util.Locale.ROOT, it.average())
+        },
+    )
+}
 private fun formatBytes(bytes: Long): String = when {
     bytes >= 1024 * 1024 * 1024 -> "%.1f GB".format(bytes / 1024.0 / 1024 / 1024)
     bytes >= 1024 * 1024 -> "%.1f MB".format(bytes / 1024.0 / 1024)

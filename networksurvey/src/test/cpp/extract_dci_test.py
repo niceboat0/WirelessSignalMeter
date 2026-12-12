@@ -19,10 +19,10 @@ blocks = {
         block("struct jb {", "static atomic_int g_qmdl_active"),
     ]),
     "state": block("static int g_dci_notice_pipe", "static void emit_status_locked("),
-    "notify": block("static void dci_channel_signal(", "static pthread_mutex_t g_health_mu"),
+    "notify": block("static void dci_channel_signal(", "static void dci_vote_for_realtime("),
     "health": block("static pthread_mutex_t g_health_mu", "static void dci_health_start("),
     "drain": block("static int dci_drain_notifications(", "static int recording_open("),
-    "event": block("static void on_event(", "static void emit_serving_locked("),
+    "event": block("static void on_event(unsigned char *data, int len) {", "static void emit_serving_locked("),
     "reopen": block("static void dci_resubscribe_open(", "static int dci_reregister_client("),
     "recover": block("static void dci_resubscribe_base(", "static void dci_stop("),
 }

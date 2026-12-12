@@ -130,6 +130,7 @@ static int contains(const char *line, const char *needle) {
 }
 #include "diag_dci_util_under_test.inc"
 #include "diag_dci_state_under_test.inc"
+static atomic_ulong g_dci_signal_data_notifications;
 #include "diag_dci_notify_under_test.inc"
 
 static int fake_health_rc = DCI_OK, mutate_generation, health_calls;
@@ -174,7 +175,7 @@ static int nr_bootstrap_calls;
 static int support_result = DCI_OK, stream_result = DCI_OK, close_during_stream;
 static int query_support(int proc, uint16_t *mask) { (void)proc; support_calls++; *mask = 2; return support_result; }
 static int (*p_support)(int, uint16_t *) = query_support;
-static int g_proc;
+static atomic_int g_proc;
 static int (*p_stream_proc)(int, void (*)(unsigned char *, int), void (*)(unsigned char *, int));
 static int p_stream(void (*log)(unsigned char *, int), void (*event)(unsigned char *, int)) {
     (void)log; (void)event; stream_calls++;
@@ -207,6 +208,11 @@ static void emit_status_locked(const char *state, int rc) {
 #include "diag_dci_recover_under_test.inc"
 
 DCI_EXPORT int test_diag_dci(void) {
+    CHECK(!diag_direct_compat(0) && diag_preferred_proc(0) == 0);
+    CHECK(diag_rebuild_proc(0, 0) == 0 && diag_rebuild_proc(0, 1) == 1);
+    CHECK(diag_direct_compat(1) && diag_preferred_proc(1) == 1);
+    CHECK(diag_rebuild_proc(1, 1) == 0 && diag_rebuild_proc(1, 0) == 1);
+    CHECK(diag_direct_compat(-1) && diag_preferred_proc(-1) == 1);
     pipe_failure = 1;
     dci_start_notifications();
     CHECK(g_dci_notice_rc == -24 && g_dci_notice_pipe[0] == -1);

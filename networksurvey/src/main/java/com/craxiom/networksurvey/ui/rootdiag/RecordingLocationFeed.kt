@@ -135,7 +135,19 @@ private fun Location.toRecordedFix(taskId: String, clockId: String): RecordedFix
         elapsedRealtimeMs = elapsed,
         clockId = clockId,
         taskId = taskId,
+        satelliteCount = satelliteCount(),
     )
+}
+
+/** GPS_PROVIDER exposes this legacy Bundle extra on devices that have a GNSS fix. */
+private fun Location.satelliteCount(): Int? {
+    val values = extras ?: return null
+    return listOf("satellites", "satellite_count", "satelliteCount", "num_sats", "used_in_fix")
+        .firstNotNullOfOrNull { key ->
+            if (!values.containsKey(key)) null else runCatching { values.getInt(key) }.getOrNull()
+                ?: values.getString(key)?.toIntOrNull()
+        }
+        ?.takeIf { it in 0..65535 }
 }
 
 internal class RecordingLocationCoordinator(
@@ -146,7 +158,7 @@ internal class RecordingLocationCoordinator(
     private val floorPlans: CqtFloorPlanLibrary,
 ) {
     private var activeTaskId: String? = null
-    private val androidRsrp = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, Double>>()
+    private val androidSamples = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, com.craxiom.networksurvey.model.StationInfo>>()
 
     fun onTaskStarted(taskId: String, directory: File) {
         if (activeTaskId == taskId) return
@@ -167,7 +179,7 @@ internal class RecordingLocationCoordinator(
             throw error
         }
         activeTaskId = taskId
-        androidRsrp.clear()
+        androidSamples.clear()
         feed.start(taskId, clock) { fix ->
             if (mode == SurveyLocationMode.DT) sidecar.accept(fix)
         }
@@ -177,15 +189,18 @@ internal class RecordingLocationCoordinator(
             plan = plan,
             onMark = { point ->
                 val target = SimSelection.target.value
-                val sample = target.subscriptionId?.let(androidRsrp::get)
-                    ?: androidRsrp.values.singleOrNull()?.takeIf { target.count <= 1 }
+                val sample = target.subscriptionId?.let(androidSamples::get)
+                    ?: androidSamples.values.singleOrNull()?.takeIf { target.count <= 1 }
                 val fallback = sample?.takeIf {
                     point.elapsedRealtimeMs - it.first in 0..5_000
-                }?.second
+                }?.second?.takeIf { point.rsrpDbm == null }
                 val stored = point.copy(clockId = clock, taskId = taskId, gnss = feed.latestFix(),
                     floorId = CqtFloorMarks.floor.value.floorId,
                     floorRevision = CqtFloorMarks.floor.value.revision,
-                    rsrpDbm = point.rsrpDbm?.takeIf { it in -160.0..-20.0 } ?: fallback)
+                    rsrpDbm = point.rsrpDbm?.takeIf { it in -160.0..-20.0 } ?: fallback?.rsrp?.toDouble(),
+                    rat = point.rat ?: fallback?.networkType,
+                    rsrqDb = point.rsrqDb ?: fallback?.rsrq?.takeIf { it in -45..10 },
+                    sinrDb = point.sinrDb ?: fallback?.sinr?.takeIf { it in -40..50 })
                 stored.takeIf { sidecar.mark(it) }
             },
             onUndo = { sidecar.undo() },
@@ -210,8 +225,8 @@ internal class RecordingLocationCoordinator(
         val wrapper = records.mapServingCell() ?: return
         val station = wrapper.toStationInfo() ?: return
         if (station.rsrp in -160..-20) {
-            androidRsrp[subscriptionId] = android.os.SystemClock.elapsedRealtime() to station.rsrp.toDouble()
-        } else androidRsrp.remove(subscriptionId)
+            androidSamples[subscriptionId] = android.os.SystemClock.elapsedRealtime() to station
+        } else androidSamples.remove(subscriptionId)
         val fix = feed.latestFix()?.takeIf { it.taskId == taskId && it.qualified() }
         val slot = runCatching { SubscriptionManager.getSlotIndex(subscriptionId) }.getOrDefault(-1).takeIf { it >= 0 }
         TaskDiagnosticArchive.append(taskId, JSONObject().put("type", "android_map_sample")
