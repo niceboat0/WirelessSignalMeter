@@ -496,6 +496,9 @@ class RootDiagViewModel internal constructor(
     private var overlayDropped = 0L
     private var hadBeenRunning = false
     private var restartAttempt = 0
+    /** A modem that worked before can go silent after the USB DIAG route is toggled. */
+    private var previousCollectorHadPackets = false
+    private var automaticSilentReconnects = 0
     private var simCount = 0
     private var selectedSubscriptionId: Int? = null
     private var androidImsRefresh: Job? = null
@@ -1197,6 +1200,7 @@ class RootDiagViewModel internal constructor(
     private val usbDiagController = UsbDiagPortController(rootScripts)
     private val usbDiagState = MutableStateFlow(UsbDiagUiState(held = UsbDiagHold.active.value))
     internal val usbDiagPort: StateFlow<UsbDiagUiState> = usbDiagState.asStateFlow()
+    private var usbDiagProbeAtElapsed = 0L
     private val diagRouterRestartState = MutableStateFlow(DiagRouterRestartUiState())
     internal val diagRouterRestart: StateFlow<DiagRouterRestartUiState> = diagRouterRestartState.asStateFlow()
 
@@ -1247,6 +1251,7 @@ class RootDiagViewModel internal constructor(
     internal fun retry() {
         pausedByUser = false
         restartAttempt = 0
+        automaticSilentReconnects = 0
         applyCollectionPolicy(explicitRetry = true)
     }
 
@@ -1407,9 +1412,19 @@ class RootDiagViewModel internal constructor(
         }
     }
 
+    /** Reuse the probe made while opening the dialog; do not prompt Magisk twice for one action. */
+    private fun recentUsbDiagProbe(): UsbDiagProbe? {
+        val probe = usbDiagState.value.probe ?: return null
+        return probe.takeIf {
+            usbDiagState.value.checked &&
+                SystemClock.elapsedRealtime() - usbDiagProbeAtElapsed <= USB_DIAG_PROBE_CACHE_MS
+        }
+    }
+
     /** Reads the USB gadget state through root; releases a hold the gadget no longer needs. */
     internal fun refreshUsbDiagPort() = launchUsbDiagWork {
         val probe = usbDiagController.probe()
+        usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
         usbDiagState.value = usbDiagState.value.copy(probe = probe, checked = true)
         if (probe != null && probe.rooted && !probe.diagActive && UsbDiagHold.active.value) {
             UsbDiagHold.release(app)
@@ -1422,7 +1437,9 @@ class RootDiagViewModel internal constructor(
      * switch `sys.usb.config`. The hold is dropped again if the switch fails.
      */
     internal fun enableUsbDiagPort() = launchUsbDiagWork {
-        val probe = usbDiagController.probe()
+        val probe = recentUsbDiagProbe() ?: usbDiagController.probe().also {
+            usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
+        }
         usbDiagState.value = usbDiagState.value.copy(probe = probe, checked = true)
         when {
             probe == null || !probe.rooted -> return@launchUsbDiagWork UsbDiagOutcome.NoRoot
@@ -1437,10 +1454,12 @@ class RootDiagViewModel internal constructor(
         }
         when (val result = usbDiagController.enable(restore)) {
             is UsbDiagSwitch.Applied -> {
+                usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
                 UsbDiagOutcome.Enabled
             }
             is UsbDiagSwitch.NotApplied -> {
+                usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
                 UsbDiagHold.release(app)
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
                 UsbDiagOutcome.NotApplied
@@ -1454,15 +1473,19 @@ class RootDiagViewModel internal constructor(
 
     /** Closes the port, restoring the configuration read before it was opened; then collection resumes. */
     internal fun disableUsbDiagPort() = launchUsbDiagWork {
-        val probe = usbDiagController.probe()
+        val probe = recentUsbDiagProbe() ?: usbDiagController.probe().also {
+            usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
+        }
         val restore = UsbDiagPort.restoreTarget(UsbDiagHold.restoreConfig(app), probe?.persistConfig)
         when (val result = usbDiagController.disable(restore)) {
             is UsbDiagSwitch.Applied -> {
+                usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
                 UsbDiagHold.release(app)
                 UsbDiagOutcome.Disabled
             }
             is UsbDiagSwitch.NotApplied -> {
+                usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe ?: probe)
                 UsbDiagOutcome.DisableFailed
             }
@@ -1610,6 +1633,7 @@ class RootDiagViewModel internal constructor(
     }
 
     private fun onCaptureFinished(session: CaptureSession) {
+        if (session.hasModemPackets) previousCollectorHadPackets = true
         val mode = currentMode()
         collectionModeState.value = mode
         if (lingeringSession === session) {
@@ -1763,6 +1787,7 @@ class RootDiagViewModel internal constructor(
         var errorCode: Int? = null
             private set
         var hasModemPackets = false
+        private var silentReconnectRequested = false
         private var servingAcquired = false
         val metrics = mutableMapOf<String, DiagRecord>()
         val cached = lastMeasurements.toMutableMap()
@@ -2025,6 +2050,21 @@ class RootDiagViewModel internal constructor(
                 simReception = reception.snapshot(),
                 subscriptionEpoch = contextEpoch,
             )
+            if (status == RootDiagStatus.Running && !hasModemPackets &&
+                previousCollectorHadPackets && !silentReconnectRequested &&
+                automaticSilentReconnects < MAX_AUTOMATIC_SILENT_RECONNECTS &&
+                readyAt?.let { now - it >= MODEM_WAIT_TIMEOUT } == true &&
+                qmdlState.value.phase == QmdlPhase.Idle && !qmdlState.value.recovering &&
+                stopRequest == null && DiagRecordingPolicy.shouldListen(currentMode())) {
+                silentReconnectRequested = true
+                automaticSilentReconnects++
+                recordCollectorRecovery(
+                    "auto_silent_reconnect",
+                    packetAgeMs = modemPacketAge(now),
+                    check = automaticSilentReconnects,
+                )
+                requestStop(CaptureStop.SilentReconnect)
+            }
         }
 
         private fun displaySim(): Int {
@@ -2508,6 +2548,10 @@ class RootDiagViewModel internal constructor(
             lastCollectorStatusAtElapsed = now
             linesSinceStatus = 0L
             hasModemPackets = value.optLong("pkts") > 0
+            if (hasModemPackets) {
+                previousCollectorHadPackets = true
+                automaticSilentReconnects = 0
+            }
             for ((sim, key) in listOf(0 to "dci_unknown_pkts", 1 to "dci_sim1_pkts", 2 to "dci_sim2_pkts")) {
                 if (value.has(key)) reception.packets(sim, value.optLong(key), now)
             }
@@ -3819,6 +3863,7 @@ class RootDiagViewModel internal constructor(
         const val MAX_MESSAGES = 4_000
         const val STATUS_STALL_MS = 8_000L
         const val MODEM_WAIT_TIMEOUT = 20_000L
+        const val MAX_AUTOMATIC_SILENT_RECONNECTS = 2
         const val QMDL_ACK_TIMEOUT = 8_000L
         const val PUBLISH_INTERVAL_MS = 500L
         const val SIGNALING_INTERVAL_MS = 40L
@@ -3828,6 +3873,7 @@ class RootDiagViewModel internal constructor(
         const val CHART_SAMPLE_INTERVAL_MS = 1_000L
         const val BAND_LOCK_DIAG_STOP_TIMEOUT_MS = 20_000L
         const val BAND_LOCK_DIAG_POLL_MS = 50L
+        const val USB_DIAG_PROBE_CACHE_MS = 10_000L
         const val PERFORMANCE_BUDGET_MS = 16L
         const val LINGERING_PROCESS_POLL_MS = 250L
         const val MAX_DIAGNOSTIC_MESSAGES = 400
