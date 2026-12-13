@@ -135,14 +135,20 @@ class TaskDatasetPackageTest {
         val root = createTempDirectory("cqt-signal-replay").toFile()
         try {
             val journal = File(root, "track.cqt.jsonl").apply { writeText(listOf(
-                """{"type":"session","wall_time_ms":1000,"floor_plan":{"width_px":1000,"height_px":1000}}""",
+                """{"type":"session","wall_time_ms":1000,"floor_plan":{"kind":"image","width_px":1000,"height_px":1000,"file":"track.cqt-plan"}}""",
                 """{"type":"mark","point":{"wall_time_ms":1500,"x_px":10,"y_px":20,"rsrp_dbm":-85}}""",
                 """{"type":"mark","point":{"wall_time_ms":2000,"x_px":30,"y_px":40,"rsrp_dbm":-115}}""",
                 """{"type":"undo","wall_time_ms":2500}""",
             ).joinToString("\n", postfix = "\n")) }
-            TaskDatasetReplay(TaskDatasetSource(root, mapOf("task-data/track.cqt.jsonl" to journal),
+            val image = File(root, "track.cqt-plan").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            TaskDatasetReplay(TaskDatasetSource(root, mapOf(
+                "task-data/track.cqt.jsonl" to journal,
+                "task-data/track.cqt-plan" to image,
+            ),
                 JSONObject().put("task_id", "test").put("started_at", 1000))).use { replay ->
-                assertEquals(listOf(-85.0), replay.indoorAt(1750)!!.second.map { it.getDouble("rsrp_dbm") })
+                val at1750 = replay.indoorAt(1750)!!
+                assertEquals(listOf(-85.0), at1750.second.map { it.getDouble("rsrp_dbm") })
+                assertEquals(listOf(1, 2, 3), replay.indoorImage(at1750.first)!!.toList())
                 assertEquals(listOf(-85.0, -115.0), replay.indoorAt(2250)!!.second.map { it.getDouble("rsrp_dbm") })
                 assertEquals(1, replay.indoorAt(3000)!!.second.size)
                 assertEquals(2, replay.indoorAt(2250)!!.second.size)

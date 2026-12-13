@@ -238,6 +238,10 @@ class RecordingLocationSidecarTest {
         assertTrue(json.readText().contains("\"file\":\"task-1.cqt-plan\""))
         assertTrue(json.readText().contains("\"width_px\":640"))
         assertTrue(File(dir, "task-1.cqt-plan").readBytes().contentEquals(byteArrayOf(9, 8, 7)))
+        val journal = File(dir, "task-1.cqt.jsonl").readText()
+        assertTrue(journal.contains("\"file\":\"task-1.cqt-plan\""))
+        assertFalse(journal.contains("active.cqt-plan"))
+        assertTrue(dir.listFiles().orEmpty().none { it.name.startsWith("floor-") })
     }
 
     @Test fun headerKeepsTheRawTaskIdAndALaterSessionDoesNotReuseTheFile() {

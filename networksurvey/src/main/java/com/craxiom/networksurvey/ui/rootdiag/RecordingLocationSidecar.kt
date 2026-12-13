@@ -207,7 +207,7 @@ internal class RecordingLocationSidecar(
                 val stream = FileOutputStream(file, false)
                 val out = stream.bufferedWriter(Charsets.UTF_8)
                 try {
-                    floorAsset = keepFloorAsset(image)
+                    floorAsset = image?.let { ACTIVE_CQT_PLAN }
                     out.write(cqtSession(id, clockId, this.floor, floorAsset))
                     out.newLine()
                     out.flush()
@@ -265,7 +265,7 @@ internal class RecordingLocationSidecar(
         val bytes = if (next.kind == CqtFloorKind.IMAGE) image else null
         val oldFloor = floor
         val oldImage = File(root, ACTIVE_CQT_PLAN).takeIf { it.isFile }?.readBytes()
-        val asset = keepFloorAsset(bytes)
+        val asset = bytes?.let { ACTIVE_CQT_PLAN }
         writePlan(bytes)
         try {
             appendCqtEvent(JSONObject().put("type", "floor_plan")
@@ -358,6 +358,7 @@ internal class RecordingLocationSidecar(
             val snapshot = File(root, ACTIVE_CQT)
             val plan = File(root, ACTIVE_CQT_PLAN)
             val planName = if (plan.isFile && plan.length() > 0L) "$stem.cqt-plan" else null
+            retargetCqtJournalPlan(file, planName)
             writeAtomicText(snapshot, cqtDocument(id, currentClock, floor, planName, cqtMarks))
             if (planName != null && !rename(plan, File(root, planName))) {
                 active = null
@@ -419,16 +420,6 @@ internal class RecordingLocationSidecar(
             }
             moveAtomic(temporary, plan)
         }
-    }
-
-    private fun keepFloorAsset(image: ByteArray?): String? {
-        if (image == null) return null
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(image)
-            .joinToString("") { "%02x".format(it.toInt() and 255) }
-        val name = "floor-$digest.cqt-plan"
-        val file = File(root, name)
-        if (!file.exists()) FileOutputStream(file).use { it.write(image); it.fd.sync() }
-        return name
     }
 
     private fun clearIdentity() {
@@ -530,6 +521,33 @@ internal fun retargetFloorPlanFile(document: String, archivedPlanName: String?):
     val replacement = if (archivedPlanName == null) "null" else jsonString(archivedPlanName)
     val updated = objectText.substring(0, valueStart) + replacement + objectText.substring(valueEnd)
     return document.substring(0, brace) + updated + document.substring(end + 1)
+}
+
+/** Update every CQT journal floor-plan reference before the journal is archived. */
+private fun retargetCqtJournalPlan(file: File, archivedPlanName: String?) {
+    if (!file.isFile) return
+    val temporary = File(file.parentFile, "${file.name}.tmp")
+    try {
+        FileOutputStream(temporary).use { stream ->
+            val writer = stream.bufferedWriter(Charsets.UTF_8)
+            try {
+                file.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    lines.forEach { line ->
+                        writer.write(retargetFloorPlanFile(line, archivedPlanName))
+                        writer.newLine()
+                    }
+                }
+                writer.flush()
+                stream.fd.sync()
+            } finally {
+                writer.close()
+            }
+        }
+        moveAtomic(temporary, file)
+    } catch (error: IOException) {
+        temporary.delete()
+        throw error
+    }
 }
 
 /** Move leftover sidecars onto [airFileName], for example `task.dlf.gpx` beside `task.dlf`. */
