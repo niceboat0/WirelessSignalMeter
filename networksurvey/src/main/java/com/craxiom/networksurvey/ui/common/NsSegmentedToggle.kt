@@ -86,8 +86,8 @@ private fun RowScope.Segment(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bg = if (selected) WifiTokens.SsidSoft else Color.Transparent
-    val fg = if (selected) WifiTokens.SsidAccent else MaterialTheme.colorScheme.onSurfaceVariant
+    val bg = if (selected) WifiTokens.SsidAccent else Color.Transparent
+    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
 
     Row(
         modifier = modifier

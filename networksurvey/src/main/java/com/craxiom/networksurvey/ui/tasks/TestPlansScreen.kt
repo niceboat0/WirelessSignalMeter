@@ -64,6 +64,7 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
     var startLoops by remember { mutableStateOf("1") }
     var startInterval by remember { mutableStateOf("5") }
     var startRecording by remember { mutableStateOf(TaskRecordingFormat.Qmdl) }
+    var recordingOnly by remember { mutableStateOf(false) }
     var startLocation by remember { mutableStateOf(SurveyLocationMode.DT) }
     var startCsv by remember { mutableStateOf(RootDiagPrefs.signalCsvConfig(context)) }
     var startCsvSettings by remember { mutableStateOf(false) }
@@ -144,6 +145,7 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                         }
                         Button(enabled = loaded && !execution.busy, onClick = {
                             selectedPlanIds = plans.take(1).map { it.id }.toSet()
+                            recordingOnly = plans.isEmpty()
                             val first = plans.firstOrNull()
                             startName = first?.name ?: "采集 ${DateFormat.format("MM-dd HH:mm:ss", System.currentTimeMillis())}"
                             startLoops = first?.loops?.toString() ?: "1"
@@ -234,7 +236,7 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                     csvFields = startCsv.fields,
                     csvIntervalMs = startCsv.intervalMs,
                     locationMode = startLocation,
-                    recordingOnly = selected.isEmpty(),
+                    recordingOnly = recordingOnly,
                     keepRecordingUntilStopped = true,
                 )
                 combined.validate()
@@ -259,12 +261,25 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
         ) {
             item {
                 Text("选择测试计划（可多选）", style = MaterialTheme.typography.titleSmall)
-                FilterChip(selectedPlanIds.isEmpty(), { selectedPlanIds = emptySet() }, label = { Text("仅录制数据") })
+                FilterChip(
+                    selected = recordingOnly,
+                    onClick = {
+                        recordingOnly = !recordingOnly
+                        if (recordingOnly) {
+                            selectedPlanIds = emptySet()
+                        } else if (selectedPlanIds.isEmpty()) {
+                            // Leaving recording-only mode must produce a valid plan selection.
+                            selectedPlanIds = plans.take(1).map { it.id }.toSet()
+                        }
+                    },
+                    label = { Text("仅录制数据") },
+                )
             }
             items(plans, key = { "start:${it.id}" }) { plan ->
                 FilterChip(
                     selected = plan.id in selectedPlanIds,
                     onClick = {
+                        recordingOnly = false
                         selectedPlanIds = if (plan.id in selectedPlanIds) {
                             selectedPlanIds - plan.id
                         } else {

@@ -51,6 +51,9 @@ static inline int diag_event_parse_item(
     return 1;
 }
 
+/* Only a complete outer frame can be skipped after an invalid payload. */
+#define DIAG_EVENT_BAD_ITEM (-2)
+
 /* Version 1 DCI callbacks may prefix EACH event with the 8-byte extended API
  * header (98 01 .. .. + u32 subscription) and the i32 event marker -2.
  * Unlike logs (-1), the event's u16 length excludes its own two bytes. */
@@ -72,11 +75,11 @@ static inline int diag_event_next(
     pos += ext;
     int item_len = diag_event_rd16(buffer + pos);
     if (item_len < 4 || item_len > len - pos - 2) return -1;
-    if (diag_event_parse_item(buffer + pos + 2, item_len, out) != 1) return -1;
+    *position = pos + 2 + item_len;
+    if (diag_event_parse_item(buffer + pos + 2, item_len, out) != 1) return DIAG_EVENT_BAD_ITEM;
     out->extended = ext != 0;
     out->subscription = subscription;
     out->sim = ext && subscription >= 1 && subscription <= 2 ? subscription : 0;
-    *position = pos + 2 + item_len;
     return 1;
 }
 

@@ -1111,7 +1111,7 @@ class RootDiagViewModel internal constructor(
                 lastQmdlStatus = value
                 DiagJournal.append(app, redactDiagnostic(value))
             }
-            "dci_channel", "dci_health", "diag_recovery" -> {
+            "dci_channel", "dci_health", "dci_registration", "diag_recovery" -> {
                 DiagJournal.append(app, redactDiagnostic(value))
             }
             "sim_measurement_status" -> {
@@ -1446,13 +1446,13 @@ class RootDiagViewModel internal constructor(
             !UsbDiagPort.isQualcomm(probe, DeviceSoc.manufacturer) -> return@launchUsbDiagWork UsbDiagOutcome.NotQualcomm
         }
         val restore = UsbDiagPort.restoreTarget(probe.config, probe.persistConfig)
-        UsbDiagHold.acquire(app, restore)
+        UsbDiagHold.acquire(app, restore, probe.persistConfig)
         if (probe.diagActive) return@launchUsbDiagWork UsbDiagOutcome.Enabled
         if (!waitForCollectorExit()) {
             UsbDiagHold.release(app)
             return@launchUsbDiagWork UsbDiagOutcome.CollectorBusy
         }
-        when (val result = usbDiagController.enable(restore)) {
+        when (val result = usbDiagController.enable(restore, probe.persistConfig)) {
             is UsbDiagSwitch.Applied -> {
                 usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
@@ -1477,7 +1477,7 @@ class RootDiagViewModel internal constructor(
             usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
         }
         val restore = UsbDiagPort.restoreTarget(UsbDiagHold.restoreConfig(app), probe?.persistConfig)
-        when (val result = usbDiagController.disable(restore)) {
+        when (val result = usbDiagController.disable(restore, UsbDiagHold.restorePersistConfig(app))) {
             is UsbDiagSwitch.Applied -> {
                 usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
@@ -2279,7 +2279,7 @@ class RootDiagViewModel internal constructor(
                 "ims_state", "ims_reg", "ims_call" -> receiveImsEvidence(value, type, isStateChange, now)
                 "qmdl" -> receiveQmdl(value)
                 "mr_sample", "neighbor_probe_sample", "unknown_layout", "layout_seen",
-                "dci_channel", "dci_health", "diag_recovery", "sim_measurement_status" -> Unit
+                "dci_channel", "dci_health", "dci_registration", "diag_recovery", "sim_measurement_status" -> Unit
                 "nr_ca_state" -> receiveCaState(value, now)
                 else -> receiveRadioRecord(value, messageRat, now, task, tasks, rawPdu, rawText)
             }

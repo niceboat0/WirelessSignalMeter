@@ -99,10 +99,10 @@ internal class UsbDiagPortController(
      * binds diag, the configuration read before opening ([restoreConfig]) is
      * put back so a half-applied gadget does not leave the phone without adb.
      */
-    suspend fun enable(restoreConfig: String): UsbDiagSwitch {
+    suspend fun enable(restoreConfig: String, restorePersistConfig: String? = null): UsbDiagSwitch {
         var last: UsbDiagProbe? = null
         for (candidate in UsbDiagPort.enableCandidates) {
-            val output = executor.run(UsbDiagPort.switchScript(candidate, enable = true), UsbDiagPort.SWITCH_TIMEOUT_MS)
+            val output = executor.run(UsbDiagPort.switchScript(candidate, enable = true, persistTarget = candidate), UsbDiagPort.SWITCH_TIMEOUT_MS)
                 ?: return UsbDiagSwitch.NoRoot
             val probe = UsbDiagPort.parse(output.text)
             if (deniedRoot(output, probe)) return UsbDiagSwitch.NoRoot
@@ -110,13 +110,13 @@ internal class UsbDiagPortController(
             if (UsbDiagPort.enableApplied(probe)) return UsbDiagSwitch.Applied(candidate, probe)
         }
         val restore = UsbDiagPort.restoreTarget(restoreConfig, last?.persistConfig)
-        executor.run(UsbDiagPort.switchScript(restore, enable = false), UsbDiagPort.SWITCH_TIMEOUT_MS)
+        executor.run(UsbDiagPort.switchScript(restore, enable = false, persistTarget = restorePersistConfig ?: restore), UsbDiagPort.SWITCH_TIMEOUT_MS)
         return UsbDiagSwitch.NotApplied(last)
     }
 
-    suspend fun disable(restoreConfig: String): UsbDiagSwitch {
+    suspend fun disable(restoreConfig: String, restorePersistConfig: String? = null): UsbDiagSwitch {
         val target = UsbDiagPort.restoreTarget(restoreConfig, null)
-        val output = executor.run(UsbDiagPort.switchScript(target, enable = false), UsbDiagPort.SWITCH_TIMEOUT_MS)
+        val output = executor.run(UsbDiagPort.switchScript(target, enable = false, persistTarget = restorePersistConfig ?: target), UsbDiagPort.SWITCH_TIMEOUT_MS)
             ?: return UsbDiagSwitch.NoRoot
         val probe = UsbDiagPort.parse(output.text)
         if (deniedRoot(output, probe)) return UsbDiagSwitch.NoRoot

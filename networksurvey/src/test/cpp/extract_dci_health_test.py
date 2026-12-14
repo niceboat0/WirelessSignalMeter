@@ -20,7 +20,8 @@ blocks = {
     ]),
     "state": block("enum dci_health_reason {", "static void emit_status_locked("),
     "worker": block("static pthread_mutex_t g_health_mu", "static void record_subscriptions("),
-    "reregister": block("static int dci_reregister_client(", "static void dci_resubscribe_base("),
+    "reregister": block("static int dci_register_attempt(", "static int dci_start(") +
+                  block("static int dci_reregister_client(", "static void dci_resubscribe_base("),
 }
 for name, content in blocks.items():
     (target / f"diag_health_{name}_under_test.inc").write_text(content, encoding="utf-8")

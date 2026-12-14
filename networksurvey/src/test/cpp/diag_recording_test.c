@@ -170,6 +170,24 @@ TEST_API int test_recording_faults(void) {
     if (diag_rec_append(&sink, &item)) return __LINE__;
     diag_rec_finish(&sink, 0);
     if (sink.error != 90 || sink.bytes || sizes[1]) return __LINE__;
+    reset();
+    struct diag_rec_ops indexed = ops;
+    indexed.index = index_file;
+    index_count = 0;
+    if (!diag_rec_begin(&sink, &indexed, 0, 1, 60, 100, 10)) return __LINE__;
+    for (item.sequence = 1; item.sequence <= 8; item.sequence++)
+        if (!diag_rec_append(&sink, &item)) return __LINE__;
+    /* The ninth index entry fails while three records are buffered in part 2. */
+    if (diag_rec_append(&sink, &item)) return __LINE__;
+    diag_rec_finish(&sink, 0);
+    if (sink.error != 5 || sink.packets != 8 || sizes[1] != 60 || sizes[2] != 36 ||
+        sink.segment.last_sequence != 8 || row_errors[journal_calls - 1] != 5) return __LINE__;
+    reset();
+    if (!diag_rec_begin(&sink, &ops, 0, 1, 12, 100, 10) || !diag_rec_append(&sink, &item)) return __LINE__;
+    item.len = 13;
+    if (diag_rec_append(&sink, &item)) return __LINE__;
+    diag_rec_finish(&sink, 0);
+    if (sink.error != 90 || sink.packets != 1 || sizes[1] != 12) return __LINE__;
     return 0;
 }
 

@@ -605,21 +605,20 @@ public class CellularUtils
         if (bands == null || bands.length == 0) return "";
 
         final StringBuilder bandString = new StringBuilder();
-        for (int i = 0; i < bands.length; i++)
+        int emitted = 0;
+        java.util.HashSet<Integer> seen = new java.util.HashSet<>();
+        for (int bandNumber : bands)
         {
-            final int bandNumber = bands[i];
+            if (!seen.add(bandNumber)) continue;
             final String bandName = getNrBandName(bandNumber);
 
+            if (emitted++ > 0) bandString.append(", ");
             bandString.append('n').append(bandNumber);
             if (bandName != null)
             {
                 bandString.append(" (").append(bandName).append(")");
             }
 
-            if (i < bands.length - 1)
-            {
-                bandString.append(", ");
-            }
         }
 
         return bandString.toString();

@@ -94,7 +94,7 @@ internal object UsbDiagPort {
      * Sets `sys.usb.config` and waits up to [SETTLE_SECONDS] for
      * `sys.usb.state` to follow, then prints the same report as [probeScript].
      */
-    fun switchScript(target: String, enable: Boolean): String {
+    fun switchScript(target: String, enable: Boolean, persistTarget: String? = null): String {
         require(isSafeConfig(target)) { "unsafe usb config" }
         val settled = if (enable) {
             "case \",\$s,\" in *,diag,*|*,diag_*) break ;; esac"
@@ -113,6 +113,11 @@ internal object UsbDiagPort {
             "    $settled",
             "    i=\$((i + 1))",
             "done",
+            if (persistTarget != null && enable) {
+                "case \",\$s,\" in *,diag,*|*,diag_*) setprop persist.sys.usb.config '$persistTarget' || true ;; esac"
+            } else if (persistTarget != null) {
+                "[ \"\$s\" = '$target' ] && setprop persist.sys.usb.config '$persistTarget' || true"
+            } else ":",
             REPORT,
         ).joinToString("\n")
     }

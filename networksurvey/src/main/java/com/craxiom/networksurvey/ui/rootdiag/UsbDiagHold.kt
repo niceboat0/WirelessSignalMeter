@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 internal object UsbDiagHold {
     private const val KEY_ACTIVE = "usb_diag_hold"
     private const val KEY_RESTORE = "usb_diag_restore_config"
+    private const val KEY_RESTORE_PERSIST = "usb_diag_restore_persist_config"
     private const val KEY_BOOT_COUNT = "usb_diag_boot_count"
     private const val KEY_BOOT_AT = "usb_diag_boot_at_ms"
 
@@ -49,11 +50,15 @@ internal object UsbDiagHold {
     fun restoreConfig(context: Context): String? =
         RootDiagPrefs.store(context.applicationContext).getString(KEY_RESTORE, null)
 
-    fun acquire(context: Context, restoreConfig: String) {
+    fun restorePersistConfig(context: Context): String? =
+        RootDiagPrefs.store(context.applicationContext).getString(KEY_RESTORE_PERSIST, null)
+
+    fun acquire(context: Context, restoreConfig: String, restorePersistConfig: String?) {
         val app = context.applicationContext
         RootDiagPrefs.store(app).edit()
             .putBoolean(KEY_ACTIVE, true)
             .putString(KEY_RESTORE, restoreConfig)
+            .putString(KEY_RESTORE_PERSIST, restorePersistConfig)
             .putInt(KEY_BOOT_COUNT, bootCount(app))
             .putLong(KEY_BOOT_AT, bootAtMs())
             .apply()
@@ -69,7 +74,7 @@ internal object UsbDiagHold {
 
     private fun clearPrefs(app: Context) {
         RootDiagPrefs.store(app).edit()
-            .remove(KEY_ACTIVE).remove(KEY_RESTORE).remove(KEY_BOOT_COUNT).remove(KEY_BOOT_AT)
+            .remove(KEY_ACTIVE).remove(KEY_RESTORE).remove(KEY_RESTORE_PERSIST).remove(KEY_BOOT_COUNT).remove(KEY_BOOT_AT)
             .apply()
     }
 

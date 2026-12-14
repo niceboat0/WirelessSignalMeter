@@ -221,7 +221,10 @@ static int diag_rec_append(struct diag_rec_sink *sink, const struct diag_rec_ite
     size_t size = sink->raw ? item->len : diag_rec_frame(item->data, item->len, sink->frame);
     /* limit is a per-file rollover threshold, not a session total. A zero limit
        disables size rollover; non-zero values continue seamlessly in the next part. */
-    if (sink->limit && size > sink->limit) { sink->error = 90; return 0; } /* EMSGSIZE */
+    if (sink->limit && size > sink->limit) {
+        if (diag_rec_flush(sink)) sink->error = 90; /* EMSGSIZE */
+        return 0;
+    }
     if (sink->duration_ms && sink->segment.packets + sink->pending_packets > 0 &&
         item->mono_ms >= sink->segment.start_mono_ms &&
         (uint64_t)(item->mono_ms - sink->segment.start_mono_ms) >= sink->duration_ms &&
@@ -232,7 +235,11 @@ static int diag_rec_append(struct diag_rec_sink *sink, const struct diag_rec_ite
     if (sink->ops->index) {
         int rc = sink->ops->index(sink->context, item, sink->segment.index,
                                   sink->segment.bytes + sink->pending, size);
-        if (rc < 0) { sink->error = -rc; return 0; }
+        if (rc < 0) {
+            /* Earlier frames already have index entries. Commit only those frames. */
+            if (diag_rec_flush(sink)) sink->error = -rc;
+            return 0;
+        }
     }
     const uint8_t *data = sink->raw ? item->data : sink->frame;
     for (size_t i = 0; i < size; i++) sink->buffer[sink->pending + i] = data[i];

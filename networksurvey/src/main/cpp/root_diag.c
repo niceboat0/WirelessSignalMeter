@@ -6915,15 +6915,11 @@ static void handle_record(const uint8_t *rec, int len, int sim) {
 
 /* DCI log callback (libdiag read thread). One or more log records per call. */
 /* DCI log callback (libdiag read thread). One or more log records per call. */
-static void on_log(unsigned char *ptr, int len) {
-    atomic_fetch_add_explicit(&g_dci_callbacks, 1, memory_order_relaxed);
-    if (!ptr || len < 12) {
-        atomic_fetch_add_explicit(&g_dci_bad_frames, 1, memory_order_relaxed);
-        return;
-    }
-    int pos = 0, parsed;
+static int feed_logs(unsigned char *ptr, int len, atomic_ulong *bad_frames) {
+    int pos = 0, parsed, records = 0;
     struct diag_log_view log;
     while ((parsed = diag_log_next(ptr, len, &pos, &log)) > 0) {
+        records++;
         int sim = log.sim;
         int rl = log.len;
         const uint8_t *rec = log.record;
@@ -6960,24 +6956,16 @@ static void on_log(unsigned char *ptr, int len) {
             pthread_mutex_unlock(&g_dq_mu);
         }
     }
-    if (parsed < 0) atomic_fetch_add_explicit(&g_dci_bad_frames, 1, memory_order_relaxed);
+    if (parsed < 0 || !records) atomic_fetch_add_explicit(bad_frames, 1, memory_order_relaxed);
+    return records;
+}
+
+static void on_log(unsigned char *ptr, int len) {
+    atomic_fetch_add_explicit(&g_dci_callbacks, 1, memory_order_relaxed);
+    feed_logs(ptr, len, &g_dci_bad_frames);
 }
 
 static void on_event(unsigned char *data, int len);
-
-static int legacy_feed(unsigned char *ptr, int len) {
-    unsigned long before_pkts = g_total_pkts;
-    unsigned long bad_before = atomic_load_explicit(&g_dci_bad_frames, memory_order_relaxed);
-    on_log(ptr, len);
-    unsigned long bad_after = atomic_load_explicit(&g_dci_bad_frames, memory_order_relaxed);
-    atomic_fetch_sub_explicit(&g_dci_callbacks, 1, memory_order_relaxed);
-    if (bad_after > bad_before) {
-        unsigned long delta = bad_after - bad_before;
-        atomic_fetch_sub_explicit(&g_dci_bad_frames, delta, memory_order_relaxed);
-        atomic_fetch_add_explicit(&g_legacy_bad_frames, delta, memory_order_relaxed);
-    }
-    return (int)(g_total_pkts - before_pkts);
-}
 
 /* Legacy callback payloads vary between libdiag revisions: some contain the
  * DCI record directly, others prepend a small 0x98 envelope. Try the payload
@@ -6994,7 +6982,9 @@ static void on_legacy_log(unsigned char *ptr, int len) {
     int expected = 0;
     if (!atomic_compare_exchange_strong_explicit(&g_legacy_dispatch, &expected, 1,
                                                   memory_order_acquire, memory_order_relaxed)) return;
-    int records = legacy_feed(ptr, len);
+    /* Decoding is asynchronous. Only this callback's frame boundaries tell us
+       whether the payload has already been submitted. */
+    int records = feed_logs(ptr, len, &g_legacy_bad_frames);
     if (!records) {
         int limit = len < 32 ? len : 32;
         for (int off = 1; off < limit; off++) {
@@ -7002,7 +6992,7 @@ static void on_legacy_log(unsigned char *ptr, int len) {
             unsigned size = (unsigned)ptr[off] | ((unsigned)ptr[off + 1] << 8);
             if (size < 12 || size > (unsigned)(len - off)) continue;
             if ((ptr[off + 2] & 0xF0) != 0xB0 && ptr[off + 2] != 0x15) continue;
-            records = legacy_feed(ptr + off, len - off);
+            records = feed_logs(ptr + off, len - off, &g_legacy_bad_frames);
             if (records) break;
         }
     }
@@ -7024,28 +7014,27 @@ static void on_event(unsigned char *data, int len) {
 
     int pos = 0;
     struct diag_event_view event;
+    pthread_mutex_lock(&g_mu);
     for (;;) {
+        int start = pos;
         int parsed = diag_event_next(data, len, &pos, &event);
         if (parsed == 0) break;
         if (parsed < 0) {
             atomic_fetch_add_explicit(&g_event_bad_frames, 1, memory_order_relaxed);
             static int warned;
-            pthread_mutex_lock(&g_mu);
-            if (warned++ < 3) {
+            if (warned < 3) {
+                warned++;
                 struct jb j;
                 jb_init(&j, "unknown_layout");
-                jb_add(&j, ",\"code\":\"event\",\"ver\":\"0\",\"len\":%d,\"why\":\"event framing\"", len);
-                jb_hex(&j, "head", data, len, 32);
+                int bytes = parsed == DIAG_EVENT_BAD_ITEM ? pos - start : len - start;
+                jb_add(&j, ",\"code\":\"event\",\"ver\":\"0\",\"len\":%d,\"offset\":%d,\"why\":\"event %s\"",
+                       bytes, start, parsed == DIAG_EVENT_BAD_ITEM ? "payload" : "framing");
+                jb_hex(&j, "head", data + start, bytes, 32);
                 jb_emit(&j);
             }
-            pthread_mutex_unlock(&g_mu);
-            return;
+            if (parsed == DIAG_EVENT_BAD_ITEM) continue;
+            break;
         }
-    }
-
-    pos = 0;
-    pthread_mutex_lock(&g_mu);
-    while (diag_event_next(data, len, &pos, &event) > 0) {
         atomic_fetch_add_explicit(&g_event_packets, 1, memory_order_relaxed);
         const char *name = diag_event_name(event.id);
         const char *rat = diag_event_rat(event.id);
@@ -7773,6 +7762,23 @@ static int diag_router_lifecycle_reset(void) {
     return 0;
 }
 
+static int dci_register_attempt(int *cid, int proc, const char *phase, int fallback) {
+    int sigtype = SIGCONT;
+    uint16_t list = 0xffff;
+    *cid = -1;
+    int rc = p_reg(cid, &list, proc, &sigtype);
+    pthread_mutex_lock(&g_mu);
+    struct jb j;
+    jb_init(&j, "dci_registration");
+    jb_add(&j, ",\"phase\":\"%s\",\"fallback\":%s,\"dci_proc\":%d,\"dci_proc_name\":\"%s\""
+               ",\"dci_use_dev_node\":%d,\"rc\":%d,\"client_id\":%d,\"success\":%s",
+           phase, fallback ? "true" : "false", proc, diag_proc_name(proc),
+           atomic_load(&g_dci_use_dev_node), rc, *cid, rc == DCI_OK && *cid >= 0 ? "true" : "false");
+    jb_emit(&j);
+    pthread_mutex_unlock(&g_mu);
+    return rc;
+}
+
 static int dci_start(void) {
     struct stat diag_stat;
     errno = 0;
@@ -7844,17 +7850,15 @@ static int dci_start(void) {
     if (diag_direct_compat(use_dev_node)) legacy_enable("startup");
     elog("Diag_LSM_Init ok; transport=%s", use_dev_node == 1 ? "/dev/diag" :
          use_dev_node == 0 ? "abstract socket" : "unknown");
-    int sigtype = SIGCONT; uint16_t list = 0xFFFF; int cid = -1;
+    int cid;
     int proc = diag_preferred_proc(use_dev_node);
     atomic_store(&g_proc, proc);
-    int r = g_dci_client_rc = p_reg(&cid, &list, proc, &sigtype);
+    int r = g_dci_client_rc = dci_register_attempt(&cid, proc, "startup", 0);
     elog("diag_register_dci_client(proc=%d/%s) -> %d client=%d", proc, diag_proc_name(proc), r, cid);
     /* Some vendors only accept one processor. */
     if (r != DCI_OK) {
         int fallback = proc == 1 ? 0 : 1;
-        cid = -1;
-        list = 0xFFFF;
-        int fallback_rc = p_reg(&cid, &list, fallback, &sigtype);
+        int fallback_rc = dci_register_attempt(&cid, fallback, "startup", 1);
         elog("diag_register_dci_client fallback(proc=%d/%s) -> %d client=%d",
              fallback, diag_proc_name(fallback), fallback_rc, cid);
         if (fallback_rc == DCI_OK) {
@@ -7864,7 +7868,7 @@ static int dci_start(void) {
             g_dci_client_rc = r;
         }
     }
-    if (r != DCI_OK) return 5;
+    if (r != DCI_OK || cid < 0) return 5;
     g_client = cid;
     g_dci_client_id = cid;
     dci_vote_for_realtime(cid, 1, "startup");
@@ -8014,18 +8018,16 @@ static int dci_reregister_client(void) {
     g_sim_tags = 0;
     g_dci_setver_rc = g_dci_stream_rc = -2;
     pthread_mutex_unlock(&g_mu);
-    int sigtype = SIGCONT; uint16_t list = 0xFFFF; int cid = -1;
+    int cid;
     /* Router idle periods do not imply that the processor changed. */
     int current_proc = atomic_load(&g_proc);
     int target_proc = diag_rebuild_proc(atomic_load(&g_dci_use_dev_node), current_proc);
-    rc = p_reg(&cid, &list, target_proc, &sigtype);
+    rc = dci_register_attempt(&cid, target_proc, "recovery", 0);
     elog("recovery: diag_register_dci_client(proc=%d/%s) -> %d client=%d",
          target_proc, diag_proc_name(target_proc), rc, cid);
     if (rc != DCI_OK) {
-        cid = -1;
-        list = 0xFFFF;
         target_proc = 1 - target_proc;
-        rc = p_reg(&cid, &list, target_proc, &sigtype);
+        rc = dci_register_attempt(&cid, target_proc, "recovery", 1);
         elog("recovery: diag_register_dci_client fallback(proc=%d/%s) -> %d client=%d",
              target_proc, diag_proc_name(target_proc), rc, cid);
     }

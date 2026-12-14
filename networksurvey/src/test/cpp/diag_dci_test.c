@@ -413,7 +413,19 @@ DCI_EXPORT int test_diag_dci(void) {
     CHECK(contains(emitted[1], "\"dci_source\":\"unsupported\""));
     CHECK(atomic_load(&g_event_unknown_subscription) == 1);
     on_event(events, sizeof events - 1);
-    CHECK(atomic_load(&g_event_packets) == 4 && atomic_load(&g_event_bad_frames) == 1);
+    CHECK(atomic_load(&g_event_packets) == 5 && atomic_load(&g_event_bad_frames) == 1);
+    /* Bad inner length, intact outer length. Both neighbours must survive. */
+    uint8_t mixed[] = {4, 0, 0x47, 0x86, 1, 0,
+                       4, 0, 0x47, 0xa6, 2, 0,
+                       4, 0, 0x47, 0x86, 3, 0};
+    emitted_count = 0;
+    on_event(mixed, sizeof mixed);
+    CHECK(atomic_load(&g_event_packets) == 7 && atomic_load(&g_event_bad_frames) == 2);
+    CHECK(emitted_count == 3 && contains(emitted[0], "\"time_raw\":1") &&
+          contains(emitted[1], "\"offset\":6") && contains(emitted[2], "\"time_raw\":3"));
+    mixed[6] = 99; /* Lost boundary: never scan the remaining payload. */
+    on_event(mixed, sizeof mixed);
+    CHECK(atomic_load(&g_event_packets) == 8 && atomic_load(&g_event_bad_frames) == 3);
     CHECK(!lock_depth);
     return 0;
 }
