@@ -136,12 +136,16 @@ static atomic_ulong g_dci_signal_data_notifications;
 static int fake_health_rc = DCI_OK, mutate_generation, health_calls;
 static struct diag_dci_health fake_health = {3, 4, 100, 200, 0};
 static int (*p_health)(int, struct diag_dci_health *, int);
+static int (*p_get_real_time_status)(int *);
+static int (*p_vote_real_time)(int, int);
+static void dci_vote_for_realtime(int client, int enabled, const char *phase);
 static int g_client = 7;
 static int clock_gettime(int clock, struct timespec *t) { (void)clock; t->tv_sec = 1; t->tv_nsec = 0; return 0; }
 static void pthread_cond_wait(int *c, int *m);
 static void pthread_cond_timedwait(int *c, int *m, const struct timespec *t) {
     (void)c; (void)m; (void)t; clock_ms += 5000;
 }
+static atomic_int g_proc;
 #include "diag_dci_health_under_test.inc"
 static void pthread_cond_wait(int *c, int *m) { (void)c; (void)m; g_health_exit = 1; }
 static int query_health(int client, struct diag_dci_health *s, int peripheral) {
@@ -175,7 +179,6 @@ static int nr_bootstrap_calls;
 static int support_result = DCI_OK, stream_result = DCI_OK, close_during_stream;
 static int query_support(int proc, uint16_t *mask) { (void)proc; support_calls++; *mask = 2; return support_result; }
 static int (*p_support)(int, uint16_t *) = query_support;
-static atomic_int g_proc;
 static int (*p_stream_proc)(int, void (*)(unsigned char *, int), void (*)(unsigned char *, int));
 static int p_stream(void (*log)(unsigned char *, int), void (*event)(unsigned char *, int)) {
     (void)log; (void)event; stream_calls++;
@@ -205,7 +208,157 @@ static void elog(const char *format, ...) { (void)format; }
 static void emit_status_locked(const char *state, int rc) {
     if (contains(state, "restarting") && rc == 7) restarting_status++;
 }
+static unsigned long diag_activity(void) { return atomic_load(&g_dci_callbacks); }
+static int realtime_value, realtime_rc, realtime_votes;
+static int read_realtime(int *value) {
+    *value = realtime_value;
+    return realtime_rc;
+}
+static int vote_realtime(int client, int enabled) {
+    if (client == 7 && enabled) realtime_votes++;
+    return DCI_OK;
+}
+static void dci_vote_for_realtime(int client, int enabled, const char *phase) {
+    (void)phase;
+    if (p_vote_real_time) p_vote_real_time(client, enabled);
+}
 #include "diag_dci_recover_under_test.inc"
+
+static atomic_int g_dci_use_dev_node;
+static atomic_llong g_log_start_ms, g_log_resume_ms;
+static atomic_ulong g_log_inflight;
+static int g_qmdl_mask_started = 1, g_qmdl_mask_exit, g_live_mask_queued;
+static unsigned g_pending_live_mask;
+static pthread_mutex_t g_qmdl_mask_mu;
+static pthread_cond_t g_qmdl_mask_cond;
+#include "diag_dci_buffer_under_test.inc"
+
+static void (*mode_callback)(int);
+static int watch_buffer(int proc, void (*notify)(int)) {
+    if (proc || lock_depth) return 1008;
+    mode_callback = notify;
+    return DCI_OK;
+}
+static int drain_calls, drain_result = DCI_OK;
+static int drain_buffer(int proc, int peripheral) {
+    if (proc || peripheral || lock_depth) return 1008;
+    drain_calls++;
+    return drain_result;
+}
+static int test_buffer_delivery(void) {
+    emitted_count = 0;
+    g_stop = 0;
+    g_client = 0; /* ID zero is valid on the reference phone. */
+    atomic_store(&g_dci_channel_generation, 0);
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_UNKNOWN);
+    atomic_store(&g_diag_recovery_attempts, 0);
+    atomic_store(&g_proc, 0);
+    atomic_store(&g_dci_callbacks, 0);
+    g_dci_support_rc = g_dci_stream_rc = DCI_OK;
+    g_dci_support_mask = 3;
+    atomic_store(&g_dci_use_dev_node, 0);
+    dci_buffer_watch();
+    CHECK(!atomic_load(&g_buffer_watched) && !emitted_count);
+    g_buffer_target = 1;
+    dci_buffer_watch();
+    CHECK(!atomic_load(&g_buffer_watched) && contains(emitted[0], "\"skip\":\"missing_api\""));
+    p_dci_watch = watch_buffer;
+    p_dci_drain = drain_buffer;
+    atomic_store(&g_dci_use_dev_node, 1);
+    dci_buffer_watch();
+    CHECK(!mode_callback);
+    atomic_store(&g_dci_use_dev_node, 0);
+    atomic_store(&g_proc, 1);
+    dci_buffer_watch();
+    CHECK(!mode_callback);
+    atomic_store(&g_proc, 0);
+    g_dci_support_mask = 1;
+    dci_buffer_watch();
+    CHECK(!mode_callback && contains(emitted[3], "\"skip\":\"no_mpss\""));
+    emitted_count = 0;
+    g_dci_support_mask = 3;
+    dci_buffer_watch();
+    CHECK(mode_callback && atomic_load(&g_buffer_watched) && atomic_load(&g_buffer_mode) == -1);
+    mode_callback(2);
+    dci_buffer_observe_locked(100);
+    CHECK(emitted_count == 2 && contains(emitted[1], "\"buffer_mode\":2"));
+    dci_schedule_drain(10000);
+    CHECK(!g_pending_drain.callbacks);
+    atomic_store(&g_dci_callbacks, 129214);
+    atomic_store(&g_log_start_ms, 10000);
+    dci_schedule_drain(11999);
+    CHECK(!g_pending_drain.callbacks);
+    g_pending_live_mask = LIVE_MASK_ADD_DETAILS;
+    dci_schedule_drain(12000);
+    CHECK(!g_pending_drain.callbacks);
+    g_pending_live_mask = 0;
+    atomic_store(&g_health_query_at, 11999);
+    dci_schedule_drain(12000);
+    CHECK(!g_pending_drain.callbacks);
+    atomic_store(&g_health_query_at, 0);
+    dci_schedule_drain(12000);
+    CHECK(g_pending_drain.callbacks == 129214 && !g_live_mask_queued);
+    struct dci_drain_ticket ticket = g_pending_drain;
+    g_pending_drain.callbacks = 0;
+    clock_ms = 12000;
+    atomic_store(&g_log_inflight, 1);
+    dci_send_drain(ticket);
+    atomic_store(&g_log_inflight, 0);
+    atomic_store(&g_diag_recovery_attempts, 1);
+    dci_send_drain(ticket);
+    atomic_store(&g_diag_recovery_attempts, 0);
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_CLOSED);
+    dci_send_drain(ticket);
+    atomic_store(&g_dci_channel, DIAG_CHANNEL_OPEN);
+    CHECK(!drain_calls);
+    dci_send_drain(ticket);
+    CHECK(drain_calls == 1 && emitted_count == 3 && contains(emitted[2], "\"phase\":\"request\""));
+    dci_schedule_drain(17001);
+    CHECK(!g_pending_drain.callbacks);
+    dci_buffer_observe_locked(12001);
+    CHECK(emitted_count == 3);
+    atomic_store(&g_log_resume_ms, 12026);
+    atomic_store(&g_log_start_ms, 12026);
+    atomic_store(&g_dci_callbacks, 129215);
+    dci_buffer_observe_locked(13000);
+    CHECK(emitted_count == 4 && contains(emitted[3], "\"resume_after_ms\":26"));
+    dci_schedule_drain(15000);
+    CHECK(!g_pending_drain.callbacks);
+    dci_schedule_drain(17000);
+    CHECK(g_pending_drain.callbacks == 129215);
+    clock_ms = 17001;
+    atomic_store(&g_dci_callbacks, 129216);
+    dci_send_drain(g_pending_drain);
+    CHECK(drain_calls == 1);
+    g_pending_drain.callbacks = 0;
+    atomic_store(&g_log_start_ms, 20000);
+    dci_schedule_drain(22000);
+    clock_ms = 22000;
+    atomic_fetch_add(&g_dci_channel_generation, 1);
+    dci_send_drain(g_pending_drain);
+    CHECK(drain_calls == 1);
+    g_pending_drain.callbacks = 0;
+    dci_schedule_drain(22001);
+    atomic_store(&g_dci_callbacks, 129217);
+    atomic_store(&g_log_start_ms, 25000);
+    dci_schedule_drain(27000);
+    clock_ms = 27000;
+    dci_send_drain(g_pending_drain);
+    CHECK(drain_calls == 2);
+    atomic_store(&g_log_resume_ms, 32001);
+    atomic_store(&g_dci_callbacks, 129218);
+    dci_buffer_observe_locked(32500);
+    CHECK(emitted_count == 6 && contains(emitted[5], "\"phase\":\"timeout\""));
+    g_pending_drain.callbacks = 0;
+    atomic_store(&g_log_start_ms, 32001);
+    clock_ms = 34001;
+    dci_schedule_drain(clock_ms);
+    drain_result = 1008;
+    dci_send_drain(g_pending_drain);
+    CHECK(drain_calls == 3 && !g_drain_sent_at && atomic_load(&g_drain_rejected));
+    CHECK(!dci_drain_due(g_pending_drain, 34002));
+    return 0;
+}
 
 DCI_EXPORT int test_diag_dci(void) {
     CHECK(!diag_direct_compat(0) && diag_preferred_proc(0) == 0);
@@ -360,7 +513,9 @@ DCI_EXPORT int test_diag_dci(void) {
     CHECK(contains(emitted[0], "\"action\":\"resubscribe\"") &&
           contains(emitted[0], "\"callbacks\":1581"));
     atomic_store(&g_dci_channel, DIAG_CHANNEL_UNKNOWN);
+    int previous_stream = stream_calls;
     dci_resubscribe_base(2);
+    CHECK(stream_calls == previous_stream + 1);
     CHECK(reregister_calls == previous_register && !g_stop && base_calls == previous_base_calls + 2);
     /* A failed re-registration hands over to a fresh collector process
      * (status "restarting" rc 7); the modem and the router are left alone. */
@@ -426,8 +581,22 @@ DCI_EXPORT int test_diag_dci(void) {
     mixed[6] = 99; /* Lost boundary: never scan the remaining payload. */
     on_event(mixed, sizeof mixed);
     CHECK(atomic_load(&g_event_packets) == 8 && atomic_load(&g_event_bad_frames) == 3);
+    g_client = 7;
+    p_health = query_health;
+    fake_health_rc = DCI_OK;
+    mutate_generation = 0;
+    p_get_real_time_status = read_realtime;
+    p_vote_real_time = vote_realtime;
+    for (int i = 0; i < 3; i++) {
+        realtime_value = i == 0;
+        realtime_rc = i == 1 ? 1008 : DCI_OK;
+        g_health_exit = 0;
+        g_health_pending = DCI_HEALTH_BEFORE_RECOVERY;
+        dci_health_worker(NULL);
+        CHECK(realtime_votes == (i == 2));
+    }
     CHECK(!lock_depth);
-    return 0;
+    return test_buffer_delivery();
 }
 
 #ifndef DIAG_QUEUE_HOST_DLL

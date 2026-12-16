@@ -38,9 +38,11 @@ class RecordingSimGateTest {
     }
 
     @Test
-    fun untaggedDiagStartsUnfilteredImmediately() = runTest {
+    fun untaggedDiagCannotGuaranteePrimaryCardAndIsRejected() = runTest {
         val gate = gate { error("untagged stream cannot be filtered") }
-        assertEquals(RecordingSimDecision.Ready(-1, RecordingSimFallback.Untagged),
+        assertEquals(RecordingSimDecision.Wait, gate.poll("t", dual(tagged = false)))
+        testScheduler.advanceTimeBy(RecordingSimGate.WAIT_LIMIT_MS)
+        assertEquals(RecordingSimDecision.Unavailable(RecordingSimFallback.Untagged),
             gate.poll("t", dual(tagged = false)))
     }
 
@@ -62,13 +64,13 @@ class RecordingSimGateTest {
     }
 
     @Test
-    fun waitIsCappedAtLimitThenRecordsAllCards() = runTest {
+    fun waitIsCappedAtLimitThenRejectsUnverifiedDualSimRecording() = runTest {
         val gate = gate { CompletableDeferred<ModemSimBindings?>().await() }
         assertEquals(RecordingSimDecision.Wait, gate.poll("t", dual()))
         testScheduler.advanceTimeBy(RecordingSimGate.WAIT_LIMIT_MS - 1)
         assertEquals(RecordingSimDecision.Wait, gate.poll("t", dual()))
         testScheduler.advanceTimeBy(1)
-        assertEquals(RecordingSimDecision.Ready(-1, RecordingSimFallback.MappingTimeout), gate.poll("t", dual()))
+        assertEquals(RecordingSimDecision.Unavailable(RecordingSimFallback.MappingTimeout), gate.poll("t", dual()))
         assertTrue(RecordingSimGate.WAIT_LIMIT_MS <= 5_000)
     }
 
@@ -77,16 +79,18 @@ class RecordingSimGateTest {
         val gate = gate { ModemSimBindings(1, 2) }
         gate.poll("t", dual(dataSlot = 0))
         testScheduler.advanceTimeBy(RecordingSimGate.WAIT_LIMIT_MS)
-        assertEquals(RecordingSimDecision.Ready(-1, RecordingSimFallback.DefaultDataUnknown),
+        assertEquals(RecordingSimDecision.Unavailable(RecordingSimFallback.DefaultDataUnknown),
             gate.poll("t", dual(dataSlot = 0)))
     }
 
     @Test
-    fun failedQueryFallsBackWithoutWaitingForTheLimit() = runTest {
+    fun failedQueryWaitsForInitializationBeforeRejecting() = runTest {
         val gate = gate { null }
         assertEquals(RecordingSimDecision.Wait, gate.poll("t", dual()))
         runCurrent()
-        assertEquals(RecordingSimDecision.Ready(-1, RecordingSimFallback.MappingFailed), gate.poll("t", dual()))
+        assertEquals(RecordingSimDecision.Wait, gate.poll("t", dual()))
+        testScheduler.advanceTimeBy(RecordingSimGate.WAIT_LIMIT_MS)
+        assertEquals(RecordingSimDecision.Unavailable(RecordingSimFallback.MappingFailed), gate.poll("t", dual()))
     }
 
     @Test
@@ -94,7 +98,9 @@ class RecordingSimGateTest {
         val gate = gate { throw java.io.IOException("su denied") }
         gate.poll("t", dual())
         runCurrent()
-        assertEquals(RecordingSimDecision.Ready(-1, RecordingSimFallback.MappingFailed), gate.poll("t", dual()))
+        assertEquals(RecordingSimDecision.Wait, gate.poll("t", dual()))
+        testScheduler.advanceTimeBy(RecordingSimGate.WAIT_LIMIT_MS)
+        assertEquals(RecordingSimDecision.Unavailable(RecordingSimFallback.MappingFailed), gate.poll("t", dual()))
     }
 
     @Test
@@ -115,7 +121,8 @@ class RecordingSimGateTest {
         val gate = gate { calls++; null }
         gate.poll("a", dual())
         runCurrent()
-        assertEquals(RecordingSimDecision.Ready(-1, RecordingSimFallback.MappingFailed), gate.poll("a", dual()))
+        testScheduler.advanceTimeBy(RecordingSimGate.WAIT_LIMIT_MS)
+        assertEquals(RecordingSimDecision.Unavailable(RecordingSimFallback.MappingFailed), gate.poll("a", dual()))
         assertEquals(RecordingSimDecision.Wait, gate.poll("b", dual()))
         runCurrent()
         assertEquals(2, calls)
@@ -136,10 +143,11 @@ class RecordingSimGateTest {
     }
 
     @Test
-    fun persistKeepsEverythingUntilMappingIsVerified() {
-        // Mapping unknown on dual SIM: tagged records of both cards are kept.
-        assertTrue(persistPrimaryDataRecord(1, 2, null))
-        assertTrue(persistPrimaryDataRecord(2, 2, null))
+    fun persistenceRequiresVerifiedMappingOnDualSim() {
+        // Unknown topology or mapping cannot select either tagged card.
+        assertFalse(persistPrimaryDataRecord(1, 2, null))
+        assertFalse(persistPrimaryDataRecord(2, 2, null))
+        assertFalse(persistPrimaryDataRecord(1, 0, null))
         // Verified: only the other card is left out; untagged stays.
         assertTrue(persistPrimaryDataRecord(2, 2, 2))
         assertFalse(persistPrimaryDataRecord(1, 2, 2))
@@ -148,4 +156,38 @@ class RecordingSimGateTest {
         // Single SIM never filters.
         assertTrue(persistPrimaryDataRecord(2, 1, 1))
     }
+    @Test
+    fun unknownTopologyWaitsForSubscriptionPermissionInsteadOfRecordingBothCards() = runTest {
+        val gate = gate { error("no mapping without topology") }
+        val unknown = RecordingSimInputs(0, true, 0, 1, null)
+        assertEquals(RecordingSimDecision.Wait, gate.poll("t", unknown))
+        testScheduler.advanceTimeBy(RecordingSimGate.WAIT_LIMIT_MS)
+        assertEquals(RecordingSimDecision.Unavailable(RecordingSimFallback.DefaultDataUnknown), gate.poll("t", unknown))
+    }
+
+    @Test
+    fun tagStatusArrivingAfterStartDoesNotRejectUsableRecording() = runTest {
+        val gate = gate { ModemSimBindings(1, 2) }
+        assertEquals(RecordingSimDecision.Wait, gate.poll("t", dual(tagged = false)))
+        testScheduler.advanceTimeBy(300)
+        assertEquals(RecordingSimDecision.Ready(2), gate.poll("t", dual(primary = 2)))
+    }
+
+    @Test
+    fun transientMappingFailureMayRetryWithoutBlockingTheReadLoop() = runTest {
+        var calls = 0
+        val gate = gate { calls++; if (calls == 1) null else ModemSimBindings(1, 2) }
+        assertEquals(RecordingSimDecision.Wait, gate.poll("t", dual()))
+        runCurrent()
+        testScheduler.advanceTimeBy(999)
+        assertEquals(RecordingSimDecision.Wait, gate.poll("t", dual()))
+        runCurrent()
+        assertEquals(1, calls)
+        testScheduler.advanceTimeBy(1)
+        assertEquals(RecordingSimDecision.Wait, gate.poll("t", dual()))
+        runCurrent()
+        assertEquals(2, calls)
+        assertEquals(RecordingSimDecision.Ready(2), gate.poll("t", dual(primary = 2)))
+    }
+
 }

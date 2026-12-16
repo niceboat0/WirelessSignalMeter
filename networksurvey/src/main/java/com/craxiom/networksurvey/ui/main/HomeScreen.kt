@@ -320,6 +320,11 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
         )
     }
     val useRoot = diagCells != null
+    var hostReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        hostReady = true
+    }
     var fallbackReady by remember { mutableStateOf(false) }
     LaunchedEffect(visible, useRoot) {
         fallbackReady = false
@@ -367,7 +372,7 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
     HomeTabPage(R.string.home_signal, actions) { scrollBehavior ->
         Box(Modifier.fillMaxSize()) {
             // Keep the Android cellular fragment alive to serve the map and instant fallback.
-            Box(Modifier.matchParentSize().then(
+            if (hostReady) Box(Modifier.matchParentSize().then(
                 if (!showAndroidFallback) Modifier.semantics { hideFromAccessibility() } else Modifier
             )) {
                 SignalCellularHost(

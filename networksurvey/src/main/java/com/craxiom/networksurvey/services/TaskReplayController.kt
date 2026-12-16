@@ -288,8 +288,11 @@ internal object TaskReplayController {
     }
 }
 
-private fun TaskReplayRow.toReplayRecord(now: Long, clockEnd: Long): DiagRecord {
+internal fun TaskReplayRow.toReplayRecord(now: Long, clockEnd: Long): DiagRecord {
     val data = JSONObject(data.toString())
+    // The index normalizes mixed wall-clock and elapsed-clock input into one
+    // playback timeline. Use that same timestamp for labels and ordering.
+    data.put("t", time)
     if (category == "events" && data.optString("type") == "task_event") {
         data.put("type", "event").put("display_msg", data.optString("title"))
             .put("msg", data.optString("title")).put("event", data.optString("kind"))

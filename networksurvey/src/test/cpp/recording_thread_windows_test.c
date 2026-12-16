@@ -138,6 +138,7 @@ static ssize_t read(int fd, void *data, size_t count) {
     return ReadFile(handles[fd], data, (unsigned long)count, &done, 0) ? done : os_error();
 }
 static ssize_t write(int fd, const void *data, size_t count) {
+    while (atomic_load(&hold_sync)) Sleep(2);
     unsigned long done;
     return WriteFile(handles[fd], data, (unsigned long)count, &done, 0) ? done : os_error();
 }

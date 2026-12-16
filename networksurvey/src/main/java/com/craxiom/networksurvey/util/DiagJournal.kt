@@ -118,15 +118,21 @@ object DiagJournal {
      * record with the same sip_key exists in the same run within three seconds
      * and the Call-ID evidence agrees; everything else is kept verbatim.
      */
-    internal fun filterExportLines(lines: List<String>, currentClockId: String): List<String> {
+    internal fun filterExportLines(
+        lines: List<String>, currentClockId: String, taskIds: MutableSet<String>? = null,
+    ): List<String> {
         val kept = lines.filter { line ->
             val obj = runCatching { JsonParser.parseString(line) }
                 .getOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
                 ?: return@filter true
             val type = obj.get("type")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
-            if (type != "status" && type != "ims_provider" && type != "sim_measurement_status") return@filter true
-            val clockId = obj.get("clock_id")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
-            clockId == currentClockId
+            if (type == "status" || type == "ims_provider" || type == "sim_measurement_status") {
+                val clockId = obj.get("clock_id")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+                if (clockId != currentClockId) return@filter false
+            }
+            if (taskIds != null) obj.get("task_id")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                ?.asString?.takeIf { it.isNotBlank() }?.let(taskIds::add)
+            true
         }
         return dedupeSipSummaries(kept)
     }

@@ -31,14 +31,22 @@ struct diag_q_stats {
     unsigned int high_water;
 };
 
+struct diag_record_ref {
+    uint64_t sequence;
+    char session[33];
+    int64_t callback_ms;
+    int64_t callback_mono_ms;
+    unsigned long callback_id;
+    uint32_t callback_index, callback_bytes;
+};
+
 struct diag_q_item {
     const uint8_t *data;
     uint16_t len;
     uint8_t sim;   /* 0/1 = verified modem subscription; DIAG_SIM_UNKNOWN = untagged */
+    struct diag_record_ref recording;
 };
 
-/* Only the high priority lane gets the extra 1 MiB. Both slot pools are
-   consumed in insertion order through the same FIFO. */
 struct diag_short_pool {
     uint8_t bytes[DIAG_Q_SHORT_SLOTS][DIAG_Q_SHORT_SIZE];
 };

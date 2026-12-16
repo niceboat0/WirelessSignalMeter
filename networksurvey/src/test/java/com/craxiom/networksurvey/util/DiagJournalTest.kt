@@ -5,6 +5,20 @@ import org.junit.Test
 
 class DiagJournalTest {
     @Test
+    fun restoresTaskIdsFromRetainedHistoryOnly() {
+        val ids = linkedSetOf<String>()
+        DiagJournal.filterExportLines(listOf(
+            """{"type":"status","clock_id":"old","task_id":"ignored"}""",
+            """{"type":"rrc","clock_id":"old","task_id":"recorded"}""",
+            """{"type":"qmdl","clock_id":"old","task_id":"recorded"}""",
+            """{"type":"rrc","task_id":null}""",
+            """{"type":"rrc","task_id":3}""",
+            """{"type":"test_plan","task_id":"new"}""",
+        ), "current", ids)
+        assertEquals(listOf("recorded", "new"), ids.toList())
+    }
+
+    @Test
     fun filtersStaleHeartbeatsWhileKeepingCurrentHeartbeatsAndCrashSignaling() {
         val current = "clock-new"
         val stale = "clock-old"

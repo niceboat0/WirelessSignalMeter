@@ -23,6 +23,30 @@ object FramePerformanceDiagnostics {
     private const val MAX_SLOW_FRAMES = 12
 
     private val frames = AtomicLong()
+    private val liveRows = AtomicLong()
+    private val liveDelayMs = AtomicLong()
+    private val liveMaxMs = AtomicLong()
+    private val liveSlow = AtomicLong()
+    private val lastLiveId = AtomicLong(-1)
+    private val lastLiveDrawMs = AtomicLong(-1)
+    private val liveUnder50 = AtomicLong()
+    private val liveUnder100 = AtomicLong()
+
+    fun recordLiveDraw(id: Long, receivedAt: Long) {
+        if (id <= lastLiveId.get()) return
+        lastLiveId.set(id)
+        val now = SystemClock.elapsedRealtime()
+        val previous = lastLiveDrawMs.getAndSet(now)
+        if (previous >= 0) {
+            if (now - previous < 50L) liveUnder50.incrementAndGet()
+            if (now - previous < 100L) liveUnder100.incrementAndGet()
+        }
+        val delay = (now - receivedAt).coerceAtLeast(0L)
+        liveRows.incrementAndGet()
+        liveDelayMs.addAndGet(delay)
+        updateMax(liveMaxMs, delay)
+        if (delay >= 500) liveSlow.incrementAndGet()
+    }
     private val callbackDrops = AtomicLong()
     private val deadlineSamples = AtomicLong()
     private val deadlineMisses = AtomicLong()
@@ -110,6 +134,12 @@ object FramePerformanceDiagnostics {
     fun snapshot() = JSONObject()
         .put("type", "frame_performance")
         .put("samples", frames.get())
+        .put("live_rows_drawn", liveRows.get())
+        .put("live_draw_avg_ms", liveDelayMs.get().toDouble() / liveRows.get().coerceAtLeast(1L))
+        .put("live_draw_max_ms", liveMaxMs.get())
+        .put("live_draw_over_500ms", liveSlow.get())
+        .put("live_draw_gap_under_50ms", liveUnder50.get())
+        .put("live_draw_gap_under_100ms", liveUnder100.get())
         .put("callback_drops", callbackDrops.get())
         .put("deadline_samples", deadlineSamples.get())
         .put("deadline_misses", deadlineMisses.get())

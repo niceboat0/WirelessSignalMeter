@@ -8,6 +8,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +45,8 @@ internal fun BaiduMapView(
     var failed by remember { mutableStateOf(false) }
     val release by rememberUpdatedState(onRelease)
     val owner = LocalLifecycleOwner.current
+    val app = LocalContext.current.applicationContext
+    var sdkReady by remember(app) { mutableStateOf(false) }
 
     fun mapOperation(operation: String, action: () -> Unit) {
         try {
@@ -55,6 +60,22 @@ internal fun BaiduMapView(
         }
     }
 
+    LaunchedEffect(app) {
+        withFrameNanos { }
+        mapOperation("Map SDK initialization failed") {
+            if (!SDKInitializer.isInitialized()) {
+                SDKInitializer.setAgreePrivacy(app, true)
+                SDKInitializer.initialize(app)
+                SDKInitializer.setCoordType(CoordType.BD09LL)
+            }
+            check(SDKInitializer.isInitialized()) { "Map SDK initialization incomplete" }
+        }
+        if (!failed) {
+            withFrameNanos { }
+            sdkReady = true
+        }
+    }
+
     Box(modifier) {
         if (failed) {
             Text(
@@ -63,18 +84,11 @@ internal fun BaiduMapView(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
-        } else {
+        } else if (sdkReady) {
             AndroidView(
                 factory = { context ->
                     FrameLayout(context).apply {
                         mapOperation("Map initialization failed") {
-                            val app = context.applicationContext
-                            if (!SDKInitializer.isInitialized()) {
-                                SDKInitializer.setAgreePrivacy(app, true)
-                                SDKInitializer.initialize(app)
-                                SDKInitializer.setCoordType(CoordType.BD09LL)
-                            }
-                            check(SDKInitializer.isInitialized()) { "Map SDK initialization incomplete" }
                             val created = TextureMapView(context)
                             // Retain partially configured views so onRelease can destroy them too.
                             view = created

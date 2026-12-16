@@ -9,6 +9,24 @@ import java.io.IOException
  * A maintained foreground service keeps the live stream up without opening a recording.
  */
 internal object DiagRecordingPolicy {
+    internal class RecordingOwners {
+        private val sessions = linkedMapOf<String, String>()
+
+        fun register(session: String, task: String) {
+            sessions[session] = task
+            if (sessions.size > 8) sessions.remove(sessions.keys.first())
+        }
+
+        fun resolve(sequence: Long?, session: String, fileTask: String?, observation: String?,
+                    rawTask: Boolean): String? = when {
+            sequence == null -> fileTask ?: observation
+            sequence > 0 && session.isNotEmpty() -> sessions[session]
+            sequence > 0 -> fileTask
+            fileTask != null || rawTask -> null
+            else -> observation
+        }
+    }
+
     enum class Mode { Idle, LiveView, TaskRecording }
 
     fun mode(

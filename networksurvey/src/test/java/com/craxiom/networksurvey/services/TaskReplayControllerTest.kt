@@ -17,6 +17,21 @@ import kotlin.io.path.createTempDirectory
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], application = Application::class)
 class TaskReplayControllerTest {
+    @Test fun replayRecordUsesNormalizedPlaybackTimestamp() {
+        val row = TaskReplayRow(
+            id = 7,
+            time = 5_000,
+            category = "signaling",
+            data = JSONObject().put("type", "rrc").put("t", 99).put("msg", "measurementReport"),
+        )
+
+        val record = row.toReplayRecord(now = 10_000, clockEnd = 6_000)
+
+        assertEquals(5_000L, record.time)
+        assertEquals(5_000L, record.replayTime)
+        assertEquals(9_000L, record.receivedAt)
+    }
+
     @Test fun frameKeepsSignalAndMapOnTheSameHistoricalTime() {
         val directory = createTempDirectory("replay-frame").toFile()
         try {

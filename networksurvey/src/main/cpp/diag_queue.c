@@ -25,7 +25,7 @@ int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len, uint8_t
         return 0;
     }
     memcpy(slot, data, len);
-    q->items[q->head] = (struct diag_q_item){slot, len, sim};
+    q->items[q->head] = (struct diag_q_item){.data = slot, .len = len, .sim = sim};
     q->head = (q->head + 1) % DIAG_Q_ENTRIES;
     q->count++;
     q->stats.pushed++;
@@ -35,7 +35,9 @@ int diag_q_push(struct diag_queue *q, const uint8_t *data, uint16_t len, uint8_t
 
 int diag_q_push_sample(struct diag_queue *queue, uint16_t code, const uint8_t *data, uint16_t len, uint8_t sim) {
     if (!data || !len || sim >= DIAG_SIM_STATES) return 0;
-    if (queue->count >= DIAG_Q_SLOTS - 12 && code != 0xB16C && code != 0xB885 && code != 0xB193) {
+    int short_slot = queue->short_pool && len <= DIAG_Q_SHORT_SIZE && queue->short_count < DIAG_Q_SHORT_SLOTS;
+    if (!short_slot && queue->count - queue->short_count >= DIAG_Q_SLOTS - 12 &&
+        code != 0xB16C && code != 0xB885 && code != 0xB193) {
         queue->stats.shed_samples++;
         queue->stats.dropped++;
         queue->stats.dropped_bytes += len;
@@ -130,6 +132,7 @@ int diag_latest_pop(struct diag_latest_set *s, struct diag_q_item *item) {
         item->data = s->slot[i].bytes;
         item->len = s->slot[i].len;
         item->sim = s->slot[i].sim;
+        item->recording = (struct diag_record_ref){0};
         s->slot[i].occupied = 0;
         s->cursor = (i + 1) % DIAG_LATEST_SLOTS;
         return 1;

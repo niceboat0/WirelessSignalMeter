@@ -4,7 +4,9 @@
 #include <stdint.h>
 
 #define DIAG_RECOVERY_FIRST_MS 8000LL
-#define DIAG_RECOVERY_PROBE_MS 6000LL
+#define DIAG_ROUTER_STARTUP_MS 4000LL
+#define DIAG_STREAM_RETRY_MS 20000LL
+#define DIAG_RECOVERY_PROBE_MS 3000LL
 #define DIAG_RECOVERY_QUIET_MS 12000LL
 #define DIAG_RECOVERY_RETRY_MS 30000LL
 #define DIAG_RECOVERY_MAX_ATTEMPTS 2
@@ -51,8 +53,15 @@ static inline int diag_recovery_due(int64_t silent_ms, int attempts) {
 
 static inline int diag_recovery_after_probe(int64_t silent_ms, int attempts, unsigned long callbacks,
                                             int healthy, int recording) {
+    if (callbacks && attempts == 1) return silent_ms >= DIAG_STREAM_RETRY_MS;
     if (!diag_recovery_due(silent_ms, attempts)) return 0;
     return !callbacks || attempts || recording || !healthy || silent_ms >= DIAG_RECOVERY_QUIET_MS;
+}
+
+static inline int diag_router_startup_due(int64_t silent_ms, int attempts, unsigned long callbacks,
+                                          int use_dev_node, int recording) {
+    return use_dev_node == 0 && !callbacks && !attempts &&
+        silent_ms >= (recording ? DIAG_ROUTER_STARTUP_MS : 3000LL);
 }
 
 static inline int diag_client_rebuild_allowed(int attempt, unsigned long callbacks, int state) {

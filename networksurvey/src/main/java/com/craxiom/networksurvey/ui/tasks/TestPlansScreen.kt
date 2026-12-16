@@ -249,7 +249,12 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                             android.widget.Toast.LENGTH_LONG).show()
                     }
                     starting = false
-                    onOpenTaskMap(startLocation)
+                    val location = startLocation
+                    scope.launch {
+                        withFrameNanos { }
+                        withFrameNanos { }
+                        onOpenTaskMap(location)
+                    }
                 }
             } catch (failure: IllegalArgumentException) { error = failure.message }
             catch (failure: IllegalStateException) { error = failure.message }

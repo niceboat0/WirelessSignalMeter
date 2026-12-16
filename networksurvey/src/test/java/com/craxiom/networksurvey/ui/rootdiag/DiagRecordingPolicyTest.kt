@@ -13,6 +13,20 @@ import kotlin.io.path.createTempDirectory
 
 class DiagRecordingPolicyTest {
     @Test
+    fun rawFramesFollowAdmissionEvenAcrossDelayedDecodeAndSessionChanges() {
+        val owners = DiagRecordingPolicy.RecordingOwners()
+        owners.register("one", "task1")
+        owners.register("two", "task2")
+        assertNull(owners.resolve(0, "", "task1", "task1", true))
+        assertNull(owners.resolve(0, "", null, "task1", true))
+        assertEquals("task1", owners.resolve(15, "one", "task2", "task2", true))
+        assertEquals("task2", owners.resolve(2, "two", null, null, false))
+        assertNull(owners.resolve(1, "unknown", "task2", null, true))
+        assertEquals("csv", owners.resolve(0, "", null, "csv", false))
+        assertEquals("legacy", owners.resolve(null, "", "legacy", null, true))
+    }
+
+    @Test
     fun automaticQmdlRequiresCurrentOptedInTask() {
         val mode = DiagRecordingPolicy.Mode.TaskRecording
         val task = SurveyTask("a", "test", 1)

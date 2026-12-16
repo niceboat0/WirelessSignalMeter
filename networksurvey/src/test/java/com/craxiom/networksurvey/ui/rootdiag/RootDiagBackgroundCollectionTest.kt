@@ -37,6 +37,47 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30, 34], application = Application::class)
 class RootDiagBackgroundCollectionTest {
+    @Test
+    fun gapUsesCallbackBoundaryAndSameSubscriptionOnly() {
+        val tracker = DciGapTracker()
+        fun add(name: String, time: Long, sim: Int = 1, epoch: Int = 3) =
+            tracker.onRrc(JSONObject().put("msg", name).put("callback_mono_ms", time)
+                .put("sim", sim).put("subscription_epoch", epoch))
+        add("rrcRelease", 999)
+        add("Paging", 1000)
+        add("rrcSetupComplete", 1000, sim = 2)
+        add("rrcResumeComplete", 1000, epoch = 2)
+        add("rrcResumeComplete", 6000)
+        fun gap(phase: String, sim: Int) = JSONObject().put("phase", phase)
+            .put("diagnostic_sim", sim).put("subscription_epoch", 3)
+            .put("dci_last_log_mono_ms", if (phase == "quiet") 1000 else 6010)
+            .put("dci_resume_mono_ms", 6000).put("dci_log_last_gap_ms", 5000)
+            .also(tracker::annotate)
+        for (phase in listOf("quiet", "resumed", "resumed_then_quiet")) {
+            val result = gap(phase, 1)
+            assertEquals(1000L, result.getLong("gap_start_mono_ms"))
+            assertEquals("rrcRelease", result.getString("rrc_before_gap"))
+            assertEquals(1L, result.getLong("rrc_before_gap_age_ms"))
+            assertEquals(0L, gap(phase, 2).getLong("rrc_before_gap_age_ms"))
+            assertFalse(gap(phase, -1).has("rrc_before_gap"))
+        }
+    }
+
+    @Test
+    fun dciGapTransitionsSurviveSamplingBetweenHeartbeats() {
+        val tracker = DciGapTracker()
+        fun sample(age: Int, gaps: Int) = tracker.observe(JSONObject()
+            .put("dci_log_age_ms", age).put("dci_log_gaps_2s", gaps))
+        assertEquals(null, sample(-1, 0))
+        assertEquals(null, sample(1243, 0))
+        assertEquals("quiet", sample(2244, 0))
+        assertEquals(null, sample(9254, 0))
+        assertEquals("resumed", sample(315, 1))
+        assertEquals(null, sample(349, 1))
+        assertEquals("resumed", sample(200, 2))
+        assertEquals("resumed_then_quiet", sample(2200, 3))
+    }
+
     private val dispatcher = StandardTestDispatcher()
     private val models = ViewModelStore()
     private val collectors = mutableListOf<FakeCollectorProcess>()
@@ -52,7 +93,9 @@ class RootDiagBackgroundCollectionTest {
             field.set(null, null)
         }
         SimSelection.init(app)
-        SimSelection.set(app, 0, null, 0, "")
+        // The fake collector represents a known single active SIM. Individual
+        // topology tests override this, including missing phone permissions.
+        SimSelection.set(app, 0, null, 1, "")
         SimSelection.updateBindings(null)
         RootDiagPrefs.store(app).edit().clear().putBoolean("background_collection", false).commit()
         RootDiagCollectorService.stop(app)
@@ -114,6 +157,22 @@ class RootDiagBackgroundCollectionTest {
     }
 
     @Test
+    fun unknownSimTopologyRejectsRecordingWithoutSendingAnUnfilteredStart() {
+        SimSelection.set(app, 0, null, 0, "")
+        SurveyTaskStore.get(app).start("unknown data card", needLog = false)
+        val model = model()
+        model.enterForeground()
+        advance(600)
+        val process = collectors.single()
+        model.startQmdl()
+        advance(6_000)
+        assertEquals(QmdlPhase.Idle, model.qmdl.value.phase)
+        assertTrue(model.qmdl.value.primarySimUnavailable)
+        assertTrue(process.commands.isEmpty())
+        assertFalse(File(app.noBackupFilesDir, "qmdl/active.session").exists())
+    }
+
+    @Test
     fun liveSubscriberReceivesSignalsBeforeTheMeasurementTickAndClearDropsPendingRows() {
         val model = model()
         model.enterForeground()
@@ -130,11 +189,45 @@ class RootDiagBackgroundCollectionTest {
             var remaining = livePrefixSize(rows, null)
             assertEquals(35, remaining)
             for (index in 0 until 35) {
-                remaining = nextLivePrefixSize(rows, remaining, rows.last().receivedAt + index * 8L)
+                remaining--
                 assertEquals(index, rows[remaining].data.getInt("index"))
                 assertEquals(remaining, livePrefixSize(rows, rows[remaining].id))
             }
-            assertEquals(0, nextLivePrefixSize(rows, rows.size, rows.first().receivedAt + 400))
+            val first = DiagRecord(1, 1000, JSONObject().put("t", 1000))
+            val next = DiagRecord(2, 1000, JSONObject().put("t", 1482))
+            assertEquals(482L, liveRowDelayMs(first, next, 0, 0))
+            assertEquals(402L, liveRowDelayMs(first, next, 80, 0))
+            assertEquals(0L, liveRowDelayMs(first, next, 500, 0))
+            assertEquals(55L, liveRowDelayMs(first, first, 0, 0))
+            assertEquals(482L, liveRowDelayMs(first, next, 0, 0))
+            assertEquals(482L, liveRowDelayMs(first, next, 0, 450))
+            assertEquals(482L, liveRowDelayMs(first, next, 0, 1500))
+            assertEquals(482L, liveRowDelayMs(first, next, 0, 3000))
+            // Paging at 01.560, 02.520 and 02.840 arrived in one callback at 03.070.
+            val paging = listOf(1560L, 2520L, 2840L).mapIndexed { i, t ->
+                DiagRecord(i.toLong(), 3070L, JSONObject().put("t", t))
+            }
+            assertEquals(960L, liveRowDelayMs(paging[0], paging[1], 0, 0))
+            assertEquals(320L, liveRowDelayMs(paging[1], paging[2], 0, 0))
+            assertEquals(0L, liveRowDelayMs(paging[1], paging[2], 960, 960))
+            fun mr(id: Long, t: Long, sim: Int = 1) = DiagRecord(id, 1000, JSONObject()
+                .put("type", "rrc").put("msg", "measurementReport").put("modem_time_ms", t)
+                .put("sim", sim).put("rat", "NR").put("pci", 73).put("arfcn", 428910))
+            val start = mr(2, 1039)
+            val reports = listOf(mr(6, 1041, 2), mr(5, 1041), mr(4, 1040), mr(3, 1040), start, mr(1, 1000))
+            assertEquals(1L, liveGroupEnd(reports, reports.last()))
+            assertEquals(2L, liveGroupEnd(listOf(start), start))
+            assertEquals(5L, liveGroupEnd(reports, start))
+            assertEquals(39L, liveRowDelayMs(reports.last(), start, 0, 100))
+            assertEquals(90L, liveRowDelayMs(null, start, 0, 0))
+            fun latePaging(time: Long, lag: Long) = DiagRecord(time, 5000L, JSONObject()
+                .put("t", time).put("modem_time_ms", time - 649).put("callback_time_ms", time + lag))
+            val before = latePaging(2000, 1000)
+            assertEquals(320L, liveRowDelayMs(before, latePaging(2320, 399), 0, 0))
+            assertEquals(320L, liveRowDelayMs(before, latePaging(2320, 400), 0, 0))
+            assertEquals(640L, liveRowDelayMs(before, latePaging(2640, 6000), 0, 6000))
+            assertEquals(1L, liveRowDelayMs(before, latePaging(2001, 6000), 0, 6000))
+            assertEquals(660L, liveRowDelayMs(before, latePaging(2960, 6000), 300, 0))
             assertEquals(0, livePrefixSize(rows, -1L))
             model.clearSignaling()
             advance(80)

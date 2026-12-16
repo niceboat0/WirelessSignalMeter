@@ -14,7 +14,7 @@ function Block([string]$Start, [string]$End) {
 }
 $blocks = @(
     (Block 'static atomic_int g_qmdl_active' 'static void qmdl_status_locked('),
-    (Block 'static void qmdl_submit_sim(' '/* Log a representative failure'),
+    (Block 'static struct diag_record_ref qmdl_submit_sim(' '/* Log a representative failure'),
     (Block 'static int recording_open(' 'int main(')
 ) -join "`n"
 [IO.File]::WriteAllText((Join-Path $target 'recording_thread_under_test.inc'), $blocks)
@@ -30,6 +30,7 @@ foreach ($name in 'kernel32', 'msvcrt') {
     if ($LASTEXITCODE) { throw "Unable to generate $name imports" }
 }
 $obj = Join-Path $target 'recording_thread_windows_test.obj'
+[IO.File]::WriteAllText((Join-Path $target 'string.h'), "#include <stddef.h>`nvoid *memcpy(void *, const void *, size_t);`n")
 $dll = Join-Path $target 'recording_thread_windows_test.dll'
 & "$bin/clang.exe" --target=x86_64-pc-windows-msvc -std=c11 -O2 -ffreestanding -fno-stack-protector -fno-builtin -mno-stack-arg-probe -I $target -c (Join-Path $PSScriptRoot 'recording_thread_windows_test.c') -o $obj
 if ($LASTEXITCODE) { throw 'Recording worker compilation failed' }
@@ -101,11 +102,14 @@ try {
     Write-Output 'PASS production recording worker: real threads/files, four volumes, complete ordered records, one live session'
 
     $second = Prepare-Session
+    [IO.File]::WriteAllBytes((Join-Path $second 'recording-policy.bin'), [byte[]]::new(16))
     [RecordingThreadTest]::record_start((Join-Path $run 'active.dlf').Replace('\', '/'))
     Wait-Value 0 2
     [RecordingThreadTest]::record_hold_sync(1)
     $timer = [Diagnostics.Stopwatch]::StartNew()
     [RecordingThreadTest]::record_emit(400)
+    if ([RecordingThreadTest]::record_value(6) -ne 0) { throw 'Lost startup burst' }
+    [RecordingThreadTest]::record_emit(3200)
     if ([RecordingThreadTest]::record_value(8) -ne 1 -or [RecordingThreadTest]::record_value(1) -ne 0) {
         throw 'A transient queue overflow stopped the recording'
     }
@@ -117,7 +121,7 @@ try {
     Wait-Value 0 3
     Wait-Value 5 0
     if ([RecordingThreadTest]::record_value(1) -ne 0 -or [RecordingThreadTest]::record_value(6) -lt 1 -or
-        [RecordingThreadTest]::record_value(7) -ne 256) { throw 'Overflow was hidden or queue capacity changed' }
+        [RecordingThreadTest]::record_value(7) -ne 2048) { throw 'Overflow was hidden or queue capacity changed' }
     $written = (Get-ChildItem -LiteralPath $second -Filter '*.dlf' | Measure-Object Length -Sum).Sum
     if ($written -ne [RecordingThreadTest]::record_value(2)) { throw 'Final byte counters differ from files' }
     Write-Output 'PASS production recording worker: stalled fsync, bounded queue, prompt stop, drain before final ACK, observable overflow'

@@ -55,7 +55,8 @@ static void pthread_cond_wait(int *condition, int *lock) {
     (void)condition; (void)lock; g_stop = 1;
 }
 
-static void handle_record(const uint8_t *record, int size, int sim) {
+static void handle_record(const uint8_t *record, int size, int sim, struct diag_record_ref recording) {
+    (void)recording;
     g_cur_sim = diag_sim_state(sim);
     uint16_t code = rd16(record + 2);
     clock_ms = (int64_t)rd64(record + 4);

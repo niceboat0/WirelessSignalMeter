@@ -336,7 +336,7 @@ foreach ($padding in 7500, 8100) {
 }
 Write-Output 'PASS B8D8 status: 45-row diagnostics, bounded partial tables and a nearly-full status all remain valid JSON below 8 KiB'
 
-$live = Block 'static void on_log(unsigned char *ptr, int len) {' 'static void on_event('
+$live = Block 'static int feed_logs(' 'static unsigned long diag_activity('
 [IO.File]::WriteAllText((Join-Path $target 'diag_live_under_test.inc'), $live)
 $queueSource = Get-Content -LiteralPath (Join-Path $repo 'networksurvey/src/main/cpp/diag_queue.c') -Raw
 $priorityAt = $queueSource.IndexOf('int diag_code_priority(', [StringComparison]::Ordinal)
@@ -357,7 +357,7 @@ $obj = Join-Path $target 'qmdl_stop_test.obj'
 $dll = Join-Path $target 'qmdl_stop_test.dll'
 & "$bin/clang.exe" --target=x86_64-pc-windows-msvc -ffreestanding -fno-stack-protector -fno-builtin -c -I $target (Join-Path $PSScriptRoot 'qmdl_stop_test.c') -o $obj
 if ($LASTEXITCODE) { throw 'QMDL stop host compilation failed' }
-& "$bin/ld.lld.exe" -flavor link /dll /noentry /nodefaultlib "/out:$dll" $obj
+& "$bin/ld.lld.exe" -flavor link /dll /noentry /nodefaultlib "/out:$dll" $obj $lib
 if ($LASTEXITCODE) { throw 'QMDL stop host linking failed' }
 Add-Type -TypeDefinition @"
 using System.Runtime.InteropServices;
