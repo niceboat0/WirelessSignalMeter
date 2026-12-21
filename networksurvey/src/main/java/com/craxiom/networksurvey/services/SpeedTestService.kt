@@ -178,8 +178,13 @@ class SpeedTestService : Service() {
         val power = getSystemService(PowerManager::class.java) ?: return
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:speed-test").apply {
             setReferenceCounted(false)
-            // 20 repeats × (300 s + 120 s interval) plus slack; released as soon as the run ends.
-            acquire(3 * 60 * 60 * 1_000L)
+            // Cover the requested duration and repeats, including connection/cleanup slack.
+            // Android's dataSync quota still applies and is handled by onTimeout.
+            val request = executionState.value.request
+            val seconds = request?.seconds ?: 180
+            val repeats = request?.repeats ?: 1
+            val interval = request?.intervalSeconds ?: 0
+            acquire((repeats * (seconds.toLong() + 360L) + (repeats - 1) * interval.toLong() + 60L) * 1_000L)
         }
     }
 
@@ -206,10 +211,10 @@ class SpeedTestService : Service() {
 
         override suspend fun transfer(request: SpeedRunRequest, report: (SpeedSample) -> Unit): SpeedResult =
             SpeedTransport(request.server).use { client ->
-                if (!request.upload) client.download(requireNotNull(request.seconds), request.streams, report)
-                else if (request.timed) client.uploadFor(requireNotNull(request.seconds),
+                if (!request.upload) client.download(requireNotNull(request.seconds), request.ignoreSeconds, request.streams, report)
+                else if (request.timed) client.uploadFor(requireNotNull(request.seconds), request.ignoreSeconds,
                     requireNotNull(request.uploadMegabytes) * 1_000_000L, request.streams, report)
-                else client.upload(requireNotNull(request.uploadMegabytes) * 1_000_000L, request.streams, report)
+                else client.upload(requireNotNull(request.uploadMegabytes) * 1_000_000L, request.ignoreSeconds, request.streams, report)
             }
 
         override suspend fun save(request: SpeedRunRequest, index: Int, reading: SpeedResult) {
@@ -220,14 +225,14 @@ class SpeedTestService : Service() {
                     serverType = request.server.protocol.name
                     serverUrl = request.server.endpoint(request.upload).substringBefore('?')
                     if (request.upload) uploadSpeed = reading.average else downloadSpeed = reading.average
-                    dataSize = reading.bytes
+                    dataSize = reading.totalBytes
                     duration = reading.seconds.roundToInt().coerceAtLeast(1)
                     isContinuous = request.repeats > 1
                 })
             }
             event("speed_result", "测速完成（第 $index 次）",
                 "${if (request.upload) "上传" else "下载"} · ${formatRate(reading.average)} · " +
-                    "${formatTraffic(reading.bytes)} · 默认网络路由")
+                    "${formatTraffic(reading.totalBytes)} · 忽略 ${request.ignoreSeconds} 秒 · 默认网络路由")
         }
 
         override suspend fun event(kind: String, title: String, detail: String) {

@@ -1,5 +1,6 @@
 package com.craxiom.networksurvey.ui.cellular.baidumap
 
+import com.craxiom.networksurvey.ui.common.SelectionChip
 import android.Manifest
 import android.content.ComponentName
 import android.content.Context
@@ -53,7 +54,6 @@ import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -493,7 +493,7 @@ fun BaiduTowerMapScreen(
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 listOf("全部", "4G", "5G").forEach { filter ->
-                    FilterChip(
+                    SelectionChip(
                         selected = netFilter == filter,
                         onClick = {
                             netFilter = filter
@@ -945,10 +945,10 @@ private fun MapLayerSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = labels, onClick = onToggleLabels, label = { Text("扇区名称") })
-                FilterChip(selected = points, onClick = onTogglePoints, label = { Text("打点") })
-                FilterChip(selected = link, onClick = onToggleLink, label = { Text("小区连线") })
-                FilterChip(selected = satellite, onClick = onToggleSatellite, label = { Text("卫星图") })
+                SelectionChip(selected = labels, onClick = onToggleLabels, label = { Text("扇区名称") })
+                SelectionChip(selected = points, onClick = onTogglePoints, label = { Text("打点") })
+                SelectionChip(selected = link, onClick = onToggleLink, label = { Text("小区连线") })
+                SelectionChip(selected = satellite, onClick = onToggleSatellite, label = { Text("卫星图") })
             }
             if (link) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -966,7 +966,7 @@ private fun MapLayerSheet(
             Text("打点指标", style = MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("RSRP", "SINR").forEach { item ->
-                    FilterChip(selected = metric == item, onClick = { onMetric(item) }, label = { Text(item) })
+                    SelectionChip(selected = metric == item, onClick = { onMetric(item) }, label = { Text(item) })
                 }
             }
             val sinr = metric == "SINR"

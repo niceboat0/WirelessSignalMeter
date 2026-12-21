@@ -33,7 +33,6 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToLong
 
@@ -61,6 +60,24 @@ private val IP_LITERAL = Regex("^[0-9.]+$|:")
 
 /** True for `1.2.3.4` or an IPv6 literal (bracketed or bare); the family switch is ignored for these. */
 internal fun isIpLiteral(host: String) = IP_LITERAL.containsMatchIn(host.removePrefix("[").removeSuffix("]"))
+
+// Clipboard line endings are not part of FTP USER/PASS. Never trim real spaces
+// or join multiple lines; saved profiles and test plans use this same boundary.
+internal fun ftpCredential(value: String, field: String): String {
+    val clean = value.trim('\r', '\n')
+    val issue = when {
+        value.isNotEmpty() && clean.isEmpty() -> "只有换行符"
+        '\u0000' in clean -> "含空字符（NUL）"
+        '\r' in clean || '\n' in clean -> "中间含换行符"
+        else -> null
+    }
+    if (issue != null) {
+        timber.log.Timber.w("FTP %s校验失败：%s", field, issue)
+        throw IllegalArgumentException("FTP $field$issue，请重新输入")
+    }
+    if (clean != value) timber.log.Timber.i("FTP %s已去除首尾换行符", field)
+    return clean
+}
 
 internal data class SpeedServer(
     val protocol: SpeedProtocol,
@@ -130,7 +147,7 @@ internal data class SpeedServer(
 internal const val DEFAULT_SPEED_TIMEOUT_SECONDS = 60
 /** Download and timed-upload length (#85: fast 5G links finished too quickly at 60 s max). */
 internal const val MIN_SPEED_SECONDS = 3
-internal const val MAX_SPEED_SECONDS = 300
+internal const val MAX_SPEED_SECONDS = 9999
 
 /** Upper bound on parallel speed test connections (#112). */
 internal const val MAX_SPEED_STREAMS = 60
@@ -200,14 +217,17 @@ internal fun ftpEntry(directory: String, name: String, isDirectory: Boolean, isS
 internal fun sortEntries(entries: List<SpeedEntry>): List<SpeedEntry> =
     entries.sortedWith(compareByDescending<SpeedEntry> { it.directory || it.link }.thenBy { it.name.lowercase() })
 internal data class SpeedSample(val bytes: Long, val bitsPerSecond: Long)
-internal data class SpeedResult(val bytes: Long, val seconds: Double, val peak: Long) {
+internal data class SpeedResult(val bytes: Long, val seconds: Double, val peak: Long, val totalBytes: Long = bytes) {
     val average get() = speedRate(bytes, seconds)
 }
 
-private fun speedRate(bytes: Long, seconds: Double) =
+internal fun speedRate(bytes: Long, seconds: Double) =
     (bytes.toDouble() * 8.0 / seconds.coerceAtLeast(0.001)).roundToLong()
 
 private const val BUFFER_SIZE = 64 * 1024
+/** Avoid shared-cache hits for ordinary file URLs without altering signed/query URLs. */
+internal fun cacheBypassDownloadUrl(url: HttpUrl, token: String): HttpUrl =
+    if (url.encodedQuery == null) url.newBuilder().addQueryParameter("wsm_speed_run", token).build() else url
 private val redirects = setOf(301, 302, 303, 307, 308)
 private val binary = "application/octet-stream".toMediaType()
 private val propfind = """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"""
@@ -309,9 +329,8 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
         sockets.add(disconnect)
         try {
             checkOpen()
-            require(listOf(server.user, server.password).none { value ->
-                value.any { it == '\r' || it == '\n' || it == '\u0000' }
-            }) { "FTP 凭据含有无效字符" }
+            val user = ftpCredential(server.user, "用户名")
+            val password = ftpCredential(server.password, "密码")
             ftp.connectTimeout = timeout * 1_000
             ftp.defaultTimeout = timeout * 1_000
             ftp.setDataTimeout(Duration.ofSeconds(timeout.toLong()))
@@ -324,8 +343,8 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
             checkOpen()
             ftp.soTimeout = timeout * 1_000
             if (!FTPReply.isPositiveCompletion(ftp.replyCode) ||
-                !ftp.login(server.user.ifEmpty { "anonymous" }, server.password.ifEmpty {
-                    if (server.user.isEmpty()) "anonymous@" else ""
+                !ftp.login(user.ifEmpty { "anonymous" }, password.ifEmpty {
+                    if (user.isEmpty()) "anonymous@" else ""
                 })) throw IOException("FTP 登录失败（${ftp.replyCode}）")
             if (server.passive) ftp.enterLocalPassiveMode() else ftp.enterLocalActiveMode()
             if (!ftp.setFileType(FTP.BINARY_FILE_TYPE)) throw IOException("FTP 服务器拒绝二进制模式")
@@ -423,10 +442,18 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
     }
 
     suspend fun download(seconds: Int, streams: Int, report: (SpeedSample) -> Unit): SpeedResult =
-        measure(streams, seconds, report) { _, running, count ->
-            val target = server.endpoint(false)
+        download(seconds, 0, streams, report)
+
+    suspend fun download(seconds: Int, ignoreSeconds: Int, streams: Int, report: (SpeedSample) -> Unit): SpeedResult =
+        measure(streams, seconds, ignoreSeconds, report) { _, running, count ->
+            val baseUrl = server.endpoint(false).takeIf { server.protocol != SpeedProtocol.FTP }
+                ?.toHttpUrlOrNull() ?: if (server.protocol == SpeedProtocol.FTP) null
+                else throw IOException("HTTP(S) 下载地址无效")
             val buffer = ByteArray(BUFFER_SIZE)
             while (running.get()) {
+                val target = if (server.protocol in setOf(SpeedProtocol.HTTP, SpeedProtocol.WebDAV)) {
+                    cacheBypassDownloadUrl(requireNotNull(baseUrl), UUID.randomUUID().toString()).toString()
+                } else server.endpoint(false)
                 var received = false
                 fun consume(source: InputStream) {
                     while (running.get()) {
@@ -442,7 +469,10 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
                         ?: throw IOException("FTP 下载失败（${it.replyCode}）")
                     stream(input, ::consume)
                     if (running.get() && !it.completePendingCommand()) throw IOException("FTP 下载未确认（${it.replyCode}）")
-                } else read(requireNotNull(target.toHttpUrlOrNull())) { response, _ ->
+                } else read(requireNotNull(target.toHttpUrlOrNull()), build = {
+                    header("Cache-Control", "no-cache, no-store, max-age=0")
+                    header("Pragma", "no-cache")
+                }) { response, _ ->
                     response.file()
                     requireNotNull(response.body).byteStream().use(::consume)
                 }
@@ -451,7 +481,10 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
         }
 
     suspend fun upload(bytes: Long, streams: Int, report: (SpeedSample) -> Unit): SpeedResult =
-        measure(streams, null, report) { index, running, count ->
+        upload(bytes, 0, streams, report)
+
+    suspend fun upload(bytes: Long, ignoreSeconds: Int, streams: Int, report: (SpeedSample) -> Unit): SpeedResult =
+        measure(streams, null, ignoreSeconds, report) { index, running, count ->
             val size = bytes / streams + if (index < bytes % streams) 1 else 0
             uploadFiles(index, size, abortOnStop = true, running, count) { false }
         }
@@ -462,7 +495,10 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
      * and deleted (not counted) so nothing is left on the server.
      */
     suspend fun uploadFor(seconds: Int, segmentBytes: Long, streams: Int, report: (SpeedSample) -> Unit): SpeedResult =
-        measure(streams, seconds, report, drain = true) { index, running, count ->
+        uploadFor(seconds, 0, segmentBytes, streams, report)
+
+    suspend fun uploadFor(seconds: Int, ignoreSeconds: Int, segmentBytes: Long, streams: Int, report: (SpeedSample) -> Unit): SpeedResult =
+        measure(streams, seconds, ignoreSeconds, report, drain = true) { index, running, count ->
             uploadFiles(index, segmentBytes.coerceAtLeast(BUFFER_SIZE.toLong()), abortOnStop = false, running, count) {
                 running.get()
             }
@@ -522,12 +558,11 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
     }
 
     private suspend fun measure(
-        streams: Int, seconds: Int?, report: (SpeedSample) -> Unit, drain: Boolean = false,
+        streams: Int, seconds: Int?, ignoreSeconds: Int = 0, report: (SpeedSample) -> Unit, drain: Boolean = false,
         transfer: (Int, AtomicBoolean, (Int) -> Unit) -> Unit,
     ): SpeedResult = coroutineScope {
-        val bytes = AtomicLong()
-        val firstByte = AtomicLong()
-        val lastByte = AtomicLong()
+        require(ignoreSeconds >= 0 && (seconds == null || ignoreSeconds < seconds)) { "忽略秒数必须小于测速秒数" }
+        val measurement = SpeedMeasurement(ignoreSeconds, seconds)
         val running = AtomicBoolean(true)
         val error = AtomicReference<Exception?>()
         val started = System.nanoTime()
@@ -539,9 +574,7 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
                 try {
                     transfer(index, running) { size ->
                         val now = System.nanoTime()
-                        firstByte.compareAndSet(0, now)
-                        lastByte.accumulateAndGet(now, ::maxOf)
-                        bytes.addAndGet(size.toLong())
+                        measurement.add(size, now)
                     }
                 } catch (failure: Exception) {
                     if (running.get()) error.compareAndSet(null, failure)
@@ -556,16 +589,20 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
             while (true) {
                 delay(300)
                 val now = System.nanoTime()
-                val count = bytes.get()
-                val recent = speedRate(count - previousBytes, (now - previousTime) / 1e9)
+                val snapshot = measurement.snapshot()
+                val start = snapshot.measurementStart
+                val sampleEnd = if (seconds != null && snapshot.first != null)
+                    minOf(now, snapshot.first + seconds * 1_000_000_000L) else now
+                val recent = if (start != null && sampleEnd > maxOf(previousTime, start))
+                    speedRate(snapshot.measuredBytes - previousBytes, (sampleEnd - maxOf(previousTime, start)) / 1e9) else 0L
                 peak = maxOf(peak, recent)
-                if (count > 0) report(SpeedSample(count, recent))
+                if (snapshot.totalBytes > 0) report(SpeedSample(snapshot.totalBytes, recent))
                 previousTime = now
-                previousBytes = count
+                previousBytes = snapshot.measuredBytes
                 if (tasks.all { it.isCompleted }) break
-                if (seconds != null && firstByte.get() > 0 && (now - firstByte.get()) / 1e9 >= seconds) break
+                if (seconds != null && snapshot.first != null && (now - snapshot.first) / 1e9 >= seconds) break
                 if ((seconds == null && error.get() != null) ||
-                    (firstByte.get() == 0L && (now - started) / 1e9 >= firstByteDeadlineSeconds(timeout)) ||
+                    (snapshot.first == null && (now - started) / 1e9 >= firstByteDeadlineSeconds(timeout)) ||
                     (now - started) / 1e9 >= runDeadlineSeconds(timeout, seconds ?: 0)) {
                     throw error.get() ?: IOException("测速超时")
                 }
@@ -581,15 +618,13 @@ internal class SpeedTransport(private val server: SpeedServer) : Closeable {
             withContext(Dispatchers.IO + NonCancellable) { close() }
         }
         tasks.awaitAll()
-        val count = bytes.get()
+        val snapshot = measurement.snapshot()
         error.get()?.let { throw it }
-        if (count == 0L) throw IOException("未收到有效的测速数据")
-        val end = if (seconds != null && (finishedAt - firstByte.get()) / 1e9 >= seconds) {
-            firstByte.get() + seconds * 1_000_000_000L
-        } else lastByte.get()
-        val duration = (end - firstByte.get()) / 1e9
-        val rate = speedRate(count, duration.coerceAtLeast(0.3))
-        SpeedResult(count, duration.coerceAtLeast(0.3), maxOf(peak, rate))
+        val first = snapshot.first ?: throw IOException("未收到有效的测速数据")
+        val end = if (seconds != null && (finishedAt - first) / 1e9 >= seconds) {
+            first + seconds * 1_000_000_000L
+        } else snapshot.last ?: first
+        snapshot.result(end, peak)
     }
 }
 

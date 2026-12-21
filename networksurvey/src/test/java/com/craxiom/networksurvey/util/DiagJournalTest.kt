@@ -1,6 +1,8 @@
 package com.craxiom.networksurvey.util
 
+import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DiagJournalTest {
@@ -16,6 +18,16 @@ class DiagJournalTest {
             """{"type":"test_plan","task_id":"new"}""",
         ), "current", ids)
         assertEquals(listOf("recorded", "new"), ids.toList())
+    }
+
+    @Test
+    fun wrapsMalformedJsonAsValidDiagnosticRow() {
+        val malformed = """{\"type\":\"event\",\"display_msg\":\"bad\"quote\"}"""
+        val output = DiagJournal.filterExportLines(listOf(malformed), "clock").single()
+        val row = JsonParser.parseString(output).asJsonObject
+        assertEquals("journal_invalid_json", row.get("type").asString)
+        assertEquals(malformed, row.get("source_line").asString)
+        assertTrue(row.get("source_line_truncated").asBoolean.not())
     }
 
     @Test
@@ -48,7 +60,7 @@ class DiagJournalTest {
                 """{"type":"ims_provider","name":"android_telephony","clock_id":"$current"}""",
                 """{"type":"sim_measurement_status","sim":2,"clock_id":"$current"}""",
                 """{"type":"session_start","clock_id":"$current","t":2000}""",
-                "not-json-line",
+                """{"type":"journal_invalid_json","reason":"source_line_not_valid_json","source_line":"not-json-line","source_line_truncated":false}""",
             ),
             filtered,
         )

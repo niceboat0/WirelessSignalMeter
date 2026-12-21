@@ -25,6 +25,7 @@ internal data class SpeedRunRequest(
     val streams: Int,
     val repeats: Int,
     val intervalSeconds: Int,
+    val ignoreSeconds: Int = 0,
 )
 
 internal data class SpeedRunState(

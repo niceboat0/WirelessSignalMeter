@@ -89,6 +89,7 @@ internal sealed interface UsbDiagSwitch {
  */
 internal class UsbDiagPortController(
     private val executor: RootScriptExecutor = ProcessRootScriptExecutor(),
+    private val xiaomi14: Boolean = false,
 ) {
     /** Null when `su` could not be started at all. */
     suspend fun probe(): UsbDiagProbe? =
@@ -100,6 +101,20 @@ internal class UsbDiagPortController(
      * put back so a half-applied gadget does not leave the phone without adb.
      */
     suspend fun enable(restoreConfig: String, restorePersistConfig: String? = null): UsbDiagSwitch {
+        if (xiaomi14) {
+            val restore = UsbDiagPort.restoreTarget(restoreConfig, restorePersistConfig)
+            val output = executor.run(UsbDiagPort.xiaomiSwitch(restore), 55_000L) ?: return UsbDiagSwitch.NoRoot
+            val probe = UsbDiagPort.parse(output.text)
+            if (deniedRoot(output, probe)) return UsbDiagSwitch.NoRoot
+            if (output.exitCode == 0 && UsbDiagPort.enableApplied(probe)) {
+                return UsbDiagSwitch.Applied(probe.state, probe)
+            }
+            if (output.exitCode != 2) {
+                val restored = executor.run(UsbDiagPort.switchScript(restore, false), UsbDiagPort.SWITCH_TIMEOUT_MS)
+                return UsbDiagSwitch.NotApplied(restored?.let { UsbDiagPort.parse(it.text) })
+            }
+            return UsbDiagSwitch.NotApplied(probe)
+        }
         var last: UsbDiagProbe? = null
         for (candidate in UsbDiagPort.enableCandidates) {
             val output = executor.run(UsbDiagPort.switchScript(candidate, enable = true, persistTarget = candidate), UsbDiagPort.SWITCH_TIMEOUT_MS)
@@ -116,7 +131,7 @@ internal class UsbDiagPortController(
 
     suspend fun disable(restoreConfig: String, restorePersistConfig: String? = null): UsbDiagSwitch {
         val target = UsbDiagPort.restoreTarget(restoreConfig, null)
-        val output = executor.run(UsbDiagPort.switchScript(target, enable = false, persistTarget = restorePersistConfig ?: target), UsbDiagPort.SWITCH_TIMEOUT_MS)
+        val output = executor.run(UsbDiagPort.switchScript(target, enable = false, persistTarget = if (xiaomi14) null else restorePersistConfig ?: target), UsbDiagPort.SWITCH_TIMEOUT_MS)
             ?: return UsbDiagSwitch.NoRoot
         val probe = UsbDiagPort.parse(output.text)
         if (deniedRoot(output, probe)) return UsbDiagSwitch.NoRoot

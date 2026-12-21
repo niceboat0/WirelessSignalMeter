@@ -123,6 +123,40 @@ class UsbDiagPortTest {
     }
 
     @Test
+    fun xiaomi14UsesOneSessionAndTemporaryConfig() = runBlocking<Unit> {
+        assertTrue(UsbDiagPort.isXiaomi14("Xiaomi", "houji"))
+        assertFalse(UsbDiagPort.isXiaomi14("Xiaomi", "fuxi"))
+        assertFalse(UsbDiagPort.isXiaomi14("other", "houji"))
+        val config = UsbDiagPort.XIAOMI_CONFIG
+        val fake = FakeExecutor(listOf(RootScriptOutput(0, report(config, config)),
+            RootScriptOutput(0, report("mtp,adb", "mtp,adb"))))
+        val controller = UsbDiagPortController(fake, true)
+        assertTrue(controller.enable("mtp,adb") is UsbDiagSwitch.Applied)
+        val script = fake.scripts.single()
+        assertTrue(script.contains("for target in $config ${UsbDiagPort.PRIMARY_CONFIG} diag,adb"))
+        assertTrue(script.contains("-ge 5"))
+        assertTrue(script.contains("setprop sys.usb.config 'mtp,adb'"))
+        assertTrue(controller.disable("mtp,adb") is UsbDiagSwitch.Applied)
+        assertTrue(fake.scripts.none { it.contains("setprop persist.") })
+    }
+
+    @Test
+    fun xiaomiTransientBindingIsNotSuccess() = runBlocking<Unit> {
+        val stale = report("diag,adb", "mtp,adb")
+        assertFalse(UsbDiagPort.parse(stale).diagActive)
+        val fake = FakeExecutor(listOf(RootScriptOutput(2, stale)))
+        assertTrue(UsbDiagPortController(fake, true).enable("adb") is UsbDiagSwitch.NotApplied)
+        assertEquals(1, fake.scripts.size)
+    }
+
+    @Test
+    fun xiaomiTimeoutAttemptsRestore() = runBlocking<Unit> {
+        val fake = FakeExecutor(listOf(RootScriptOutput(null, ""), RootScriptOutput(0, report("adb", "adb"))))
+        assertTrue(UsbDiagPortController(fake, true).enable("adb") is UsbDiagSwitch.NotApplied)
+        assertTrue(fake.scripts.last().contains("setprop sys.usb.config 'adb'"))
+    }
+
+    @Test
     fun enableUsesPrimaryConfigWhenItBinds() = runBlocking<Unit> {
         val fake = FakeExecutor(listOf(RootScriptOutput(0, report(UsbDiagPort.PRIMARY_CONFIG, UsbDiagPort.PRIMARY_CONFIG))))
         val result = UsbDiagPortController(fake).enable("mtp,adb")

@@ -275,15 +275,29 @@ static struct diag_record_ref g_decoding_record;
 static void handle_record(const uint8_t *rec, int len, int sim, struct diag_record_ref recording);
 static unsigned long g_output_slow_writes;
 static int64_t g_output_write_ms, g_output_write_max_ms;
+static unsigned long g_output_write_failures;
+static int64_t g_output_write_last_slow_ms, g_output_write_last_fail_ms;
 
 static void emit_locked(const char *json) {
     if (g_stop) return;
     int64_t started = mono_ms();
-    if (fprintf(stdout, "%s\n", json) < 0) g_stop = 1;
+    int write_rc = fprintf(stdout, "%s\n", json);
+    if (write_rc < 0) {
+        g_stop = 1;
+        g_output_write_failures++;
+        g_output_write_last_fail_ms = started;
+    }
     int64_t duration = mono_ms() - started;
     g_output_write_ms += duration;
     if (duration > g_output_write_max_ms) g_output_write_max_ms = duration;
-    if (duration > 16) g_output_slow_writes++;
+    if (duration > 16) {
+        g_output_slow_writes++;
+        g_output_write_last_slow_ms = started;
+        if (duration >= 1000) {
+            elog("stdout_write_slow duration_ms=%lld slow_count=%lu failed=%lu rc=%d",
+                 (long long)duration, g_output_slow_writes, g_output_write_failures, write_rc);
+        }
+    }
 }
 
 struct code_stat { uint16_t code; unsigned long count; unsigned long bytes; uint32_t warned_vers[8]; int nwarned; };
@@ -7313,7 +7327,10 @@ static void emit_status_locked(const char *state, int rc) {
     }
     jb_add(&j, ",\"output_write_ms\":%lld,\"output_write_max_ms\":%lld,\"output_write_over_16ms\":%lu",
            (long long)g_output_write_ms, (long long)g_output_write_max_ms, g_output_slow_writes);
-    if (g_dci_init_rc >= 0) jb_i(&j, "dci_init_rc", g_dci_init_rc);
+     jb_i(&j, "output_write_failures", (long long)g_output_write_failures);
+     jb_i(&j, "output_write_last_slow_mono_ms", g_output_write_last_slow_ms);
+     jb_i(&j, "output_write_last_fail_mono_ms", g_output_write_last_fail_ms);
+     if (g_dci_init_rc >= 0) jb_i(&j, "dci_init_rc", g_dci_init_rc);
     if (g_dci_init_errno) jb_i(&j, "dci_init_errno", g_dci_init_errno);
     if (g_diag_lifecycle_rc != -999) jb_i(&j, "diag_lifecycle_rc", g_diag_lifecycle_rc);
     if (g_dci_reregister_rc != -999) jb_i(&j, "dci_reregister_rc", g_dci_reregister_rc);

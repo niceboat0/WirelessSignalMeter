@@ -383,6 +383,40 @@ an artifact check, not a substitute for testing on 4 KB and 16 KB devices.
 See [CRASH-COMPATIBILITY.md](CRASH-COMPATIBILITY.md) for the 2026-11-18 findings
 and pending map/device checks.
 
+## Quick Speed Test Issues #131 and #132
+
+The parameter panel defaults to expanded. Timed download and upload accept 3–9999 seconds.
+Ignore seconds default to zero and begin at the first transferred data, within the total
+requested duration. Average and peak rates exclude ignored bytes and time. Traffic includes
+the ignored period. Fixed-size uploads also support ignoring initial seconds and report an
+error if no statistical data remains. Existing callers retain zero-ignore behavior.
+
+```powershell
+.\gradlew.bat :networksurvey:testCdrDebugUnitTest --tests '*SpeedMeasurementTest' --tests '*SpeedTransportTest' --tests '*SpeedServerTest' --tests '*SpeedRunnerTest' --tests '*SpeedServerExportTest' --offline
+```
+
+`SpeedMeasurementTest` checks exact window boundaries, zero-ignore compatibility, short
+fixed-size transfers, sub-300 ms completed windows and 9999-second arithmetic without waiting for a real long transfer.
+`SpeedTransportTest` uses a local HTTP server to check cache-bypass query/header behavior on HTTP and WebDAV downloads,
+concurrent download warmup exclusion, timed upload warmup exclusion, cleanup and cancellation. These do not replace Android/device checks.
+HTTP/WebDAV download requests use per-request cache-buster parameters only when the configured URL has no query;
+signed/query URLs are preserved and rely on `Cache-Control: no-cache, no-store` plus `Pragma: no-cache`.
+
+On a device, check HTTP/WebDAV/FTP download and WebDAV/FTP upload, parameter collapse and
+re-entry during a background run, invalid ignore values, history traffic totals and stopping
+a long transfer. Android dataSync foreground-service quotas still limit background runs.
+No 9999-second device run has been performed.
+
+## DIAG 实时日志节奏与帧耗时
+
+`frame_performance.live_draw_avg_ms` / `live_draw_max_ms` 是 DIAG 行从接收到绘制回调的等待时间，包含 live 播放节奏与队列等待，不是 Android 帧渲染耗时。新字段 `live_queue_wait_*` 统计行接收到进入可见列表的时间；`live_draw_callback_delay_*` 仍含 Compose 首次绘制回调延迟。真正的帧耗时看 `total_avg_ms`、`total_max_ms`、`deadline_misses` 与 `slowest_frames`，分解原因看各阶段 `*_ms`。队列等待直方图的各桶计数总和应等于 `live_rows_drawn`。
+
+```powershell
+.\gradlew.bat :networksurvey:testCdrDebugUnitTest --tests '*FramePerformanceDiagnosticsTest' --offline
+```
+
+`FramePerformanceDiagnosticsTest` 覆盖队列等待桶和慢帧阶段分解。真机复现时请同时导出诊断 JSONL；若队列等待很高但帧指标正常，表示显示节奏/积压导致延迟，不能据此判断渲染卡顿。
+
 ## Future Test Sections
 
 _This section will be expanded with additional test categories:_

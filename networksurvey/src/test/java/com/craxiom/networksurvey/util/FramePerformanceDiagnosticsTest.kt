@@ -15,6 +15,24 @@ import org.robolectric.shadows.FrameMetricsBuilder
 @Config(sdk = [33], application = Application::class)
 class FramePerformanceDiagnosticsTest {
     @Test
+    fun reportsLiveQueueWaitSeparatelyFromDrawCallbackDelay() {
+        val before = FramePerformanceDiagnostics.snapshot()
+        val id = System.currentTimeMillis()
+        val receivedAt = android.os.SystemClock.elapsedRealtime() - 1_200L
+        val shownAt = receivedAt + 1_000L
+
+        FramePerformanceDiagnostics.recordLiveDraw(id, receivedAt, shownAt)
+
+        val after = FramePerformanceDiagnostics.snapshot()
+        assertEquals("elapsed time from row receive to entering the visible set",
+            after.getString("live_queue_wait_definition"))
+        assertEquals(before.getLong("live_queue_wait_500_2000ms") + 1,
+            after.getLong("live_queue_wait_500_2000ms"))
+        assertEquals(1_000.0, after.getDouble("live_queue_wait_avg_ms"), 0.001)
+        assertTrue(after.getDouble("live_draw_callback_delay_avg_ms") >= 1_000.0)
+    }
+
+    @Test
     fun keepsBoundedSlowFramesWithTheirOwnStageTimingsAndStartupFlag() {
         FramePerformanceDiagnostics.tag("home:signal")
         repeat(20) { index ->

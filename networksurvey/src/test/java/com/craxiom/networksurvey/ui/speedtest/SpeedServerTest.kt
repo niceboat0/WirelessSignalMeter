@@ -4,9 +4,35 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class SpeedServerTest {
     private fun ftp(address: String) = SpeedServer(SpeedProtocol.FTP, address)
+
+    @Test fun cacheBypassAddsUniqueTokenToUnsignedUrlAndPreservesSignedUrl() {
+        val plain = "https://speed.example/file.bin".toHttpUrlOrNull()!!
+        assertEquals("run-a", cacheBypassDownloadUrl(plain, "run-a").queryParameter("wsm_speed_run"))
+        assertTrue(cacheBypassDownloadUrl(plain, "run-a").toString() != cacheBypassDownloadUrl(plain, "run-b").toString())
+        val signed = "https://speed.example/file.bin?token=a%2Fb&part=4".toHttpUrlOrNull()!!
+        assertEquals(signed, cacheBypassDownloadUrl(signed, "ignored"))
+    }
+
+    @Test fun ftpPreservesSymbolsSpacesAndUnicode() {
+        val input = "  @#%2F!\$&+:?=\\/\"'中文  "
+        assertEquals(input, ftpCredential(input, "密码"))
+        assertEquals(input, ftpCredential("\n$input\r\n", "密码"))
+        assertEquals("tester", ftpCredential("tester\r", "用户名"))
+        assertEquals("", ftpCredential("", "密码"))
+    }
+
+    @Test fun ftpRejectsEmbeddedSeparatorsWithoutEchoingValues() {
+        for (field in listOf("用户名", "密码")) {
+            for (input in listOf("test\rdata", "test\ndata", "test\r\ndata", "test\u0000", "\r\n")) {
+                val error = assertThrows(IllegalArgumentException::class.java) { ftpCredential(input, field) }
+                assertTrue(field in error.message!! && "test" !in error.message!!)
+            }
+        }
+    }
 
     @Test
     fun bareIpv6FtpAddressIsAccepted() { // #75

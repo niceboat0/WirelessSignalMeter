@@ -40,6 +40,9 @@ object DiagJournal {
 
     /** Lines dropped because the writer could not keep up (reported at export). */
     private val dropped = AtomicLong()
+    private val writeFailures = AtomicLong()
+    private val slowWrites = AtomicLong()
+    private val maxWriteMs = AtomicLong()
 
     private fun dir(context: Context): File = synchronized(lock) {
         directory ?: File(context.filesDir, DIR).apply { mkdirs() }.also { directory = it }
@@ -61,13 +64,14 @@ object DiagJournal {
 
     private fun drain(context: Context) {
         synchronized(writeLock) {
+            val started = android.os.SystemClock.elapsedRealtime()
             runCatching {
                 val d = dir(context)
                 val file = File(d, NAME)
                 if (file.length() > MAX_BYTES) {
                     val previous = File(d, PREVIOUS)
-                    previous.delete()
-                    file.renameTo(previous)
+                    if (previous.exists() && !previous.delete()) error("failed_to_remove_rotated_journal")
+                    if (file.exists() && !file.renameTo(previous)) error("failed_to_rotate_journal")
                 }
                 FileOutputStream(file, true).use { out ->
                     while (true) {
@@ -77,6 +81,15 @@ object DiagJournal {
                     }
                     out.flush()
                 }
+            }.onFailure { error ->
+                val count = writeFailures.incrementAndGet()
+                android.util.Log.e("DiagJournal", "Journal drain failed failure_count=$count queued=${queue.size}", error)
+            }
+            val duration = android.os.SystemClock.elapsedRealtime() - started
+            val previousMax = maxWriteMs.getAndUpdate { maxOf(it, duration) }
+            if (duration > 16) slowWrites.incrementAndGet()
+            if (duration >= 1_000 || duration > previousMax) {
+                android.util.Log.w("DiagJournal", "Journal drain duration_ms=$duration max_ms=${maxOf(previousMax, duration)} queued=${queue.size}")
             }
         }
         scheduled.set(false)
@@ -121,18 +134,30 @@ object DiagJournal {
     internal fun filterExportLines(
         lines: List<String>, currentClockId: String, taskIds: MutableSet<String>? = null,
     ): List<String> {
-        val kept = lines.filter { line ->
+        var invalidCount = 0
+        val kept = lines.mapNotNull { line ->
             val obj = runCatching { JsonParser.parseString(line) }
                 .getOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
-                ?: return@filter true
+                ?: run {
+                    invalidCount++
+                    return@mapNotNull com.google.gson.JsonObject().apply {
+                        addProperty("type", "journal_invalid_json")
+                        addProperty("reason", "source_line_not_valid_json")
+                        addProperty("source_line", line.take(16_384))
+                        addProperty("source_line_truncated", line.length > 16_384)
+                    }.toString()
+                }
             val type = obj.get("type")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
             if (type == "status" || type == "ims_provider" || type == "sim_measurement_status") {
                 val clockId = obj.get("clock_id")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
-                if (clockId != currentClockId) return@filter false
+                if (clockId != currentClockId) return@mapNotNull null
             }
             if (taskIds != null) obj.get("task_id")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
                 ?.asString?.takeIf { it.isNotBlank() }?.let(taskIds::add)
-            true
+            line
+        }
+        if (invalidCount > 0) {
+            System.err.println("DiagJournal export wrapped $invalidCount invalid source JSONL lines")
         }
         return dedupeSipSummaries(kept)
     }
@@ -174,6 +199,14 @@ object DiagJournal {
     }
 
     fun droppedLines(): Long = dropped.get()
+
+    fun diagnostics(): JSONObject = JSONObject()
+        .put("queued", queue.size)
+        .put("queue_limit", QUEUE_LIMIT)
+        .put("dropped_lines", dropped.get())
+        .put("write_failures", writeFailures.get())
+        .put("slow_writes_over_16ms", slowWrites.get())
+        .put("max_drain_ms", maxWriteMs.get())
 
     /** Export path: write whatever is queued before the file is read. */
     fun flush(context: Context) {

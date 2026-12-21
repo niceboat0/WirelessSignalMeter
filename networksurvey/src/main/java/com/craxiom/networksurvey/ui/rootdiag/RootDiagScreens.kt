@@ -1278,8 +1278,8 @@ private fun SignalListAction(label: String, modifier: Modifier, selected: Boolea
     TextButton(onClick = onClick, modifier = modifier, enabled = enabled,
         contentPadding = PaddingValues(horizontal = 2.dp),
         colors = ButtonDefaults.textButtonColors(
-            containerColor = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
-            contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface,
+            containerColor = if (selected) colors.primary else colors.surfaceContainerLow,
+            contentColor = if (selected) colors.onPrimary else colors.onSurface,
         )) {
         Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -1320,9 +1320,10 @@ private fun MessageRow(record: DiagRecord, traceDraw: Boolean, onClick: () -> Un
     }
     val protocol = stringResource(record.protocol.label)
     val details = record.signalingInfo(protocol)
+    val shownAt = androidx.compose.runtime.remember(record.id) { android.os.SystemClock.elapsedRealtime() }
     val drawTrace = if (!traceDraw) Modifier else Modifier.drawWithContent {
         drawContent()
-        com.craxiom.networksurvey.util.FramePerformanceDiagnostics.recordLiveDraw(record.id, record.receivedAt)
+        com.craxiom.networksurvey.util.FramePerformanceDiagnostics.recordLiveDraw(record.id, record.receivedAt, shownAt)
     }
     Column(Modifier.fillMaxWidth().then(drawTrace).clickable(role = Role.Button, onClick = onClick)
         .padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
