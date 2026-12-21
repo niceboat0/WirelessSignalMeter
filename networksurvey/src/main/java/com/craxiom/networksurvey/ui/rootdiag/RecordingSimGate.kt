@@ -5,7 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Why a dual-SIM recording was opened without the default-data-card filter. */
+/** Why the default data subscription could not be confirmed for recording. */
 internal enum class RecordingSimFallback(val wire: String) {
     /** DIAG records carry no subscription header, so the writer cannot tell the cards apart. */
     Untagged("untagged"),
@@ -21,8 +21,11 @@ internal sealed interface RecordingSimDecision {
     /** Not decided yet; the caller returns to reading DIAG output and asks again later. */
     data object Wait : RecordingSimDecision
 
-    /** [recordingSim] is 1/2 for one modem subscription, or -1 to write every card. */
-    data class Ready(val recordingSim: Int, val fallback: RecordingSimFallback? = null) : RecordingSimDecision
+    /** Verified modem subscription, or -1 on a single-SIM device. */
+    data class Ready(val recordingSim: Int) : RecordingSimDecision
+
+    /** Dual-SIM recording is rejected when the default data card cannot be identified. */
+    data class Unavailable(val reason: RecordingSimFallback) : RecordingSimDecision
 }
 
 internal data class RecordingSimInputs(
@@ -39,8 +42,8 @@ internal data class RecordingSimInputs(
  * DIAG read loop. [poll] only reads cached state and returns at once; the
  * root `sim-map` query runs in [scope] (an IO dispatcher in production) and
  * its result lands in the shared [SimSelection] cache. The wait for a mapping
- * is bounded by [waitLimitMs]; after that, or when the query fails, the
- * recording starts unfiltered (-1) and the caller reports the fallback.
+ * is bounded by [waitLimitMs]. If a dual-SIM mapping is unavailable, recording
+ * is rejected instead of silently retaining both subscriptions.
  */
 internal class RecordingSimGate(
     private val scope: CoroutineScope,
@@ -51,6 +54,7 @@ internal class RecordingSimGate(
     private var waitingFor: String? = null
     private var waitStartedAt = 0L
     private var queryEpoch: Long? = null
+    private var lastQueryAt = 0L
     private var queryJob: Job? = null
     @Volatile private var failedEpoch: Long? = null
 
@@ -59,9 +63,10 @@ internal class RecordingSimGate(
         private set
 
     fun poll(taskId: String, inputs: RecordingSimInputs): RecordingSimDecision {
-        if (inputs.simCount <= 1) return finish(RecordingSimDecision.Ready(-1))
-        inputs.primary?.let { return finish(RecordingSimDecision.Ready(it)) }
-        if (!inputs.tagged) return finish(RecordingSimDecision.Ready(-1, RecordingSimFallback.Untagged))
+        if (inputs.simCount == 1) return finish(RecordingSimDecision.Ready(-1))
+        if (inputs.tagged && inputs.simCount > 1) {
+            inputs.primary?.takeIf { it in 1..2 }?.let { return finish(RecordingSimDecision.Ready(it)) }
+        }
         val now = clock()
         if (waitingFor != taskId) {
             waitingFor = taskId
@@ -72,14 +77,19 @@ internal class RecordingSimGate(
                 failedEpoch = null
             }
         }
-        requestMapping(inputs.epoch)
-        if (failedEpoch == inputs.epoch) {
-            return finish(RecordingSimDecision.Ready(-1, RecordingSimFallback.MappingFailed))
-        }
+        // Topology and DCI tag status arrive asynchronously during cold start.
+        // Allow their initialization and transient mapping failures to recover.
         if (now - waitStartedAt >= waitLimitMs) {
-            val reason = if (inputs.defaultDataSlot !in 1..2) RecordingSimFallback.DefaultDataUnknown
-                else RecordingSimFallback.MappingTimeout
-            return finish(RecordingSimDecision.Ready(-1, reason))
+            val reason = when {
+                inputs.simCount == 0 || inputs.defaultDataSlot !in 1..2 -> RecordingSimFallback.DefaultDataUnknown
+                !inputs.tagged -> RecordingSimFallback.Untagged
+                failedEpoch == inputs.epoch -> RecordingSimFallback.MappingFailed
+                else -> RecordingSimFallback.MappingTimeout
+            }
+            return finish(RecordingSimDecision.Unavailable(reason))
+        }
+        if (inputs.simCount > 1 && inputs.tagged && inputs.defaultDataSlot in 1..2) {
+            requestMapping(inputs.epoch)
         }
         return RecordingSimDecision.Wait
     }
@@ -92,8 +102,11 @@ internal class RecordingSimGate(
     }
 
     private fun requestMapping(epoch: Long) {
-        if (queryEpoch == epoch || queryJob?.isActive == true) return
+        if (queryJob?.isActive == true) return
+        if (queryEpoch == epoch && (failedEpoch != epoch || clock() - lastQueryAt < 1_000L)) return
         queryEpoch = epoch
+        lastQueryAt = clock()
+        failedEpoch = null
         queriesStarted++
         queryJob = scope.launch {
             val mapping = try {
@@ -107,7 +120,7 @@ internal class RecordingSimGate(
         }
     }
 
-    private fun finish(decision: RecordingSimDecision.Ready): RecordingSimDecision.Ready {
+    private fun <T : RecordingSimDecision> finish(decision: T): T {
         waitingFor = null
         return decision
     }
@@ -117,14 +130,9 @@ internal class RecordingSimGate(
     }
 }
 
-/**
- * Task events and diagnostic archives keep every record unless the default
- * data card's modem subscription is verified; then only records explicitly
- * tagged with the other card are left out. Untagged/global records always stay.
- */
+/** Shared records are retained; tagged dual-SIM records require a verified data-card mapping. */
 internal fun persistPrimaryDataRecord(sim: Int, simCount: Int, primary: Int?): Boolean {
     if (sim !in 1..2) return true
-    if (simCount <= 1) return true
-    if (primary == null) return true
-    return sim == primary
+    if (simCount == 1) return true
+    return primary in 1..2 && sim == primary
 }

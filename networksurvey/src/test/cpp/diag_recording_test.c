@@ -193,6 +193,8 @@ TEST_API int test_recording_faults(void) {
 
 TEST_API int test_recording_queue(void) {
     reset();
+    queue.read_offset = DIAG_REC_BYTES - 5;
+    queue.used = 0;
     queue.head = queue.tail = queue.count = queue.high_water = 0;
     queue.accepted = queue.dropped = 0;
     for (unsigned i = 1; i <= DIAG_REC_SLOTS; i++) {
@@ -211,8 +213,19 @@ TEST_API int test_recording_queue(void) {
     for (unsigned i = 33; i <= DIAG_REC_SLOTS + 32; i++)
         if (!diag_rec_pop(&queue, &item) || item.data[11] != (uint8_t)i || item.sequence != i) return __LINE__;
     if (diag_rec_pop(&queue, &item) || queue.accepted != DIAG_REC_SLOTS + 32 || queue.count) return __LINE__;
+    if (queue.used || queue.read_offset != (DIAG_REC_SLOTS + 32) * 12 - 5) return __LINE__;
+    for (unsigned i = 0; i < 256; i++) {
+        item.data[0] = item.data[1] = 255;
+        item.data[65534] = (uint8_t)i;
+        if (diag_rec_push(&queue, item.data, 65535, 0, 0) != 1) return __LINE__;
+    }
+    if (diag_rec_push(&queue, item.data, 65535, 0, 0) != -1) return __LINE__;
+    for (unsigned i = 0; i < 256; i++)
+        if (!diag_rec_pop(&queue, &item) || item.data[65534] != i || item.len != 65535) return __LINE__;
+    if (queue.used || queue.count) return __LINE__;
+    reset();
     item.data[0] = 13;
-    if (diag_rec_push(&queue, item.data, item.len, 0, 0) || queue.accepted != DIAG_REC_SLOTS + 32) return __LINE__;
+    if (diag_rec_push(&queue, item.data, item.len, 0, 0) || queue.accepted != DIAG_REC_SLOTS + 32 + 256) return __LINE__;
     /* A requested stop is independent of queue capacity; accepted records can drain. */
     reset();
     if (!diag_rec_begin(&sink, &ops, 0, 1, 24, 100, 10) ||
@@ -260,7 +273,7 @@ TEST_API int test_recording_primary_sim(void) {
    reach the file while a primary card is selected. */
 TEST_API int test_recording_primary_sim_keeps_untagged_gnss(void) {
     reset();
-    struct diag_rec_item gnss;
+    static struct diag_rec_item gnss;
     memset(&gnss, 0, sizeof gnss);
     gnss.len = 12;
     gnss.data[0] = 12; gnss.data[1] = 0;

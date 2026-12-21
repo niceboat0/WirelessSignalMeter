@@ -16,7 +16,7 @@ internal data class UsbDiagProbe(
 ) {
     val rooted: Boolean get() = uid == 0
     /** The diag function is bound on the USB gadget right now. */
-    val diagActive: Boolean get() = UsbDiagPort.hasDiag(state) || UsbDiagPort.hasDiag(config)
+    val diagActive: Boolean get() = UsbDiagPort.hasDiag(state)
 }
 
 /**
@@ -30,6 +30,33 @@ internal data class UsbDiagProbe(
  */
 internal object UsbDiagPort {
     const val PRIMARY_CONFIG = "diag,serial_cdev,rmnet,adb"
+    const val XIAOMI_CONFIG = "diag,serial_cdev,rmnet,dpl,adb"
+    fun isXiaomi14(manufacturer: String, device: String) =
+        manufacturer.equals("xiaomi", true) && device.equals("houji", true)
+
+    // One root session for all attempts. Leave persistent USB settings alone on this device.
+    fun xiaomiSwitch(restore: String): String {
+        require(isSafeConfig(restore) && !hasDiag(restore))
+        return listOf(
+            PATH_PRELUDE,
+            "[ \"\$(id -u)\" = 0 ] || exit 1",
+            "for target in $XIAOMI_CONFIG $PRIMARY_CONFIG $FALLBACK_CONFIG; do",
+            "    setprop sys.usb.config \"\$target\" || continue",
+            "    stable=0; i=0",
+            "    while [ \"\$i\" -lt $SETTLE_SECONDS ]; do",
+            "        sleep 1; i=\$((i + 1))",
+            "        s=\$(getprop sys.usb.state)",
+            "        case \",\$s,\" in *,diag,*|*,diag_*) stable=\$((stable + 1)) ;; *) stable=0 ;; esac",
+            "        if [ \"\$stable\" -ge 5 ]; then",
+            REPORT,
+            "            exit 0",
+            "        fi",
+            "    done",
+            "done",
+            switchScript(restore, enable = false),
+            "exit 2",
+        ).joinToString("\n")
+    }
     const val FALLBACK_CONFIG = "diag,adb"
     const val DEFAULT_RESTORE_CONFIG = "adb"
     val enableCandidates: List<String> = listOf(PRIMARY_CONFIG, FALLBACK_CONFIG)

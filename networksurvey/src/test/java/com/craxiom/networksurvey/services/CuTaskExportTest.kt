@@ -84,6 +84,47 @@ class CuTaskExportTest {
         assertEquals(123000, time.int)
     }
 
+    @Test fun primaryDataCardIsOneCuChoiceIncludingUnmarkedRecords() {
+        assertEquals(listOf(CuTaskExport.Source(1)), CuTaskExport.sourceChoices(setOf(0, 1), setOf(1)))
+        assertEquals(listOf(CuTaskExport.Source(1), CuTaskExport.Source(2)),
+            CuTaskExport.sourceChoices(setOf(0, 1, 2), setOf(1, 2)))
+        assertEquals(listOf(CuTaskExport.Source(1)),
+            CuTaskExport.sourceChoices(setOf(0, 1), emptySet()))
+    }
+
+    @Test fun oldDualSubscriptionRecordingsKeepTheRealCardChoice() {
+        assertEquals(listOf(CuTaskExport.Source(1), CuTaskExport.Source(2)),
+            CuTaskExport.sourceChoices(setOf(0, 1, 2), emptySet()))
+        assertEquals(listOf(CuTaskExport.Source(0)), CuTaskExport.sourceChoices(setOf(0), emptySet()))
+        assertEquals(listOf(CuTaskExport.Source(2)), CuTaskExport.sourceChoices(setOf(0, 2), emptySet()))
+    }
+
+    @Test fun currentPrimaryCuIncludesGlobalFramesWithoutAddingAnotherChoice() = runTest {
+        val root = createTempDirectory("cu-primary-with-global").toFile()
+        try {
+            val files = linkedMapOf<String, File>()
+            val originals = addRaw(root, files)
+            val dir = File(root, "session")
+            val index = File(dir, "record-index.bin")
+            val bytes = index.readBytes()
+            // The second row is an untagged shared record. It belongs in the
+            // primary card's CU but must not become a separate export option.
+            ByteBuffer.wrap(bytes, 48 + 40, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(0)
+            index.writeBytes(bytes)
+            File(dir, "session.json").writeText(JSONObject().put("version", 2)
+                .put("sim_encoding", RecordIndexSim.ENCODING).put("recording_sim", 1).toString())
+            TaskDatasetSource(root, files, task()).use { source ->
+                val output = ByteArrayOutputStream()
+                assertEquals(3L, CuTaskExport.write(source, 1, output))
+                val raw = frames(output.toByteArray()).filter { it.kind == 3 }
+                assertEquals(3, raw.size)
+                assertArrayEquals(originals[0], raw[0].payload)
+                assertArrayEquals(originals[1], raw[1].payload)
+                assertArrayEquals(originals[2], raw[2].payload)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun exportsTaskInfoAndOnlySelectedSubscriptionAcrossVolumesWithValidCrc() = runTest {
         val root = createTempDirectory("cu-multi").toFile()
         try {

@@ -26,7 +26,7 @@ class RecordingSmallItemsTest {
         assertEquals(TaskRecordingFormat.Csv, TaskRecordingFormat.startDefault(TaskRecordingFormat.Qmdl, diagAvailable = false))
         assertEquals(TaskRecordingFormat.Csv, TaskRecordingFormat.startDefault(TaskRecordingFormat.None, diagAvailable = false))
         assertEquals(TaskRecordingFormat.Qmdl, TaskRecordingFormat.startDefault(null, diagAvailable = true))
-        assertEquals(TaskRecordingFormat.Dlf, TaskRecordingFormat.startDefault(TaskRecordingFormat.Dlf, diagAvailable = true))
+        assertEquals(TaskRecordingFormat.Qmdl, TaskRecordingFormat.startDefault(TaskRecordingFormat.Dlf, diagAvailable = true))
         assertEquals(TaskRecordingFormat.Csv, TaskRecordingFormat.startDefault(TaskRecordingFormat.Csv, diagAvailable = true))
     }
 

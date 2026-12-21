@@ -51,12 +51,77 @@ class SpeedTransportTest {
         http.start()
         try {
             val config = SpeedServer(SpeedProtocol.WebDAV, "http://127.0.0.1:${http.address.port}", timeoutSeconds = 10)
-            val result = SpeedTransport(config).use { it.uploadFor(1, 128 * 1024, 1) {} }
+            val result = SpeedTransport(config).use { it.uploadFor(2, 1, 128 * 1024, 1) {} }
             assertTrue(result.bytes > 0)
+            assertTrue(result.totalBytes > result.bytes)
             assertEquals(1.0, result.seconds, 0.001)
             assertTrue(uploads.get() > 1)
             assertEquals(uploads.get(), deletes.get())
             assertTrue(files.isEmpty())
+        } finally {
+            http.stop(0)
+            executor.shutdownNow()
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun httpAndWebDavDownloadsSendCacheBypassHeaders() = runBlocking {
+        val requests = ConcurrentHashMap.newKeySet<String>()
+        val executor = Executors.newCachedThreadPool()
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        http.executor = executor
+        http.createContext("/file") { exchange ->
+            try {
+                exchange.responseHeaders.add("Cache-Control", "public, max-age=3600")
+                exchange.responseHeaders.add("Content-Length", "4096")
+                requests.add("${exchange.requestURI.rawQuery.orEmpty()}|${exchange.requestHeaders.getFirst("Cache-Control")}|${exchange.requestHeaders.getFirst("Pragma")}|${exchange.requestHeaders.getFirst("Accept-Encoding")}")
+                exchange.sendResponseHeaders(200, 4096)
+                exchange.responseBody.use { out -> out.write(ByteArray(4096)) }
+            } finally { exchange.close() }
+        }
+        http.start()
+        try {
+            for (protocol in listOf(SpeedProtocol.HTTP, SpeedProtocol.WebDAV)) {
+                val config = SpeedServer(protocol, "http://127.0.0.1:${http.address.port}/file")
+                SpeedTransport(config).use { transport -> transport.download(3, 1) {} }
+            }
+        } finally {
+            http.stop(0)
+            executor.shutdownNow()
+        }
+        assertTrue(requests.isNotEmpty())
+        assertTrue(requests.all { it.startsWith("wsm_speed_run=") &&
+            it.contains("|no-cache, no-store, max-age=0|no-cache|identity") })
+    }
+
+    @Test(timeout = 15_000)
+    fun timedDownloadExcludesInitialTrafficFromStatistics() = runBlocking {
+        val executor = Executors.newCachedThreadPool()
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        http.executor = executor
+        http.createContext("/") { exchange ->
+            try {
+                exchange.sendResponseHeaders(200, 0)
+                exchange.responseBody.use { output ->
+                    val block = ByteArray(8192)
+                    repeat(1000) {
+                        output.write(block)
+                        output.flush()
+                        Thread.sleep(10)
+                    }
+                }
+            } catch (_: Exception) {
+                // The client closes its transfer at the measurement deadline.
+            } finally { exchange.close() }
+        }
+        http.start()
+        try {
+            val config = SpeedServer(SpeedProtocol.HTTP, "http://127.0.0.1:${http.address.port}/file")
+            val result = SpeedTransport(config).use { it.download(3, 1, 2) {} }
+            assertEquals(2.0, result.seconds, 0.001)
+            assertTrue(result.bytes > 0)
+            assertTrue(result.totalBytes > result.bytes)
+            assertEquals(speedRate(result.bytes, 2.0), result.average)
         } finally {
             http.stop(0)
             executor.shutdownNow()

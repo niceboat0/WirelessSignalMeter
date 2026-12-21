@@ -1,5 +1,7 @@
 package com.craxiom.networksurvey.ui.tasks
 
+import com.craxiom.networksurvey.ui.common.SelectionChip
+import com.craxiom.networksurvey.ui.common.selectionSegmentColors
 import android.text.format.DateFormat
 import android.provider.Settings
 import androidx.compose.foundation.layout.*
@@ -249,7 +251,12 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                             android.widget.Toast.LENGTH_LONG).show()
                     }
                     starting = false
-                    onOpenTaskMap(startLocation)
+                    val location = startLocation
+                    scope.launch {
+                        withFrameNanos { }
+                        withFrameNanos { }
+                        onOpenTaskMap(location)
+                    }
                 }
             } catch (failure: IllegalArgumentException) { error = failure.message }
             catch (failure: IllegalStateException) { error = failure.message }
@@ -261,7 +268,7 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
         ) {
             item {
                 Text("选择测试计划（可多选）", style = MaterialTheme.typography.titleSmall)
-                FilterChip(
+                SelectionChip(
                     selected = recordingOnly,
                     onClick = {
                         recordingOnly = !recordingOnly
@@ -276,7 +283,7 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                 )
             }
             items(plans, key = { "start:${it.id}" }) { plan ->
-                FilterChip(
+                SelectionChip(
                     selected = plan.id in selectedPlanIds,
                     onClick = {
                         recordingOnly = false
@@ -291,7 +298,7 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                             Text(plan.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${plan.steps.count { it.enabled }} 项 · ${plan.attempts} 次",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                color = if (plan.id in selectedPlanIds) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     },
                     leadingIcon = if (plan.id in selectedPlanIds) {
@@ -318,7 +325,7 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                 Text("数据格式", style = MaterialTheme.typography.titleSmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TaskRecordingFormat.entries.filter { it.records && it != TaskRecordingFormat.Dlf }.forEach { format ->
-                        FilterChip(format == startRecording, { startRecording = format },
+                        SelectionChip(format == startRecording, { startRecording = format },
                             label = { Text(format.label) })
                     }
                 }
@@ -330,7 +337,7 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                 Text("定位模式", style = MaterialTheme.typography.titleSmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SurveyLocationMode.entries.forEach { mode ->
-                        FilterChip(mode == startLocation, { startLocation = mode },
+                        SelectionChip(mode == startLocation, { startLocation = mode },
                             label = { Text(mode.label) })
                     }
                 }
@@ -536,7 +543,7 @@ private fun ChoiceRow(labels: List<String>, selected: Int, enabled: Boolean = tr
                       change: (Int) -> Unit) {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         labels.forEachIndexed { index, label -> SegmentedButton(index == selected, { change(index) },
-            shape = SegmentedButtonDefaults.itemShape(index, labels.size), enabled = enabled,
+            colors = selectionSegmentColors(), shape = SegmentedButtonDefaults.itemShape(index, labels.size), enabled = enabled,
             icon = { if (showIcon) SegmentedButtonDefaults.Icon(index == selected) }) { Text(label, maxLines = 1) } }
     }
 }

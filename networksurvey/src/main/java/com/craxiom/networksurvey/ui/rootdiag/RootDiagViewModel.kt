@@ -119,6 +119,66 @@ internal class RawPdu(val bytes: ByteArray, val truncated: Boolean) {
     }
 }
 
+internal class DciGapTracker {
+    private data class Marker(val time: Long, val sim: Int, val epoch: Long, val name: String)
+    private val transitions = ArrayDeque<Marker>()
+    private val observations = ArrayDeque<Marker>()
+
+    fun onRrc(record: JSONObject) {
+        val time = record.optLong("callback_mono_ms")
+        if (time <= 0 || !record.has("subscription_epoch")) return
+        val name = record.optString("msg")
+        val history = when (name) {
+            "rrcRelease", "rrcConnectionRelease", "rrcSetupComplete", "rrcConnectionSetupComplete",
+            "rrcResumeComplete", "rrcConnectionResumeComplete", "rrcReestablishmentComplete",
+            "rrcConnectionReestablishmentComplete" -> transitions
+            "measurementReport", "Paging", "paging" -> observations
+            else -> return
+        }
+        if (history.size >= 64) history.removeFirst()
+        history.addLast(Marker(time, record.diagSim(), record.optLong("subscription_epoch"), name))
+    }
+
+    fun annotate(gap: JSONObject) {
+        val start = if (gap.optString("phase") == "quiet") gap.optLong("dci_last_log_mono_ms")
+        else {
+            val duration = gap.optLong("dci_log_last_gap_ms")
+            if (duration < 2000) return
+            gap.optLong("dci_resume_mono_ms") - duration
+        }
+        if (start <= 0) return
+        gap.put("gap_start_mono_ms", start)
+        val sim = gap.optInt("diagnostic_sim", -1)
+        if (sim !in 0..2 || !gap.has("subscription_epoch")) return
+        val epoch = gap.optLong("subscription_epoch")
+        // A release may lead to INACTIVE. Preserve the message without inferring radio state.
+        fun latest(history: Collection<Marker>) = history.asSequence()
+            .filter { it.sim == sim && it.epoch == epoch && it.time <= start }
+            .maxByOrNull { it.time }
+        val prior = latest(transitions) ?: latest(observations) ?: return
+        gap.put("rrc_before_gap", prior.name).put("rrc_before_gap_age_ms", start - prior.time)
+    }
+
+    private var count = 0L
+    private var silent = false
+
+    fun observe(status: JSONObject): String? {
+        val age = status.optLong("dci_log_age_ms", -1)
+        if (age < 0) return null
+        val gaps = status.optLong("dci_log_gaps_2s")
+        val quiet = age >= 2000
+        val phase = when {
+            gaps > count && quiet -> "resumed_then_quiet"
+            gaps > count || (silent && !quiet) -> "resumed"
+            quiet && !silent -> "quiet"
+            else -> null
+        }
+        count = gaps
+        silent = quiet
+        return phase
+    }
+}
+
 internal data class DiagRecord(
     val id: Long, val receivedAt: Long, val data: JSONObject,
     val taskId: String? = if (data.isNull("task_id")) null else data.optString("task_id").takeIf(String::isNotBlank),
@@ -244,6 +304,7 @@ internal data class QmdlState(
     val currentSegment: Int = 0,
     /** Dual-SIM recording opened unfiltered because the default data card's modem subscription was unknown. */
     val allSimsFallback: Boolean = false,
+    val primarySimUnavailable: Boolean = false,
     /** Stopped automatically because free space fell below RecordingSpaceMonitor.THRESHOLD_BYTES. */
     val lowSpaceStopped: Boolean = false,
     /** Native raw-recording queue drops (dropped_records) in this recording. */
@@ -667,6 +728,21 @@ class RootDiagViewModel internal constructor(
         DiagRecordingPolicy.recordingTaskId(currentMode(), activeTask, manual = true, blockedTaskId = null,
             standaloneTaskId = standaloneRecordingTaskId)
 
+    private fun recordRecordingStage(stage: String, taskId: String? = qmdlTaskId, command: Char? = null) {
+        DiagJournal.append(app, JSONObject()
+            .put("type", "recording_stage")
+            .put("t", System.currentTimeMillis())
+            .put("elapsed_ms", SystemClock.elapsedRealtime())
+            .put("clock_id", SurveyTaskStore.CLOCK_ID)
+            .put("collector_run", collectorRuns.lastOrNull()?.optLong("id") ?: JSONObject.NULL)
+            .put("task_id", taskId ?: JSONObject.NULL)
+            .put("stage", stage)
+            .put("format", recordingFormat.name)
+            .put("command", command?.toString() ?: JSONObject.NULL)
+            .put("phase", qmdlState.value.phase.name)
+            .put("recording_sim", if (SimSelection.target.value.count > 1) recordingSimInputs().primary else JSONObject.NULL))
+    }
+
     private fun requestQmdlStart(manual: Boolean) {
         if (!manual) {
             val task = activeTask
@@ -682,11 +758,12 @@ class RootDiagViewModel internal constructor(
         if (capture?.isStopping != false || signalState.value.status != RootDiagStatus.Running ||
             qmdlState.value.phase != QmdlPhase.Idle || qmdlState.value.recovering || qmdlExport.value != null) return
         qmdlTaskId = taskId
+        recordRecordingStage(if (manual) "start_requested_manual" else "start_requested_automatic", taskId)
         lastQmdlStatus = null
         qmdlState.value = qmdlState.value.copy(phase = QmdlPhase.Starting, packets = 0, bytes = 0,
             result = null, errorCode = null, format = recordingFormat, sessionId = null,
             fileOpen = false, persistedBytes = 0, maskDone = false, maskAccepted = 0, maskRejected = 0,
-            currentSegment = 0, allSimsFallback = false, lowSpaceStopped = false, droppedRecords = 0)
+            currentSegment = 0, allSimsFallback = false, primarySimUnavailable = false, lowSpaceStopped = false, droppedRecords = 0)
     }
 
     internal fun stopQmdl() {
@@ -743,7 +820,7 @@ class RootDiagViewModel internal constructor(
             QmdlResult.Limited -> "录制达到单文件上限"
             QmdlResult.Empty -> "录制没有收到数据"
             QmdlResult.Interrupted -> "录制意外中断，已有数据已保留"
-            QmdlResult.Error -> buildString {
+            QmdlResult.Error -> if (qmdlState.value.primarySimUnavailable) "无法确认主数据卡，未开始录制，请检查电话权限和默认数据卡后重试" else buildString {
                 append("录制文件保存失败")
                 qmdlState.value.errorCode?.let { append("（错误码 ").append(it).append("）") }
                 if (qmdlState.value.packets == 0L) append("，未收到有效基带数据")
@@ -810,12 +887,8 @@ class RootDiagViewModel internal constructor(
         if (qmdlTaskId != null && qmdlTaskId == activeTask?.id) qmdlAutoStartBlockedTask = qmdlTaskId
     }
 
-    /**
-     * Raw recording follows Android's default data subscription. Single-SIM
-     * devices and untagged DIAG streams record every card; dual-SIM devices wait
-     * at most [RecordingSimGate.WAIT_LIMIT_MS] for a verified modem mapping and
-     * otherwise record every card. Reads cached state only, never runs root commands.
-     */
+    /** Raw recording follows Android's default data subscription. A dual-SIM
+     * session requires a verified mapping and never silently records both cards. */
     private fun recordingSimInputs(): RecordingSimInputs {
         val target = SimSelection.target.value
         return RecordingSimInputs(
@@ -827,23 +900,26 @@ class RootDiagViewModel internal constructor(
         )
     }
 
-    private fun noteRecordingSimFallback(taskId: String, fallback: RecordingSimFallback, inputs: RecordingSimInputs) {
-        timber.log.Timber.w("未能确定默认数据卡，本次录制包含所有卡 (reason=%s)", fallback.wire)
-        DiagJournal.append(app, JSONObject().put("type", "recording_sim_fallback")
+    private fun noteRecordingSimUnavailable(taskId: String, reason: RecordingSimFallback, inputs: RecordingSimInputs) {
+        qmdlState.value = qmdlState.value.copy(primarySimUnavailable = true)
+        timber.log.Timber.w("无法确认默认数据卡，未启动录制 (reason=%s)", reason.wire)
+        DiagJournal.append(app, JSONObject().put("type", "recording_primary_sim_unavailable")
             .put("t", System.currentTimeMillis()).put("elapsed_ms", SystemClock.elapsedRealtime())
             .put("clock_id", SurveyTaskStore.CLOCK_ID).put("task_id", taskId)
-            .put("reason", fallback.wire).put("recording_sim", -1)
+            .put("reason", reason.wire).put("recording_sim", JSONObject.NULL)
             .put("sim_count", inputs.simCount).put("dci_sim_tags", inputs.tagged)
             .put("default_data_slot", inputs.defaultDataSlot).put("subscription_epoch", inputs.epoch)
-            .put("message", "未能确定默认数据卡，本次录制包含所有卡"))
+            .put("message", "无法确认默认数据卡，未启动双卡录制"))
     }
 
     private fun requestQmdlStop() {
         if (qmdlState.value.phase != QmdlPhase.Recording && qmdlState.value.phase != QmdlPhase.Starting) return
+        recordRecordingStage("stop_requested")
         qmdlState.value = qmdlState.value.copy(phase = QmdlPhase.Stopping)
     }
 
     private suspend fun finishQmdl(result: QmdlResult) {
+        recordRecordingStage("finish_started")
         val saved = withContext(captureIo) {
             val open = recordingSession.isOpen()
             val bytes = if (open) recordingSession.currentBytes() else 0L
@@ -971,14 +1047,16 @@ class RootDiagViewModel internal constructor(
             DiagJournal.flush(app)
             DiagJournal.read(app)
         }
-        val journal = DiagJournal.filterExportLines(rawJournal, SurveyTaskStore.CLOCK_ID)
         withContext(Dispatchers.IO) {
             val tasks = SurveyTaskStore.get(app)
+            val journalTasks = linkedSetOf<String>()
+            val journal = DiagJournal.filterExportLines(rawJournal, SurveyTaskStore.CLOCK_ID, journalTasks)
             val taskIds = (snapshot.records.map { it.data } + records + samples + probeSamples + rootNrCa)
                 .mapNotNull { if (it.isNull("task_id")) null else it.optString("task_id").takeIf(String::isNotBlank) }.toMutableSet()
             snapshot.records.mapNotNullTo(taskIds) { it.taskId }
             androidLteSinr.mapNotNullTo(taskIds) { it.taskId() }
             tasks.active.value?.id?.let(taskIds::add)
+            journalTasks.filterTo(taskIds) { it !in taskIds && tasks.task(it) != null }
             val header = JSONObject()
                 .put("type", "export")
                 .put("schema", 4)
@@ -1013,6 +1091,8 @@ class RootDiagViewModel internal constructor(
                 .put("journal_lines", journal.size)
                 .put("journal_stale_heartbeats_filtered", rawJournal.size - journal.size)
                 .put("journal_dropped", DiagJournal.droppedLines())
+                .put("journal_writer", DiagJournal.diagnostics())
+                .put("journal_invalid_json_wrapped", journal.count { it.contains("\"type\":\"journal_invalid_json\"") })
                 .put("measurement_samples_included", includeMeasurementSamples)
                 .put("neighbor_probe_samples", probeSamples.size)
                 .put("android_lte_sinr_samples", androidLteSinr.size)
@@ -1089,7 +1169,7 @@ class RootDiagViewModel internal constructor(
     /**
      * Keep the live decoder multi-SIM, but persist only records belonging to
      * Android's default data card. Untagged/global records remain diagnostics,
-     * and everything is kept while the card mapping is not verified.
+     * while tagged records wait for a verified card mapping.
      */
     private fun shouldPersistPrimaryData(value: JSONObject): Boolean {
         val sim = value.diagSim()
@@ -1111,7 +1191,7 @@ class RootDiagViewModel internal constructor(
                 lastQmdlStatus = value
                 DiagJournal.append(app, redactDiagnostic(value))
             }
-            "dci_channel", "dci_health", "dci_registration", "diag_recovery" -> {
+            "dci_channel", "dci_health", "dci_registration", "dci_buffer", "diag_recovery" -> {
                 DiagJournal.append(app, redactDiagnostic(value))
             }
             "sim_measurement_status" -> {
@@ -1197,7 +1277,8 @@ class RootDiagViewModel internal constructor(
      */
     private var bandLockDiagHold = false
     private val rootScripts: RootScriptExecutor = ProcessRootScriptExecutor()
-    private val usbDiagController = UsbDiagPortController(rootScripts)
+    internal val useXiaomiUsb = UsbDiagPort.isXiaomi14(android.os.Build.MANUFACTURER, android.os.Build.DEVICE)
+    private val usbDiagController = UsbDiagPortController(rootScripts, useXiaomiUsb)
     private val usbDiagState = MutableStateFlow(UsbDiagUiState(held = UsbDiagHold.active.value))
     internal val usbDiagPort: StateFlow<UsbDiagUiState> = usbDiagState.asStateFlow()
     private var usbDiagProbeAtElapsed = 0L
@@ -1221,7 +1302,10 @@ class RootDiagViewModel internal constructor(
     }
 
     internal fun leaveForeground() {
-        if (foreground) recordCollectorVisibility(false)
+        if (foreground) {
+            recordCollectorVisibility(false)
+            checkpointFrames("background")
+        }
         foreground = false
         applyCollectionPolicy()
     }
@@ -1233,6 +1317,16 @@ class RootDiagViewModel internal constructor(
             .put("clock_id", SurveyTaskStore.CLOCK_ID)
             .put("collector_run", collectorRuns.lastOrNull()?.optLong("id") ?: JSONObject.NULL)
             .put("foreground", visible).put("service_maintained", RootDiagCollectorService.isMaintained))
+    }
+
+    private fun checkpointFrames(reason: String) {
+        val time = System.currentTimeMillis()
+        val taskId = qmdlTaskId
+        viewModelScope.launch(Dispatchers.IO) {
+            DiagJournal.append(app, FramePerformanceDiagnostics.snapshot()
+                .put("type", "frame_checkpoint").put("t", time).put("reason", reason)
+                .put("clock_id", SurveyTaskStore.CLOCK_ID).put("task_id", taskId ?: JSONObject.NULL))
+        }
     }
 
     internal fun onCollectionPreferenceChanged() = applyCollectionPolicy()
@@ -1395,9 +1489,23 @@ class RootDiagViewModel internal constructor(
         true
     } ?: false
 
+    private fun recordUsbDiagStage(stage: String, probe: UsbDiagProbe? = usbDiagState.value.probe, rc: Int? = null) {
+        DiagJournal.append(app, JSONObject().put("type", "usb_diag_stage")
+            .put("t", System.currentTimeMillis()).put("elapsed_ms", SystemClock.elapsedRealtime())
+            .put("clock_id", SurveyTaskStore.CLOCK_ID).put("stage", stage)
+            .put("collector_run", collectorRuns.lastOrNull()?.optLong("id") ?: JSONObject.NULL)
+            .put("xiaomi14_flow", useXiaomiUsb).put("rooted", probe?.rooted ?: JSONObject.NULL)
+            .put("diag_active", probe?.diagActive ?: JSONObject.NULL)
+            .put("config_has_diag", probe?.config?.let(UsbDiagPort::hasDiag) ?: JSONObject.NULL)
+            .put("state_has_diag", probe?.state?.let(UsbDiagPort::hasDiag) ?: JSONObject.NULL)
+            .put("sys_usb_state_empty", probe?.state?.isBlank() ?: JSONObject.NULL)
+            .put("rc", rc ?: JSONObject.NULL))
+    }
+
     private fun launchUsbDiagWork(block: suspend () -> UsbDiagOutcome?) {
         if (usbDiagState.value.busy) return
         usbDiagState.value = usbDiagState.value.copy(busy = true, outcome = null)
+        recordUsbDiagStage("operation_started")
         viewModelScope.launch {
             val outcome = try {
                 block()
@@ -1406,6 +1514,7 @@ class RootDiagViewModel internal constructor(
             } catch (_: Exception) {
                 UsbDiagOutcome.Failed
             }
+            recordUsbDiagStage("operation_finished_${outcome?.name?.lowercase() ?: "cancelled"}")
             usbDiagState.value = usbDiagState.value.copy(
                 busy = false, held = UsbDiagHold.active.value, outcome = outcome,
             )
@@ -1425,6 +1534,7 @@ class RootDiagViewModel internal constructor(
     internal fun refreshUsbDiagPort() = launchUsbDiagWork {
         val probe = usbDiagController.probe()
         usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
+        recordUsbDiagStage("probe_completed", probe)
         usbDiagState.value = usbDiagState.value.copy(probe = probe, checked = true)
         if (probe != null && probe.rooted && !probe.diagActive && UsbDiagHold.active.value) {
             UsbDiagHold.release(app)
@@ -1445,26 +1555,33 @@ class RootDiagViewModel internal constructor(
             probe == null || !probe.rooted -> return@launchUsbDiagWork UsbDiagOutcome.NoRoot
             !UsbDiagPort.isQualcomm(probe, DeviceSoc.manufacturer) -> return@launchUsbDiagWork UsbDiagOutcome.NotQualcomm
         }
+        recordUsbDiagStage("enable_precheck_passed", probe)
         val restore = UsbDiagPort.restoreTarget(probe.config, probe.persistConfig)
         UsbDiagHold.acquire(app, restore, probe.persistConfig)
+        recordUsbDiagStage("collector_hold_acquired", probe)
         if (probe.diagActive) return@launchUsbDiagWork UsbDiagOutcome.Enabled
         if (!waitForCollectorExit()) {
+            recordUsbDiagStage("collector_exit_timeout", probe)
             UsbDiagHold.release(app)
             return@launchUsbDiagWork UsbDiagOutcome.CollectorBusy
         }
+        recordUsbDiagStage("switch_invoked", probe)
         when (val result = usbDiagController.enable(restore, probe.persistConfig)) {
             is UsbDiagSwitch.Applied -> {
+                recordUsbDiagStage("enable_verified", result.probe, 0)
                 usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
                 UsbDiagOutcome.Enabled
             }
             is UsbDiagSwitch.NotApplied -> {
+                recordUsbDiagStage("enable_not_applied_restored", result.probe)
                 usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
                 UsbDiagHold.release(app)
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
                 UsbDiagOutcome.NotApplied
             }
             UsbDiagSwitch.NoRoot -> {
+                recordUsbDiagStage("enable_no_root", probe)
                 UsbDiagHold.release(app)
                 UsbDiagOutcome.NoRoot
             }
@@ -1622,7 +1739,9 @@ class RootDiagViewModel internal constructor(
             lastNeighborMeasurementAt = signalState.value.lastNeighborMeasurementAt,
         )
         syncCollectorService(RootDiagStatus.Checking)
-        viewModelScope.launch {
+        // Keep the long-lived pipe reader and JSON decode path off Main.
+        // A busy UI must not stop consuming helper stdout and back-pressure DIAG.
+        viewModelScope.launch(captureIo) {
             try {
                 session.collect()
             } finally {
@@ -1770,6 +1889,9 @@ class RootDiagViewModel internal constructor(
     }
 
     private inner class CaptureSession {
+        private val recordingOwners = DiagRecordingPolicy.RecordingOwners()
+        private var lastFormatTask: String? = null
+        private var rawFormatTask = false
         val helper = File(app.applicationInfo.nativeLibraryDir, "libwireless_root_diag.so")
         val run = JSONObject().put("type", "collector_run").put("id", nextCollectorRun++)
             .put("started_ms", System.currentTimeMillis()).put("clock_id", SurveyTaskStore.CLOCK_ID)
@@ -1843,12 +1965,28 @@ class RootDiagViewModel internal constructor(
         var readyAt: Long? = null
         val pending = ArrayDeque<DiagRecord>()
         private var lastSignalingFlush = 0L
+        private val dciGaps = DciGapTracker()
         private var maxSignalingBatch = 0
         private var maxSignalingWaitMs = 0L
         val startupLog = ArrayDeque<String>()
         val outputFramer = DiagOutputFramer(MAX_LINE_BYTES)
         var lastFlush = 0L
         var lastHeartbeat = SystemClock.elapsedRealtime()
+        var statusStallStartedAt = 0L
+        var pollReadChunks = 0L
+        var pollZeroReadChunks = 0L
+        var pollBytesRead = 0L
+        var pollLinesRead = 0L
+        var pollReadWallTotalMs = 0L
+        var pollReadWallMaxMs = 0L
+        var pollAvailableMax = 0
+        var pollAvailableLast = 0
+        var pollAvailableZeroChunks = 0L
+        var pollReadChunksAtStatus = 0L
+        var pollZeroReadsAtStatus = 0L
+        var pollBytesAtStatus = 0L
+        var pollLinesAtStatus = 0L
+        var pollReadWallMsAtStatus = 0L
         /* A 2026-11-28 export showed runs whose status line stopped for up to
            754 s while other records kept arriving; the old watchdog only counted
            status lines and killed such a process after 16 s, which is what
@@ -1887,6 +2025,10 @@ class RootDiagViewModel internal constructor(
         var receiveWallMs = 0L
         var receiveWallMaxMs = 0L
         var receiveWallOverBudget = 0L
+        var invalidJsonLines = 0L
+        var invalidJsonOverlongLines = 0L
+        var malformedRecords = 0L
+        private var invalidJsonReported = 0L
         private var receiveBatchYields = 0L
         private var receiveBatchMaxMs = 0L
         private var readChunkMaxMs = 0L
@@ -1944,6 +2086,9 @@ class RootDiagViewModel internal constructor(
             .put("json_parse_wall_ms", jsonParseMs)
             .put("json_parse_max_ms", jsonParseMaxMs)
             .put("json_parse_over_16ms", jsonParseOverBudget)
+            .put("invalid_json_lines", invalidJsonLines)
+            .put("invalid_json_overlong_lines", invalidJsonOverlongLines)
+            .put("malformed_records", malformedRecords)
             .put("records_received", receivedRecords)
             .put("receive_wall_ms", receiveWallMs)
             .put("receive_wall_max_ms", receiveWallMaxMs)
@@ -2204,10 +2349,18 @@ class RootDiagViewModel internal constructor(
             val tasks = taskStore
             val fileTask = qmdlTaskId?.takeIf { qmdlState.value.phase != QmdlPhase.Idle }
             val observationTask = tasks?.active?.value
-            val task = observationTask?.takeIf {
-                it.ownsDiagnostic(value.optLong("t"), receivedTime, now, SurveyTaskStore.CLOCK_ID)
+            if (lastFormatTask != observationTask?.id) {
+                lastFormatTask = observationTask?.id
+                rawFormatTask = observationTask != null && observationTask.needLog &&
+                    DiagRecordingPolicy.automaticRecordingFormat(true, recallSurveyRecordingFormat(app, observationTask.id)) != null
             }
-            val taskId = fileTask ?: observationTask?.id
+            val sequence = if (value.has("record_sequence")) value.optLong("record_sequence") else null
+            val taskId = recordingOwners.resolve(sequence, value.optString("record_session"),
+                fileTask, observationTask?.id, rawFormatTask)
+            val task = observationTask?.takeIf {
+                (sequence == null || it.id == taskId) &&
+                    it.ownsDiagnostic(value.optLong("t"), receivedTime, now, SurveyTaskStore.CLOCK_ID)
+            }
             value.put("task_id", taskId ?: JSONObject.NULL).put("received_time_ms", receivedTime)
                 .put("received_elapsed_ms", now).put("clock_id", SurveyTaskStore.CLOCK_ID)
                 .put("collector_run", run.optLong("id"))
@@ -2261,6 +2414,22 @@ class RootDiagViewModel internal constructor(
                 if (previous?.first == provider && now - previous.second < 60_000) return
                 providerNotices[provider.name] = provider to now
             }
+            if (persistPrimary && type == "rrc") dciGaps.onRrc(value)
+            if (persistPrimary && type == "status") {
+                dciGaps.observe(value)?.let { phase ->
+                    // Old status heartbeats are filtered when exporting after a restart.
+                    val gap = JSONObject().put("type", "dci_log_gap").put("phase", phase)
+                    for (key in listOf("t", "clock_id", "collector_run", "task_id", "selected_slot",
+                        "diagnostic_sim", "subscription_epoch", "dci_proc", "dci_last_log_mono_ms", "dci_resume_mono_ms",
+                        "dci_callbacks", "dci_log_age_ms", "dci_log_gaps_2s", "dci_log_last_gap_ms",
+                        "dci_log_inflight", "dci_log_max_work_ms", "dci_client_generation", "dci_channel",
+                        "dci_realtime_status", "dci_health", "decode_queued", "diag_recovery_age_s")) {
+                        if (value.has(key)) gap.put(key, value.opt(key))
+                    }
+                    dciGaps.annotate(gap)
+                    DiagJournal.append(app, gap)
+                }
+            }
             if (persistPrimary) recordDiagnostic(value)
             if (contextEpoch != receivedEpoch) return
             // A native serving snapshot can outlive a SIM replacement; wait for a new observation.
@@ -2279,7 +2448,7 @@ class RootDiagViewModel internal constructor(
                 "ims_state", "ims_reg", "ims_call" -> receiveImsEvidence(value, type, isStateChange, now)
                 "qmdl" -> receiveQmdl(value)
                 "mr_sample", "neighbor_probe_sample", "unknown_layout", "layout_seen",
-                "dci_channel", "dci_health", "dci_registration", "diag_recovery", "sim_measurement_status" -> Unit
+                "dci_channel", "dci_health", "dci_registration", "dci_buffer", "diag_recovery", "sim_measurement_status" -> Unit
                 "nr_ca_state" -> receiveCaState(value, now)
                 else -> receiveRadioRecord(value, messageRat, now, task, tasks, rawPdu, rawText)
             }
@@ -2542,6 +2711,17 @@ class RootDiagViewModel internal constructor(
             if (next == RootDiagStatus.Running && readyAt == null) readyAt = now
             val statusGap = now - lastHeartbeat
             if (statusGap > maxStatusGapMs) maxStatusGapMs = statusGap
+            if (statusStalled) {
+                val stallDuration = if (statusStallStartedAt > 0) now - statusStallStartedAt else statusGap
+                DiagJournal.append(app, statusGapDiagnostic("collector_status_recovered", now)
+                    .put("status_gap_ms", statusGap)
+                    .put("stall_duration_ms", stallDuration)
+                    .put("recovered_status_t", value.optLong("t", -1))
+                    .put("recovered_status_uptime_s", value.optLong("uptime_s", -1))
+                    .put("recovered_status_pkts", value.optLong("pkts", -1))
+                    .put("recovered_status_dci_callbacks", value.optLong("dci_callbacks", -1)))
+            }
+            statusStallStartedAt = 0L
             statusStalled = false
             status = next
             errorCode = value.optInt("rc").takeIf { it != 0 }
@@ -2556,6 +2736,11 @@ class RootDiagViewModel internal constructor(
                 if (value.has(key)) reception.packets(sim, value.optLong(key), now)
             }
             lastHeartbeat = now
+            pollReadChunksAtStatus = pollReadChunks
+            pollZeroReadsAtStatus = pollZeroReadChunks
+            pollBytesAtStatus = pollBytesRead
+            pollLinesAtStatus = pollLinesRead
+            pollReadWallMsAtStatus = pollReadWallTotalMs
             val snapLock = value.optLong("snap_lock_ms")
             val snapQmdl = value.optLong("snap_qmdl_ms")
             if (snapLock > 0 || snapQmdl > 0) {
@@ -2622,6 +2807,13 @@ class RootDiagViewModel internal constructor(
                 currentSegment = value.optInt("segment"),
                 droppedRecords = value.optLong("dropped_records", current.droppedRecords),
             )
+            val packetBucket = value.optLong("packets") / 1_000
+            val previousPacketBucket = current.packets / 1_000
+            if (current.phase != qmdlState.value.phase || value.optBoolean("file_open") != current.fileOpen ||
+                value.optBoolean("mask_done") != current.maskDone || packetBucket > previousPacketBucket ||
+                value.optInt("rc") != 0) {
+                recordRecordingStage("collector_${state}", command = qmdlCommand)
+            }
             val result = when (value.optString("state")) {
                 "stopped" -> QmdlResult.Saved
                 "limit" -> QmdlResult.Limited
@@ -2631,6 +2823,7 @@ class RootDiagViewModel internal constructor(
             if ((state == "recording" && value.optBoolean("file_open") &&
                     (qmdlCommand == 'Q' || qmdlCommand == 'D')) || result != null) qmdlDeadline = null
             if (result != null) {
+                checkpointFrames("recording_end")
                 qmdlCommand = null
                 withContext(NonCancellable) { finishQmdl(result) }
             }
@@ -3393,6 +3586,7 @@ class RootDiagViewModel internal constructor(
                                         receive(parsed)
                                     } catch (_: org.json.JSONException) {
                                         invalidLineCount++
+                                        malformedRecords++
                                     }
                                     val lineCost = SystemClock.elapsedRealtime() - lineEntered
                                     linesSinceStatus++
@@ -3405,11 +3599,16 @@ class RootDiagViewModel internal constructor(
                                             slowestLineType = lineType
                                         }
                                     }
-                                } else invalidLineCount++
+                                } else {
+                                    noteInvalidJson("parse_failed", text.length)
+                                }
                                 phaseMarker = "read"
                             }
                         }
-                        if (overlong) invalidLineCount++
+                        if (overlong) {
+                            invalidLineCount++
+                            invalidJsonOverlongLines++
+                        }
                         line.reset()
                         overlong = false
                     } else if (line.size() < MAX_LINE_BYTES) {
@@ -3464,7 +3663,7 @@ class RootDiagViewModel internal constructor(
                 }
                 val timeout = if (status == RootDiagStatus.Checking) 25_000 else 16_000
                 if (now - maxOf(lastHeartbeat, lastLineAt) >= timeout) { exitReason = "heartbeat_timeout"; break }
-                if (size < buffer.size) delay(40) else yield()
+                if (size == 0) delay(40) else yield()
             } while (true)
             status = when (status) {
                 RootDiagStatus.Checking -> RootDiagStatus.Denied
@@ -3514,6 +3713,13 @@ class RootDiagViewModel internal constructor(
                 val readUptime = SystemClock.uptimeMillis()
                 val readWallMs = readFinished - readStarted
                 readChunkMaxMs = maxOf(readChunkMaxMs, readWallMs)
+                pollReadChunks++
+                pollReadWallTotalMs += readWallMs
+                pollReadWallMaxMs = maxOf(pollReadWallMaxMs, readWallMs)
+                if (size <= 0) pollZeroReadChunks++ else pollBytesRead += size
+                pollLinesRead += output.lines.size
+                pollAvailableMax = maxOf(pollAvailableMax, pollAvailableLast)
+                if (pollAvailableLast == 0) pollAvailableZeroChunks++
                 notePollGap(readFinished - previousElapsed, readUptime - previousUptime, readWallMs)
                 invalidLineCount += output.invalidLines
                 receiveBatch(output.lines)
@@ -3535,7 +3741,7 @@ class RootDiagViewModel internal constructor(
                 /* Only a fully silent stream is dead. A missing status line while
                  * other records still arrive is recorded, not fatal. */
                 if (now - maxOf(lastHeartbeat, lastLineAt) >= timeout) return "heartbeat_timeout"
-                if (size < buffer.size) delay(40) else yield()
+                if (size == 0) delay(if (signalingState.subscriptionCount.value > 0) 16L else 40L) else yield()
             }
         }
 
@@ -3545,6 +3751,7 @@ class RootDiagViewModel internal constructor(
             for ((index, line) in lines.withIndex()) {
                 receiveLine(line)
                 if (index < lines.lastIndex && SystemClock.uptimeMillis() - sliceStarted >= RECEIVE_SLICE_MS) {
+                    publishPendingIfDue(SystemClock.elapsedRealtime())
                     receiveBatchYields++
                     yield()
                     sliceStarted = SystemClock.uptimeMillis()
@@ -3564,7 +3771,12 @@ class RootDiagViewModel internal constructor(
                 .put("sleep_gap_ms", (elapsedMs - uptimeMs).coerceAtLeast(0))
                 .put("read_chunk_wall_ms", readWallMs).put("foreground", foreground)
                 .put("service_maintained", RootDiagCollectorService.isMaintained)
-                .put("qmdl_phase", qmdlState.value.phase.name).put("last_type", lastLineType))
+                .put("read_chunks", pollReadChunks).put("zero_read_chunks", pollZeroReadChunks)
+                .put("bytes_read", pollBytesRead).put("lines_read", pollLinesRead)
+                .put("available_last", pollAvailableLast).put("available_max", pollAvailableMax)
+                .put("last_status_age_ms", (SystemClock.elapsedRealtime() - lastHeartbeat).coerceAtLeast(0))
+                .put("qmdl_phase", qmdlState.value.phase.name).put("last_type", lastLineType)
+                .put("last_phase", phaseMarker).put("process_alive", process?.isAlive ?: false))
         }
 
         private fun requestedExit(): String? = stopRequest?.trace?.takeIf {
@@ -3611,11 +3823,12 @@ class RootDiagViewModel internal constructor(
                     RecordingSimDecision.Wait -> return
                     is RecordingSimDecision.Ready -> {
                         selectedRecordingSim = decision.recordingSim
-                        val fallback = decision.fallback
-                        if (fallback != null) {
-                            noteRecordingSimFallback(taskId, fallback, inputs)
-                            qmdlState.value = qmdlState.value.copy(allSimsFallback = true)
-                        }
+                    }
+                    is RecordingSimDecision.Unavailable -> {
+                        noteRecordingSimUnavailable(taskId, decision.reason, inputs)
+                        blockQmdlAutoStart()
+                        finishQmdl(QmdlResult.Error)
+                        return
                     }
                 }
             }
@@ -3630,6 +3843,7 @@ class RootDiagViewModel internal constructor(
                 }.isSuccess
             }
             if (prepared && taskId == eligibleQmdlTask() && qmdlState.value.phase == QmdlPhase.Starting) {
+                if (taskId != null) recordingSession.sessionId?.let { recordingOwners.register(it, taskId) }
                 sendQmdlCommand(running, format.command)
             } else {
                 val result = if (!prepared && taskId != null && taskId == eligibleQmdlTask()) QmdlResult.Error
@@ -3641,6 +3855,7 @@ class RootDiagViewModel internal constructor(
         private suspend fun sendQmdlCommand(running: Process, command: Char) {
             qmdlCommand = command
             qmdlDeadline = SystemClock.elapsedRealtime() + QMDL_ACK_TIMEOUT
+            recordRecordingStage("command_sent", command = command)
             withContext(captureIo) {
                 running.outputStream.write(command.code)
                 running.outputStream.flush()
@@ -3657,8 +3872,26 @@ class RootDiagViewModel internal constructor(
 
         private suspend fun readChunk(stream: InputStream): Pair<Int, DiagOutputLines> = withContext(captureIo) {
             val available = stream.available()
+            pollAvailableLast = available
             val size = if (available > 0) stream.read(buffer, 0, minOf(available, buffer.size)) else 0
             size to if (size > 0) outputFramer.append(buffer, size) else DiagOutputLines()
+        }
+
+        private fun recordInvalidJson(text: String, reason: String) {
+            noteInvalidJson(reason, text.length)
+        }
+
+        private fun noteInvalidJson(reason: String, lineLength: Int) {
+            invalidLineCount++
+            invalidJsonLines++
+            invalidJsonReported++
+            if (invalidJsonReported == 1L || invalidJsonReported % 50L == 0L) {
+                DiagJournal.append(app, JSONObject().put("type", "collector_invalid_json")
+                    .put("t", System.currentTimeMillis()).put("elapsed_ms", SystemClock.elapsedRealtime())
+                    .put("clock_id", SurveyTaskStore.CLOCK_ID).put("collector_run", run.optLong("id"))
+                    .put("reason", reason).put("line_length", lineLength)
+                    .put("total_invalid_lines", invalidJsonLines))
+            }
         }
 
         private suspend fun receiveLine(text: String) {
@@ -3681,13 +3914,15 @@ class RootDiagViewModel internal constructor(
                 parseDiagJson(text, captureIo)
             } catch (_: org.json.JSONException) {
                 null
+            } catch (_: Exception) {
+                null
             }
             val parseCost = SystemClock.elapsedRealtime() - parseStarted
             jsonParseMs += parseCost
             jsonParseMaxMs = maxOf(jsonParseMaxMs, parseCost)
             if (parseCost > PERFORMANCE_BUDGET_MS) jsonParseOverBudget++
             if (value == null) {
-                invalidLineCount++
+                recordInvalidJson(text, "parse_failed")
                 phaseMarker = "read"
                 return
             }
@@ -3731,20 +3966,68 @@ class RootDiagViewModel internal constructor(
             if (gap > maxStatusGapMs) maxStatusGapMs = gap
             if (gap < STATUS_STALL_MS || statusStalled) return
             statusStalled = true
+            statusStallStartedAt = now
             statusStalls++
-            DiagJournal.append(app, JSONObject().put("type", "collector_status_stall")
+            DiagJournal.append(app, statusGapDiagnostic("collector_status_stall", now)
+                .put("status_gap_ms", gap))
+        }
+
+        private fun statusGapDiagnostic(type: String, now: Long): JSONObject {
+            val elapsedSinceStatus = if (lastHeartbeat > 0) now - lastHeartbeat else -1L
+            return JSONObject().put("type", type)
                 .put("t", System.currentTimeMillis())
+                .put("elapsed_ms", now)
+                .put("clock_id", SurveyTaskStore.CLOCK_ID)
                 .put("collector_run", run.optLong("id"))
-                .put("status_gap_ms", gap)
-                .put("last_type", lastLineType)
+                .put("status", status.name)
+                .put("status_stalled", statusStalled)
+                .put("status_stall_count", statusStalls)
+                .put("last_status_elapsed_ms", lastHeartbeat)
+                .put("elapsed_since_status_ms", elapsedSinceStatus)
+                .put("last_line_elapsed_ms", lastLineAt)
+                .put("elapsed_since_line_ms", now - lastLineAt)
+                .put("last_status_payload_t", run.optJSONObject("last_status")?.optLong("t", -1) ?: -1L)
+                .put("last_status_payload_state", run.optJSONObject("last_status")?.optString("state").orEmpty())
+                .put("last_status_payload_uptime_s", run.optJSONObject("last_status")?.optLong("uptime_s", -1) ?: -1L)
+                .put("last_status_payload_pkts", run.optJSONObject("last_status")?.optLong("pkts", -1) ?: -1L)
+                .put("last_status_payload_dci_callbacks", run.optJSONObject("last_status")?.optLong("dci_callbacks", -1) ?: -1L)
+                .put("last_status_payload_dci_log_age_ms", run.optJSONObject("last_status")?.optLong("dci_log_age_ms", -1) ?: -1L)
+                .put("last_status_payload_decode_dropped", run.optJSONObject("last_status")?.optLong("decode_dropped", -1) ?: -1L)
+                .put("last_line_type", lastLineType)
                 .put("lines_since_status", linesSinceStatus)
-                .put("status", status.name))
+                .put("last_phase", phaseMarker)
+                .put("poll_read_chunks_since_status", pollReadChunks - pollReadChunksAtStatus)
+                .put("poll_zero_read_chunks_since_status", pollZeroReadChunks - pollZeroReadsAtStatus)
+                .put("poll_bytes_read_since_status", pollBytesRead - pollBytesAtStatus)
+                .put("poll_lines_read_since_status", pollLinesRead - pollLinesAtStatus)
+                .put("poll_read_wall_ms_since_status", pollReadWallTotalMs - pollReadWallMsAtStatus)
+                .put("poll_read_chunks_total", pollReadChunks)
+                .put("poll_zero_read_chunks_total", pollZeroReadChunks)
+                .put("poll_available_zero_chunks_total", pollAvailableZeroChunks)
+                .put("poll_available_last", pollAvailableLast)
+                .put("poll_available_max", pollAvailableMax)
+                .put("poll_bytes_read_total", pollBytesRead)
+                .put("poll_lines_read_total", pollLinesRead)
+                .put("poll_read_wall_total_ms", pollReadWallTotalMs)
+                .put("poll_read_wall_max_ms", pollReadWallMaxMs)
+                .put("read_chunk_max_ms", readChunkMaxMs)
+                .put("collector_process_alive", process?.isAlive ?: false)
+                .put("qmdl_phase", qmdlState.value.phase.name)
+                .put("qmdl_command_pending", qmdlCommand != null)
+                .put("task_id", activeTask?.id ?: JSONObject.NULL)
+                .put("foreground", foreground)
+                .put("service_maintained", RootDiagCollectorService.isMaintained)
+        }
+
+        private fun publishPendingIfDue(now: Long) {
+            if (pending.isEmpty()) return
+            val interval = if (signalingState.subscriptionCount.value > 0) SIGNALING_INTERVAL_MS else 200L
+            if (now - lastSignalingFlush >= interval) publishSignaling()
         }
 
         private fun publishIfDue(now: Long) {
             if (!servingAcquired && now - lastFlush < PUBLISH_INTERVAL_MS) {
-                if (pending.isNotEmpty() && signalingState.subscriptionCount.value > 0 &&
-                    now - lastSignalingFlush >= SIGNALING_INTERVAL_MS) publishSignaling()
+                publishPendingIfDue(now)
                 return
             }
             servingAcquired = false

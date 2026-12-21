@@ -263,7 +263,7 @@ private fun UsbDiagPortSetting(rootDiag: RootDiagViewModel) {
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.usb_diag_explanation, UsbDiagPort.PRIMARY_CONFIG), letterSpacing = 0.sp)
+            Text(stringResource(R.string.usb_diag_explanation, if (rootDiag.useXiaomiUsb) UsbDiagPort.XIAOMI_CONFIG else UsbDiagPort.PRIMARY_CONFIG), letterSpacing = 0.sp)
             Text(stringResource(R.string.usb_diag_conflict_note), letterSpacing = 0.sp)
             val status = when {
                 !state.checked || state.busy -> stringResource(R.string.usb_diag_checking)

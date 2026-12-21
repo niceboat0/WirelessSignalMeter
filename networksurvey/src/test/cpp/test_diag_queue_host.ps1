@@ -35,6 +35,9 @@ if ($LASTEXITCODE) { throw 'Health production extraction failed' }
     'event' = (Block 'static void on_event(unsigned char *data, int len) {' 'static void emit_serving_locked(')
     'reopen' = (Block 'static void dci_resubscribe_open(' 'static int dci_reregister_client(')
     'recover' = (Block 'static void dci_resubscribe_base(' 'static void dci_stop(')
+    'buffer' = ((Block 'static int (*p_dci_drain)' '/* Register the data-arrival signal') +
+        (Block 'struct dci_drain_ticket {' 'static void *qmdl_mask_worker(') +
+        (Block 'static void dci_schedule_drain(' 'static void qmdl_stop_mask_worker('))
 }.GetEnumerator() | ForEach-Object {
     [IO.File]::WriteAllText((Join-Path $target "diag_dci_$($_.Key)_under_test.inc"), $_.Value)
 }
@@ -86,3 +89,4 @@ Write-Output 'PASS DCI health: ABI, optional support, cached status, lock isolat
 $result = [DiagQueueHostTests]::test_diag_dci()
 if ($result) { throw "DCI lifecycle test failed at line $result" }
 Write-Output 'PASS production DCI: signal isolation, ordered close/open, overflow fallback, mask restoration, optional health queries, counter resets and extended event callbacks'
+Write-Output 'PASS DCI buffer: optional listener, quiet interval, single drain, cooldown, stale requests, timeouts and vendor rejection'

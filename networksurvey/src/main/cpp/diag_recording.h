@@ -4,12 +4,14 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifndef DIAG_REC_LIMIT
 /* Per-file rollover threshold. This is never a limit on the recording session. */
 #define DIAG_REC_LIMIT (256LL * 1024 * 1024)
 #endif
-#define DIAG_REC_SLOTS 256
+#define DIAG_REC_SLOTS 2048
+#define DIAG_REC_BYTES (16u * 1024 * 1024)
 #define DIAG_REC_RECORD 65535
 #define DIAG_REC_BUFFER (256 * 1024)
 
@@ -22,7 +24,14 @@ struct diag_rec_item {
 };
 
 struct diag_rec_queue {
-    struct diag_rec_item items[DIAG_REC_SLOTS];
+    struct diag_rec_meta {
+        uint16_t len;
+        uint8_t sim;
+        uint64_t sequence;
+        int64_t wall_ms, mono_ms;
+    } items[DIAG_REC_SLOTS];
+    uint8_t payload[DIAG_REC_BYTES];
+    unsigned read_offset, used;
     unsigned head, tail, count, high_water;
     uint64_t accepted, dropped;
 };
@@ -30,14 +39,18 @@ struct diag_rec_queue {
 static int diag_rec_push(struct diag_rec_queue *q, const uint8_t *data, uint16_t len,
                          int64_t wall, int64_t mono) {
     if (!data || len < 12 || ((unsigned)data[0] | ((unsigned)data[1] << 8)) != len) return 0;
-    if (q->count == DIAG_REC_SLOTS) { q->dropped++; return -1; }
-    struct diag_rec_item *item = &q->items[q->tail];
+    if (q->count == DIAG_REC_SLOTS || len > DIAG_REC_BYTES - q->used) { q->dropped++; return -1; }
+    struct diag_rec_meta *item = &q->items[q->tail];
     item->len = len;
     item->sim = 0;
     item->sequence = ++q->accepted;
     item->wall_ms = wall;
     item->mono_ms = mono;
-    for (unsigned i = 0; i < len; i++) item->data[i] = data[i];
+    unsigned offset = (q->read_offset + q->used) % DIAG_REC_BYTES;
+    unsigned first = len < DIAG_REC_BYTES - offset ? len : DIAG_REC_BYTES - offset;
+    memcpy(q->payload + offset, data, first);
+    if (first < len) memcpy(q->payload, data + first, len - first);
+    q->used += len;
     q->tail = (q->tail + 1) % DIAG_REC_SLOTS;
     if (++q->count > q->high_water) q->high_water = q->count;
     return 1;
@@ -64,13 +77,18 @@ static int diag_rec_push_sim(struct diag_rec_queue *q, const uint8_t *data, uint
 
 static int diag_rec_pop(struct diag_rec_queue *q, struct diag_rec_item *out) {
     if (!q->count) return 0;
-    const struct diag_rec_item *item = &q->items[q->head];
+    const struct diag_rec_meta *item = &q->items[q->head];
     out->len = item->len;
     out->sim = item->sim;
     out->sequence = item->sequence;
     out->wall_ms = item->wall_ms;
     out->mono_ms = item->mono_ms;
-    for (unsigned i = 0; i < item->len; i++) out->data[i] = item->data[i];
+    unsigned available = DIAG_REC_BYTES - q->read_offset;
+    unsigned first = item->len < available ? item->len : available;
+    memcpy(out->data, q->payload + q->read_offset, first);
+    if (first < item->len) memcpy(out->data + first, q->payload, item->len - first);
+    q->read_offset = (q->read_offset + item->len) % DIAG_REC_BYTES;
+    q->used -= item->len;
     q->head = (q->head + 1) % DIAG_REC_SLOTS;
     q->count--;
     return 1;

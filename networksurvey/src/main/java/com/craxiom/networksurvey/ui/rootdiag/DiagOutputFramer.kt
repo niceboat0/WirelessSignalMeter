@@ -23,18 +23,18 @@ internal class DiagOutputFramer(private val maxLineBytes: Int) {
 
         val lines = ArrayList<String>()
         var invalidLines = 0
-        for (index in 0 until size) {
-            val byte = buffer[index].toInt()
-            when {
-                byte == '\n'.code -> {
-                    if (overlong) invalidLines++
-                    else if (line.size() > 0) lines.add(line.toString(Charsets.UTF_8.name()))
-                    line.reset()
-                    overlong = false
-                }
-                !overlong && line.size() < maxLineBytes -> line.write(byte)
-                else -> overlong = true
-            }
+        var start = 0
+        for (index in 0..size) {
+            if (index < size && buffer[index].toInt() != '\n'.code) continue
+            val count = index - start
+            if (count > maxLineBytes - line.size()) overlong = true
+            if (!overlong && count > 0) line.write(buffer, start, count)
+            if (index == size) break
+            if (overlong) invalidLines++
+            else if (line.size() > 0) lines.add(line.toString(Charsets.UTF_8.name()))
+            line.reset()
+            overlong = false
+            start = index + 1
         }
         return DiagOutputLines(lines, invalidLines)
     }

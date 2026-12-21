@@ -3,6 +3,8 @@ package com.craxiom.networksurvey.ui.main
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.craxiom.networksurvey.util.FramePerformanceDiagnostics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
@@ -90,6 +92,10 @@ fun NavGraphBuilder.mainGraph(
         }
 
         composable(NavOption.TowerMap.name) {
+            LifecycleResumeEffect(Unit) {
+                FramePerformanceDiagnostics.tag("tower_map")
+                onPauseOrDispose { FramePerformanceDiagnostics.tag("") }
+            }
             val subscriptionId = mainNavController.previousBackStackEntry?.savedStateHandle
                 ?.get<Int>(ServingCellInfo.SUBSCRIPTION_KEY)
             val initial = sharedViewModel.latestServingCellInfo
@@ -111,6 +117,10 @@ fun NavGraphBuilder.mainGraph(
         }
 
         composable(NavOption.TestPlans.name) {
+            LifecycleResumeEffect(Unit) {
+                FramePerformanceDiagnostics.tag("test_plans")
+                onPauseOrDispose { FramePerformanceDiagnostics.tag("") }
+            }
             TestPlansScreen(
                 onBack = { mainNavController.navigateUp() },
                 onOpenTaskMap = {

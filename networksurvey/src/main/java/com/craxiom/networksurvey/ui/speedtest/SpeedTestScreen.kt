@@ -1,5 +1,7 @@
 package com.craxiom.networksurvey.ui.speedtest
 
+import com.craxiom.networksurvey.ui.common.SelectionChip
+import com.craxiom.networksurvey.ui.common.selectionSegmentColors
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -133,8 +135,9 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val values = run.values
     val measureUpload = run.request?.upload == true
     var upload by rememberSaveable { mutableStateOf(false) }
-    var advanced by rememberSaveable { mutableStateOf(false) }
+    var advanced by rememberSaveable { mutableStateOf(true) }
     var seconds by rememberSaveable { mutableStateOf("10") }
+    var ignoreSeconds by rememberSaveable { mutableStateOf("0") }
     var streams by rememberSaveable { mutableStateOf("4") }
     var size by rememberSaveable { mutableStateOf("10") }
     var uploadByTime by rememberSaveable { mutableStateOf(true) }
@@ -175,6 +178,7 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 streams = active.streams.toString()
                 repeats = active.repeats.toString()
                 interval = active.intervalSeconds.toString()
+                ignoreSeconds = active.ignoreSeconds.toString()
             }
             records = history
             nodes = withContext(Dispatchers.IO) { SpeedNodeRepository.cached(context) }
@@ -298,13 +302,16 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         val duration = seconds.toIntOrNull()?.takeIf { it in MIN_SPEED_SECONDS..MAX_SPEED_SECONDS }
         val uploadSize = size.toIntOrNull()?.takeIf { it in 1..500 }
         val timed = !isUpload || uploadByTime
-        if (count == null || wait == null || connections == null || (isUpload && uploadSize == null) ||
+        val ignored = ignoreSeconds.toIntOrNull()?.takeIf {
+            it in 0 until MAX_SPEED_SECONDS && (!timed || duration != null && it < duration)
+        }
+        if (ignored == null || count == null || wait == null || connections == null || (isUpload && uploadSize == null) ||
             (timed && duration == null)) {
             message = "请检查测速参数的取值范围"
             advanced = true
             return
         }
-        val request = SpeedRunRequest(server, isUpload, timed, duration, uploadSize, connections, count, wait)
+        val request = SpeedRunRequest(server, isUpload, timed, duration, uploadSize, connections, count, wait, ignored)
         val config = server
         val connectionCount = streams
         // Persist now so coming back to this screen mid-run shows the server being tested.
@@ -388,7 +395,7 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                         HorizontalDivider(color = DashboardCardDefaults.outlineVariant())
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             SpeedStat("峰值", (result?.peak ?: values.maxOrNull())?.let(::formatRate) ?: "—", Modifier.weight(1f))
-                            SpeedStat("流量", (result?.bytes ?: if (running) sample?.bytes else null)
+                            SpeedStat("流量", (result?.totalBytes ?: if (running) sample?.bytes else null)
                                 ?.let(::formatTraffic) ?: "—", Modifier.weight(1f))
                         }
                         Button(
@@ -412,7 +419,7 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                             SpeedProtocol.entries.forEachIndexed { index, option ->
                                 SegmentedButton(
                                     selected = protocol == option, onClick = { protocol = option },
-                                    shape = SegmentedButtonDefaults.itemShape(index, SpeedProtocol.entries.size), enabled = !busy,
+                                    colors = selectionSegmentColors(), shape = SegmentedButtonDefaults.itemShape(index, SpeedProtocol.entries.size), enabled = !busy,
                                 ) { Text(option.label) }
                             }
                         }
@@ -424,14 +431,14 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("域名解析", style = MaterialTheme.typography.bodyMedium)
                             IpFamily.entries.forEach { family ->
-                                FilterChip(server.ipFamily == family, { edit(server.copy(ipFamily = family)) },
+                                SelectionChip(server.ipFamily == family, { edit(server.copy(ipFamily = family)) },
                                     { Text(family.label) }, enabled = !busy)
                             }
                         }
                         if (protocol != SpeedProtocol.HTTP) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(!isUpload, { upload = false }, { Text("下载") }, enabled = !busy)
-                                FilterChip(isUpload, { upload = true }, { Text("上传") }, enabled = !busy)
+                                SelectionChip(!isUpload, { upload = false }, { Text("下载") }, enabled = !busy)
+                                SelectionChip(isUpload, { upload = true }, { Text("上传") }, enabled = !busy)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (isUpload) SpeedField(server.uploadPath, { edit(server.copy(uploadPath = it)) },
@@ -491,9 +498,14 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                             else -> "$size MB · $streams 路并发"
                         }, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                         if (advanced) {
+                            NumericSpeedField(ignoreSeconds, { ignoreSeconds = it },
+                                if (!isUpload || uploadByTime) "忽略秒数 · 0 至测速秒数减 1" else "忽略秒数 · 0–${MAX_SPEED_SECONDS - 1}",
+                                !busy, Modifier.fillMaxWidth())
+                            Text("从首个数据开始计时，忽略时段不计入平均和峰值速率，总测速时长不变。流量包含忽略时段。按大小上传若提前结束，将提示无有效统计数据。",
+                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                             if (isUpload) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(uploadByTime, { uploadByTime = true }, { Text("按时长") }, enabled = !busy)
-                                FilterChip(!uploadByTime, { uploadByTime = false }, { Text("按大小") }, enabled = !busy)
+                                SelectionChip(uploadByTime, { uploadByTime = true }, { Text("按时长") }, enabled = !busy)
+                                SelectionChip(!uploadByTime, { uploadByTime = false }, { Text("按大小") }, enabled = !busy)
                             }
                             val secondsLabel = "秒数 · $MIN_SPEED_SECONDS–$MAX_SPEED_SECONDS"
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

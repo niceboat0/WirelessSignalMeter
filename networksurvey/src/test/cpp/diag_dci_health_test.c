@@ -47,6 +47,8 @@ static int64_t pkt_now_ms(void) { return clock_ms; }
 static void emit_locked(const char *json) { (void)json; }
 static void elog(const char *format, ...) { (void)format; }
 static int (*p_health)(int, struct diag_dci_health *, int);
+static int (*p_get_real_time_status)(int *);
+static int (*p_vote_real_time)(int, int);
 static int g_stop, g_dci_client_id, g_dci_client_rc, g_dci_setver_rc, g_dci_stream_rc, g_sim_tags;
 static _Atomic(int) g_proc;
 static _Atomic(int) g_dci_use_dev_node = 1;

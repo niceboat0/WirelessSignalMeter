@@ -25,6 +25,9 @@ blocks = {
     "event": block("static void on_event(unsigned char *data, int len) {", "static void emit_serving_locked("),
     "reopen": block("static void dci_resubscribe_open(", "static int dci_reregister_client("),
     "recover": block("static void dci_resubscribe_base(", "static void dci_stop("),
+    "buffer": block("static int (*p_dci_drain)", "/* Register the data-arrival signal") +
+              block("struct dci_drain_ticket {", "static void *qmdl_mask_worker(") +
+              block("static void dci_schedule_drain(", "static void qmdl_stop_mask_worker("),
 }
 for name, content in blocks.items():
     (target / f"diag_dci_{name}_under_test.inc").write_text(content, encoding="utf-8")

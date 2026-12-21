@@ -37,15 +37,30 @@ internal object CuTaskExport {
         val files = TaskDatasetStore.recordingFiles(context, taskId).filter { it.extension in setOf("qmdl", "dlf") }
         check(files.isNotEmpty()) { "请先录制 QMDL，再导出 CU" }
         val found = sortedSetOf<Int>()
+        val declaredSims = mutableSetOf<Int>()
         val job = currentCoroutineContext()
         for (directory in files.mapNotNull(File::getParentFile).distinct()) {
             val index = File(directory, "record-index.bin")
             check(index.isFile) { "这份旧录制缺少原始记录索引，请重新录一段后导出 CU" }
+            RecordIndexSim.owner(directory)?.optInt("recording_sim", -1)?.takeIf { it in 1..2 }
+                ?.let(declaredSims::add)
             val legacy = RecordIndexSim.isLegacy(directory)
             indexRows(index) { entry -> job.ensureActive(); found += RecordIndexSim.normalize(entry.sim, legacy) }
         }
         check(found.isNotEmpty()) { "录制索引没有有效记录" }
-        found.map(::Source)
+        sourceChoices(found, declaredSims)
+    }
+
+    internal fun sourceChoices(found: Set<Int>, declaredSims: Set<Int>): List<Source> = when {
+        // Current sessions declare the selected primary data subscription.
+        // Untagged/global frames are folded into that CU in write().
+        declaredSims.size == 1 -> listOf(Source(declaredSims.single()))
+        // A task may span a deliberate default-data-SIM change.
+        declaredSims.size > 1 -> declaredSims.sorted().map(::Source)
+        // A single tagged subscription plus shared records is one source even
+        // in older unfiltered recordings. Preserve the choice for actual dual SIM.
+        found.any { it in 1..2 } -> found.filter { it in 1..2 }.sorted().map(::Source)
+        else -> found.sorted().map(::Source)
     }
 
     fun fileName(name: String, mode: String?, startedAt: Long, sim: Int): String {
@@ -129,7 +144,8 @@ internal object CuTaskExport {
                     val legacy = RecordIndexSim.isLegacy(directory)
                     indexRows(index) { row ->
                         job.ensureActive()
-                        if (RecordIndexSim.normalize(row.sim, legacy) != sim) return@indexRows
+                        val rowSim = RecordIndexSim.normalize(row.sim, legacy)
+                        if (rowSim != sim && !(sim in 1..2 && rowSim == 0)) return@indexRows
                         val volume = volumes[row.segment] ?: throw IOException("CU 原始卷缺失：${row.segment}")
                         val original = volume.value
                         val path = volume.key

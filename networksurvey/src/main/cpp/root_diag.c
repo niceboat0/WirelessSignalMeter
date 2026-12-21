@@ -36,6 +36,7 @@
 #include "sip_sniff.h"
 #include "diag_recording.h"
 #include "diag_grants.h"
+#include "diag_clock.h"
 #ifdef __ANDROID__
 #include <android/log.h>
 #include <sys/system_properties.h>
@@ -68,18 +69,18 @@ static int64_t now_ms(void) {
    parsed from a packet used the late arrival time while logcat SIP lines are near-instant. Live packet events now use
    modem_ts - clock_offset, where clock_offset = running max(modem_ts - arrival) (= the true offset seen at the lowest latency;
    run9: modem clock 521 ms ahead of the AP). Never later than arrival; reset on a clock jump. */
-static int g_in_rec, g_clk_have; static int64_t g_clk_off, g_rec_modem_ms;
+static int g_in_rec;
+static struct diag_clock g_packet_clock;
+static int64_t g_rec_modem_ms, g_rec_time_ms;
 static int64_t pkt_now_ms(void) {
-    int64_t now = now_ms();
-    if (g_in_rec && g_clk_have && g_rec_modem_ms) { int64_t t = g_rec_modem_ms - g_clk_off; return t < now ? t : now; }
-    return now;
+    return g_in_rec && g_rec_time_ms ? g_rec_time_ms : now_ms();
 }
 static void clk_feed(int64_t modem_epoch_ms) {
-    int64_t off = modem_epoch_ms - now_ms();
-    g_rec_modem_ms = 0;
-    if (off > 86400000LL || off < -86400000LL) return;
-    if (!g_clk_have || off > g_clk_off || off < g_clk_off - 3000) { g_clk_off = off; g_clk_have = 1; }
-    g_rec_modem_ms = modem_epoch_ms;
+    struct timespec ts;
+    clock_gettime(CLOCK_BOOTTIME, &ts);
+    int64_t boot = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    g_rec_time_ms = diag_packet_time(&g_packet_clock, modem_epoch_ms, now_ms(), boot);
+    g_rec_modem_ms = g_rec_time_ms ? modem_epoch_ms : 0;
 }
 static int64_t mono_ms(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -256,7 +257,7 @@ static void on_sig(int signo) {
    burst without taking sample-queue slots or delaying RRC/NAS. */
 static struct diag_queue g_dq;
 static struct diag_queue g_dq_lo;
-static struct diag_short_pool g_dq_short;
+static struct diag_short_pool g_dq_short, g_sample_short;
 static unsigned long g_nr_v26_unknown[4];
 static struct diag_latest_set g_latest;
 static pthread_mutex_t g_dq_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -270,18 +271,33 @@ static int g_lc_started, g_lc_fmt, g_lc_alive;
 static unsigned long g_lc_read, g_lc_lines, g_lc_sip, g_lc_rcs;
 static int64_t g_lc_start;
 static int g_diag_ims_pkts;
-static void handle_record(const uint8_t *rec, int len, int sim);
+static struct diag_record_ref g_decoding_record;
+static void handle_record(const uint8_t *rec, int len, int sim, struct diag_record_ref recording);
 static unsigned long g_output_slow_writes;
 static int64_t g_output_write_ms, g_output_write_max_ms;
+static unsigned long g_output_write_failures;
+static int64_t g_output_write_last_slow_ms, g_output_write_last_fail_ms;
 
 static void emit_locked(const char *json) {
     if (g_stop) return;
     int64_t started = mono_ms();
-    if (fprintf(stdout, "%s\n", json) < 0) g_stop = 1;
+    int write_rc = fprintf(stdout, "%s\n", json);
+    if (write_rc < 0) {
+        g_stop = 1;
+        g_output_write_failures++;
+        g_output_write_last_fail_ms = started;
+    }
     int64_t duration = mono_ms() - started;
     g_output_write_ms += duration;
     if (duration > g_output_write_max_ms) g_output_write_max_ms = duration;
-    if (duration > 16) g_output_slow_writes++;
+    if (duration > 16) {
+        g_output_slow_writes++;
+        g_output_write_last_slow_ms = started;
+        if (duration >= 1000) {
+            elog("stdout_write_slow duration_ms=%lld slow_count=%lu failed=%lu rc=%d",
+                 (long long)duration, g_output_slow_writes, g_output_write_failures, write_rc);
+        }
+    }
 }
 
 struct code_stat { uint16_t code; unsigned long count; unsigned long bytes; uint32_t warned_vers[8]; int nwarned; };
@@ -289,6 +305,9 @@ static struct code_stat g_stats[MAX_CODES];
 static int g_nstats;
 static unsigned long g_total_pkts;
 static atomic_ulong g_dci_callbacks, g_dci_bad_frames;
+static atomic_llong g_log_start_ms, g_log_last_gap_ms, g_log_max_work_ms;
+static atomic_llong g_log_resume_ms;
+static atomic_ulong g_log_gaps, g_log_inflight;
 /* Some Qualcomm builds expose a legacy callback path in addition to DCI.  A
  * few Xiaomi vendor images accept the DCI client and masks but never deliver
  * DCI callbacks; keep this path as a compatibility fallback. */
@@ -525,12 +544,17 @@ static void qmdl_status_locked(void) {
 }
 
 /* Only copies complete raw records. Disk I/O never runs under the decode mutex. */
-static void qmdl_submit_sim(const uint8_t *rec, uint16_t len, int sim) {
-    if (!atomic_load(&g_qmdl_active)) return;
+static struct diag_record_ref qmdl_submit_sim(const uint8_t *rec, uint16_t len, int sim) {
+    struct diag_record_ref ref = {0};
+    if (!atomic_load(&g_qmdl_active)) return ref;
     pthread_mutex_lock(&g_record_mu);
     if (g_record_busy && !g_record_stop) {
         int pushed = diag_rec_push_sim(&g_record_queue, rec, len, now_ms(), mono_ms(),
                                       sim, g_record_files.recording_sim);
+        if (pushed > 0) {
+            ref.sequence = g_record_queue.accepted;
+            memcpy(ref.session, g_record_files.session_id, sizeof ref.session);
+        }
         /* Device check for #108: does this modem emit GNSS Position Reports at all? */
         if (pushed > 0 && len >= 4 && (rec[2] | (rec[3] << 8)) == 0x1476) g_record_status.gnss_position++;
         /* A transient full queue increments dropped; it must not discard the
@@ -538,6 +562,7 @@ static void qmdl_submit_sim(const uint8_t *rec, uint16_t len, int sim) {
     }
     pthread_cond_signal(&g_record_cond);
     pthread_mutex_unlock(&g_record_mu);
+    return ref;
 }
 
 /* Callers without a subscription header submit untagged records, never SIM1. */
@@ -813,6 +838,23 @@ static void signal_json_string(int *offset, const char *value) {
 
 static void emit_signaling(struct jb *j, const struct sd_out *out, const struct sd_out *private_out, int incomplete,
                            const char *name, const char *nested_nas, const uint8_t *pdu, int pdu_len) {
+    if (g_in_rec && g_rec_modem_ms) jb_i(j, "modem_time_ms", g_rec_modem_ms);
+    if (g_in_rec) {
+        jb_i(j, "record_sequence", (long long)g_decoding_record.sequence);
+        if (g_decoding_record.callback_ms) {
+            jb_i(j, "callback_time_ms", g_decoding_record.callback_ms);
+            if (g_decoding_record.callback_mono_ms)
+                jb_i(j, "callback_mono_ms", g_decoding_record.callback_mono_ms);
+            if (g_decoding_record.callback_id) {
+                jb_i(j, "callback_id", g_decoding_record.callback_id);
+                jb_i(j, "callback_index", g_decoding_record.callback_index);
+                jb_i(j, "callback_bytes", g_decoding_record.callback_bytes);
+            }
+            jb_i(j, "signal_emit_ms", now_ms());
+        }
+        if (g_decoding_record.session[0])
+            jb_add(j, ",\"record_session\":\"%s\"", g_decoding_record.session);
+    }
     int n = snprintf(g_signal_json, sizeof(g_signal_json), "%s,\"decode_incomplete\":%s",
                      j->b, incomplete ? "true" : "false");
     /* Raw PDU for the copy action (#56). It carries unmasked identities, so the
@@ -2982,7 +3024,7 @@ static int b97f_layout_fits(const uint8_t *b, int n, int off, int nlayers,
             off += 16 + beams * bsz;
         }
     }
-    if (n - off > 3) return 0;
+    if (n - off > 3 && !(rd32(b) == 0x30000 && n - off == 84)) return 0;
     while (off < n) if (b[off++] != 0) return 0;
     return 1;
 }
@@ -6337,7 +6379,7 @@ static void *decode_worker(void *arg) {
         long previous_arfcn = g_nr.arfcn;
         int previous_lte_pci = g_lte.pci;
         long previous_lte_arfcn = g_lte.arfcn;
-        handle_record(tmp, n, it.sim);
+        handle_record(tmp, n, it.sim, it.recording);
         if (high && (previous_lte_pci != g_lte.pci || previous_lte_arfcn != g_lte.arfcn)) {
             diag_epoch_mark(&lte_grant_epochs[sim], timestamp);
             diag_grant_reset(&g_grants[0]);
@@ -6792,9 +6834,10 @@ static int nr_rach_ta(const uint8_t *body, int len) {
  * from qcom-band-menu, itself verified on X60-X85 logs. */
 static void publish_new_serving_locked(struct serving *s);
 
-static void handle_record(const uint8_t *rec, int len, int sim) {
+static void handle_record(const uint8_t *rec, int len, int sim, struct diag_record_ref recording) {
     /* log record: len(2) code(2) ts(8) body */
     if (len < 12) return;
+    g_decoding_record = recording;
     g_cur_sim = diag_sim_state(sim);
     g_sim_pkts[g_cur_sim]++;
     uint16_t code = rd16(rec + 2);
@@ -6914,8 +6957,9 @@ static void handle_record(const uint8_t *rec, int len, int sim) {
 }
 
 /* DCI log callback (libdiag read thread). One or more log records per call. */
-/* DCI log callback (libdiag read thread). One or more log records per call. */
-static int feed_logs(unsigned char *ptr, int len, atomic_ulong *bad_frames) {
+static int feed_logs(unsigned char *ptr, int len, atomic_ulong *bad_frames, int64_t callback_mono,
+                     unsigned long callback_id) {
+    const int64_t callback_ms = now_ms();
     int pos = 0, parsed, records = 0;
     struct diag_log_view log;
     while ((parsed = diag_log_next(ptr, len, &pos, &log)) > 0) {
@@ -6923,7 +6967,13 @@ static int feed_logs(unsigned char *ptr, int len, atomic_ulong *bad_frames) {
         int sim = log.sim;
         int rl = log.len;
         const uint8_t *rec = log.record;
-        qmdl_submit_sim(rec, (uint16_t)rl, sim);
+        struct diag_record_ref recording = qmdl_submit_sim(rec, (uint16_t)rl, sim);
+        recording.callback_ms = callback_ms;
+        recording.callback_mono_ms = callback_mono;
+        // One-based position in the original buffer, including non-signaling records.
+        recording.callback_id = callback_id;
+        recording.callback_index = records;
+        recording.callback_bytes = len;
         if (log.extended && sim == DIAG_SIM_UNKNOWN) {
             /* Keep the raw record, but do not mix unsupported subscriptions
                with untagged state or discard later frames in this callback. */
@@ -6934,7 +6984,7 @@ static int feed_logs(unsigned char *ptr, int len, atomic_ulong *bad_frames) {
                                   1, memory_order_relaxed);
         if (!g_dq_started || rl > DIAG_Q_SLOT) {
             pthread_mutex_lock(&g_mu);
-            handle_record(rec, rl, sim);
+            handle_record(rec, rl, sim, recording);
             pthread_mutex_unlock(&g_mu);
             if (rl > DIAG_Q_SLOT) {
                 pthread_mutex_lock(&g_dq_mu);
@@ -6950,7 +7000,11 @@ static int feed_logs(unsigned char *ptr, int len, atomic_ulong *bad_frames) {
             else {
                 if (diag_code_lane(code) == DIAG_LANE_LOW)
                     diag_q_push_sample(&g_dq_lo, code, rec, (uint16_t)rl, (uint8_t)sim);
-                else diag_q_push(&g_dq, rec, (uint16_t)rl, (uint8_t)sim);
+                else {
+                    unsigned slot = g_dq.head;
+                    if (diag_q_push(&g_dq, rec, (uint16_t)rl, (uint8_t)sim))
+                        g_dq.items[slot].recording = recording;
+                }
             }
             pthread_cond_signal(&g_dq_cv);
             pthread_mutex_unlock(&g_dq_mu);
@@ -6961,8 +7015,24 @@ static int feed_logs(unsigned char *ptr, int len, atomic_ulong *bad_frames) {
 }
 
 static void on_log(unsigned char *ptr, int len) {
-    atomic_fetch_add_explicit(&g_dci_callbacks, 1, memory_order_relaxed);
-    feed_logs(ptr, len, &g_dci_bad_frames);
+    long long start = mono_ms();
+    long long previous = atomic_exchange(&g_log_start_ms, start);
+    if (previous && start - previous >= 2000) {
+        atomic_store(&g_log_last_gap_ms, start - previous);
+        atomic_store(&g_log_resume_ms, start);
+        atomic_fetch_add(&g_log_gaps, 1);
+    }
+    atomic_fetch_add(&g_log_inflight, 1);
+    unsigned long id = atomic_fetch_add_explicit(&g_dci_callbacks, 1, memory_order_relaxed) + 1;
+    feed_logs(ptr, len, &g_dci_bad_frames, start, id);
+    long long work = mono_ms() - start;
+    long long peak = atomic_load(&g_log_max_work_ms);
+    while (work > peak && !atomic_compare_exchange_weak(&g_log_max_work_ms, &peak, work)) {}
+    atomic_fetch_sub(&g_log_inflight, 1);
+}
+
+static unsigned long diag_activity(void) {
+    return atomic_load(&g_dci_callbacks) + atomic_load(&g_legacy_records);
 }
 
 static void on_event(unsigned char *data, int len);
@@ -6984,7 +7054,7 @@ static void on_legacy_log(unsigned char *ptr, int len) {
                                                   memory_order_acquire, memory_order_relaxed)) return;
     /* Decoding is asynchronous. Only this callback's frame boundaries tell us
        whether the payload has already been submitted. */
-    int records = feed_logs(ptr, len, &g_legacy_bad_frames);
+    int records = feed_logs(ptr, len, &g_legacy_bad_frames, 0, 0);
     if (!records) {
         int limit = len < 32 ? len : 32;
         for (int off = 1; off < limit; off++) {
@@ -6992,7 +7062,7 @@ static void on_legacy_log(unsigned char *ptr, int len) {
             unsigned size = (unsigned)ptr[off] | ((unsigned)ptr[off + 1] << 8);
             if (size < 12 || size > (unsigned)(len - off)) continue;
             if ((ptr[off + 2] & 0xF0) != 0xB0 && ptr[off + 2] != 0x15) continue;
-            records = feed_logs(ptr + off, len - off, &g_legacy_bad_frames);
+            records = feed_logs(ptr + off, len - off, &g_legacy_bad_frames, 0, 0);
             if (records) break;
         }
     }
@@ -7227,7 +7297,7 @@ static void dci_health_status_locked(struct jb *j, int64_t now) {
 static void emit_status_locked(const char *state, int rc) {
     struct jb j; jb_init(&j, "status");
     int64_t now = mono_ms();
-    jb_add(&j, ",\"collector_revision\":\"20261212-live-burst-v3\"");
+    jb_add(&j, ",\"collector_revision\":\"20261215-dci-drain-v6\"");
     if (g_first_pkt_mono) jb_add(&j, ",\"first_packet_ms\":%lld", (long long)(g_first_pkt_mono - g_start_mono));
     if (g_first_measurement_mono) jb_add(&j, ",\"first_measurement_ms\":%lld",
                                          (long long)(g_first_measurement_mono - g_start_mono));
@@ -7236,6 +7306,14 @@ static void emit_status_locked(const char *state, int rc) {
     jb_add(&j, ",\"dci_callbacks\":%lu,\"dci_bad_frames\":%lu",
            atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed),
            atomic_load_explicit(&g_dci_bad_frames, memory_order_relaxed));
+    long long last_log = atomic_load(&g_log_start_ms);
+    jb_add(&j, ",\"dci_last_log_mono_ms\":%lld,\"dci_resume_mono_ms\":%lld",
+           last_log, atomic_load(&g_log_resume_ms));
+    jb_add(&j, ",\"dci_log_age_ms\":%lld,\"dci_log_inflight\":%lu,\"dci_log_max_work_ms\":%lld"
+               ",\"dci_log_gaps_2s\":%lu,\"dci_log_last_gap_ms\":%lld",
+           last_log ? (now > last_log ? now - last_log : 0LL) : -1LL,
+           atomic_load(&g_log_inflight), atomic_load(&g_log_max_work_ms),
+           atomic_load(&g_log_gaps), atomic_load(&g_log_last_gap_ms));
     if (g_legacy_callback_rc != -1) {
         jb_add(&j, ",\"legacy_callback_rc\":%d,\"legacy_switch_rc\":%d"
                   ",\"legacy_callbacks\":%lu,\"legacy_bytes\":%lu,\"legacy_records\":%lu"
@@ -7249,7 +7327,10 @@ static void emit_status_locked(const char *state, int rc) {
     }
     jb_add(&j, ",\"output_write_ms\":%lld,\"output_write_max_ms\":%lld,\"output_write_over_16ms\":%lu",
            (long long)g_output_write_ms, (long long)g_output_write_max_ms, g_output_slow_writes);
-    if (g_dci_init_rc >= 0) jb_i(&j, "dci_init_rc", g_dci_init_rc);
+     jb_i(&j, "output_write_failures", (long long)g_output_write_failures);
+     jb_i(&j, "output_write_last_slow_mono_ms", g_output_write_last_slow_ms);
+     jb_i(&j, "output_write_last_fail_mono_ms", g_output_write_last_fail_ms);
+     if (g_dci_init_rc >= 0) jb_i(&j, "dci_init_rc", g_dci_init_rc);
     if (g_dci_init_errno) jb_i(&j, "dci_init_errno", g_dci_init_errno);
     if (g_diag_lifecycle_rc != -999) jb_i(&j, "diag_lifecycle_rc", g_diag_lifecycle_rc);
     if (g_dci_reregister_rc != -999) jb_i(&j, "dci_reregister_rc", g_dci_reregister_rc);
@@ -7353,6 +7434,8 @@ static void emit_status_locked(const char *state, int rc) {
     jb_add(&j, ",\"decode_queued_hi\":%u,\"decode_queued_lo\":%u,\"decode_dropped_hi\":%lu,\"decode_dropped_lo\":%lu",
            diag_q_count(&g_dq), diag_q_count(&g_dq_lo),
            g_dq.stats.dropped, g_dq_lo.stats.dropped);
+    jb_add(&j, ",\"decode_queue_dropped_lo\":%lu,\"decode_epoch_dropped_lo\":%lu",
+           g_dq_lo.stats.dropped - g_dq_lo.stats.epoch_dropped, g_dq_lo.stats.epoch_dropped);
     jb_add(&j, ",\"decode_epoch_dropped\":%lu,\"decode_coalesced\":%lu",
            g_dq_lo.stats.epoch_dropped + g_latest.epoch_dropped, g_latest.superseded);
     jb_add(&j, ",\"decode_drops_by_code\":{\"B16C\":%lu,\"B885\":%lu,\"B193\":%lu,\"other_samples\":%lu}",
@@ -7526,12 +7609,53 @@ static void dci_vote_for_realtime(int client, int enable, const char *phase) {
          phase, client, enable, vote_rc, status_rc, status_rc == DCI_OK ? status : -1);
 }
 
+/* Some libdiag builds expose an opt-in DCI buffering control path. Probe for
+ * the complete API at runtime and use it only on the socket-backed modem DCI
+ * client. Never change peripheral buffering or global logging mode here. */
+static int (*p_dci_drain)(int proc, int peripheral);
+static int (*p_dci_watch)(int proc, void (*notify)(int));
+static int g_buffer_target;
+static atomic_int g_buffer_mode = ATOMIC_VAR_INIT(-1);
+static atomic_uint g_buffer_notices;
+static atomic_int g_buffer_watched;
+static atomic_int g_drain_rejected;
+
+static void dci_buffer_changed(int mode) {
+    atomic_store(&g_buffer_mode, mode);
+    atomic_fetch_add(&g_buffer_notices, 1);
+}
+
+static void dci_buffer_watch(void) {
+    if (!g_buffer_target) return;
+    atomic_store(&g_buffer_watched, 0);
+    atomic_store(&g_drain_rejected, 0);
+    atomic_store(&g_buffer_mode, -1);
+    int proc = atomic_load(&g_proc);
+    const char *skip = NULL;
+    if (proc != 0 || atomic_load(&g_dci_use_dev_node) != 0) skip = "transport";
+    else if (!p_dci_watch || !p_dci_drain) skip = "missing_api";
+    else if (g_dci_support_rc != DCI_OK || !(g_dci_support_mask & DIAG_DCI_MODEM)) skip = "no_mpss";
+    else if (g_dci_stream_rc != DCI_OK) skip = "stream";
+    int rc = skip ? -2 : p_dci_watch(0, dci_buffer_changed);
+    atomic_store(&g_buffer_watched, rc == DCI_OK);
+    pthread_mutex_lock(&g_mu);
+    struct jb j;
+    jb_init(&j, "dci_buffer");
+    jb_add(&j, ",\"phase\":\"watch\",\"rc\":%d,\"dci_proc\":%d,\"peripheral\":0", rc, proc);
+    if (skip) jb_add(&j, ",\"skip\":\"%s\"", skip);
+    jb_emit(&j);
+    pthread_mutex_unlock(&g_mu);
+}
+
 /* Register the data-arrival signal used by direct /dev/diag transports.
  * Qualcomm's vendor library returns DCI_OK even when the registration is a
  * no-op, so keep the result in diagnostics and continue if the optional API
  * is absent. */
 static void dci_register_signal_data(int client, const char *phase) {
-    if (!diag_direct_compat(atomic_load(&g_dci_use_dev_node))) return;
+    if (!diag_direct_compat(atomic_load(&g_dci_use_dev_node))) {
+        dci_buffer_watch();
+        return;
+    }
     int rc = p_reg_signal_data ? p_reg_signal_data(client, SIGCONT) : -2;
     g_dci_signal_data_rc = rc;
     g_dci_signal_data_signal = p_reg_signal_data ? SIGCONT : -1;
@@ -7593,6 +7717,15 @@ static void *dci_health_worker(void *unused) {
          * This optional vendor call can block; it owns no collector locks and
          * has its own worker so subscriptions, heartbeats and stop ACKs run. */
         int rc = g_client >= 0 ? p_health(g_client, &sample, 0) : -2;
+        int realtime = -1, realtime_rc = -2, revoted = 0;
+        if ((reasons & DCI_HEALTH_BEFORE_RECOVERY) && g_client >= 0 && p_get_real_time_status) {
+            realtime_rc = p_get_real_time_status(&realtime);
+            if (realtime_rc == DCI_OK && realtime == 0 && p_vote_real_time &&
+                generation == atomic_load(&g_dci_channel_generation)) {
+                dci_vote_for_realtime(g_client, 1, "quiet probe");
+                revoted = 1;
+            }
+        }
         int64_t finished = mono_ms();
         atomic_store(&g_health_query_at, 0);
         pthread_mutex_lock(&g_mu);
@@ -7602,9 +7735,13 @@ static void *dci_health_worker(void *unused) {
             diag_dci_health_delta(&g_health.counters, &sample, &delta);
         struct jb j;
         jb_init(&j, "dci_health");
+        jb_add(&j, ",\"dci_proc\":%d", atomic_load(&g_proc));
         jb_add(&j, ",\"rc\":%d,\"reason_flags\":%u,\"peripheral\":0,\"reset_requested\":false"
                    ",\"duration_ms\":%lld,\"channel_generation\":%u",
                rc, reasons, (long long)(finished - started), generation);
+        if (reasons & DCI_HEALTH_BEFORE_RECOVERY)
+            jb_add(&j, ",\"realtime_query\":\"default\",\"realtime_probe_rc\":%d,\"realtime_before\":%d,\"realtime_revote_attempted\":%s",
+                   realtime_rc, realtime_rc == DCI_OK ? realtime : -1, revoted ? "true" : "false");
         g_health.queries++;
         g_health.rc = rc;
         g_health.reason_flags = reasons;
@@ -7834,6 +7971,13 @@ static int dci_start(void) {
     p_reg_signal_data = (fn_reg_signal_data)dlsym(g_lib, "diag_register_dci_signal_data");
     p_dereg_signal_data = (fn_dereg_signal_data)dlsym(g_lib, "diag_deregister_dci_signal_data");
     p_use_dev_node = (int *)dlsym(g_lib, "diag_use_dev_node");
+#ifdef __ANDROID__
+    p_dci_drain = (int (*)(int, int))dlsym(g_lib, "diag_dci_drain_buffer");
+    p_dci_watch = (int (*)(int, void (*)(int)))dlsym(g_lib, "diag_dci_register_for_buffering_mode_status");
+    g_buffer_target = p_dci_drain != NULL && p_dci_watch != NULL;
+    elog("diag_dci_buffer_capability(drain=%d, watch=%d, enabled=%d)",
+         p_dci_drain != NULL, p_dci_watch != NULL, g_buffer_target);
+#endif
     g_health.available = p_health != NULL;
     if (!p_init || !p_deinit || !p_reg || !p_rel || !p_logcfg || (!p_stream && !p_stream_proc)) { elog("required libdiag symbols missing"); return 3; }
     errno = 0;
@@ -8063,7 +8207,7 @@ done:
 
 static void dci_resubscribe_base(int attempt) {
     dci_health_request(DCI_HEALTH_BEFORE_RECOVERY);
-    unsigned long callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
+    unsigned long callbacks = diag_activity();
     if (callbacks) g_dci_reregister_pending = 0;
     int reregistered = 0;
     if (diag_client_rebuild_allowed(attempt, callbacks, atomic_load(&g_dci_channel)))
@@ -8086,6 +8230,14 @@ static void dci_resubscribe_base(int attempt) {
         }
         reregistered = reregister_rc == DCI_OK;
     }
+    int stream_rc = -2;
+    int rebind = callbacks && attempt == 2 && !g_stop && g_client >= 0 &&
+        atomic_load(&g_dci_callbacks) && atomic_load(&g_dci_channel) != DIAG_CHANNEL_CLOSED &&
+        diag_activity() == atomic_load(&g_diag_recovery_callbacks);
+    if (rebind) {
+        dci_vote_for_realtime(g_client, 1, "quiet stream");
+        stream_rc = p_stream_proc ? p_stream_proc(g_client, on_log, on_event) : p_stream(on_log, on_event);
+    }
     struct dci_mask_result result = {0};
     int accepted = dci_enable_logs(g_codes, N_LIVE_BASE, &result);
     unsigned wanted = atomic_load(&g_live_requested);
@@ -8106,12 +8258,13 @@ static void dci_resubscribe_base(int attempt) {
     jb_add(&j, ",\"reason\":\"no_diag_output\",\"attempt\":%d,\"silent_ms\":%lld,\"callbacks\":%lu"
                ",\"channel\":\"%s\""
                ",\"requested\":%d,\"batch_rc\":%d,\"accepted\":%d,\"result\":\"%s\""
-               ",\"action\":\"%s\",\"restored_scopes\":%u,\"details_accepted\":%d,\"nr_bootstrap_accepted\":%d"
+               ",\"action\":\"%s\",\"stream_rc\":%d,\"restored_scopes\":%u,\"details_accepted\":%d,\"nr_bootstrap_accepted\":%d"
                ",\"event_subscribe_rc\":%d,\"event_accepted\":%d",
            attempt, (long long)silent_ms, callbacks, dci_channel_name(atomic_load(&g_dci_channel)),
            result.count, result.batch_rc, accepted,
            accepted == result.count ? "ok" : accepted ? "partial" : "failed",
-           reregistered ? "reregister" : g_dci_reregister_pending ? "reregister_deferred" : "resubscribe",
+           reregistered ? "reregister" : g_dci_reregister_pending ? "reregister_deferred" :
+               rebind ? "rebind_stream" : "resubscribe", stream_rc,
            wanted, g_details_mask.accepted, g_nr_bootstrap_mask.accepted,
            g_event_subscribe_rc, g_events_accepted);
     jb_emit(&j);
@@ -8158,22 +8311,105 @@ static pthread_t g_qmdl_mask_thread;
 static int g_qmdl_mask_started, g_qmdl_mask_wanted, g_qmdl_mask_exit, g_live_mask_queued;
 static unsigned g_pending_live_mask;
 
+/* Control thread schedules, mask worker sends. A ticket is valid only for
+ * the gap that created it. No writes to the modem on the callback thread. */
+struct dci_drain_ticket {
+    unsigned long callbacks;
+    unsigned generation;
+    long long last_log;
+};
+static struct dci_drain_ticket g_pending_drain; /* g_qmdl_mask_mu */
+static long long g_drain_sent_at; /* g_mu */
+static struct dci_drain_ticket g_sent_drain;
+
+static int dci_drain_due(struct dci_drain_ticket ticket, long long now) {
+    return ticket.callbacks && ticket.last_log > 0 && now - ticket.last_log >= 2000 &&
+        now - ticket.last_log < DIAG_RECOVERY_FIRST_MS && !g_stop &&
+        !atomic_load(&g_drain_rejected) &&
+        atomic_load(&g_buffer_watched) && atomic_load(&g_dci_use_dev_node) == 0 &&
+        atomic_load(&g_proc) == 0 && atomic_load(&g_dci_channel) != DIAG_CHANNEL_CLOSED &&
+        atomic_load(&g_dci_channel_generation) == ticket.generation &&
+        !atomic_load(&g_diag_recovery_attempts) && !atomic_load(&g_log_inflight) &&
+        !atomic_load(&g_health_query_at) &&
+        atomic_load(&g_dci_callbacks) == ticket.callbacks && atomic_load(&g_log_start_ms) == ticket.last_log;
+}
+
+static void dci_send_drain(struct dci_drain_ticket ticket) {
+    if (!p_dci_drain || g_client < 0 || g_dci_support_rc != DCI_OK ||
+        !(g_dci_support_mask & DIAG_DCI_MODEM) || g_dci_stream_rc != DCI_OK) return;
+    long long sent = mono_ms();
+    if (!dci_drain_due(ticket, sent)) return;
+    /* MSM, MPSS. DCI_OK only confirms the socket submission. */
+    int rc = p_dci_drain(0, 0);
+    long long finished = mono_ms();
+    pthread_mutex_lock(&g_mu);
+    struct jb j;
+    jb_init(&j, "dci_buffer");
+    jb_add(&j, ",\"phase\":\"request\",\"rc\":%d,\"request_mono_ms\":%lld,\"silent_ms\":%lld"
+               ",\"callback_before\":%lu,\"duration_ms\":%lld,\"channel_generation\":%u,\"buffer_mode\":%d",
+           rc, sent, sent - ticket.last_log, ticket.callbacks, finished - sent, ticket.generation,
+           atomic_load(&g_buffer_mode));
+    jb_emit(&j);
+    if (rc == DCI_OK) {
+        g_drain_sent_at = sent;
+        g_sent_drain = ticket;
+    } else {
+        /* A vendor rejection disables this optional path for this registration. */
+        atomic_store(&g_drain_rejected, 1);
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
+static void dci_buffer_observe_locked(long long now) {
+    static unsigned previous_notices;
+    unsigned notices = atomic_load(&g_buffer_notices);
+    if (notices != previous_notices) {
+        previous_notices = notices;
+        struct jb j;
+        jb_init(&j, "dci_buffer");
+        jb_add(&j, ",\"phase\":\"mode\",\"notices\":%u,\"buffer_mode\":%d",
+               notices, atomic_load(&g_buffer_mode));
+        jb_emit(&j);
+    }
+    if (!g_drain_sent_at) return;
+    long long resume = atomic_load(&g_log_resume_ms);
+    int changed = g_sent_drain.generation != atomic_load(&g_dci_channel_generation) ||
+        atomic_load(&g_diag_recovery_attempts) || atomic_load(&g_dci_channel) == DIAG_CHANNEL_CLOSED;
+    int resumed = resume >= g_drain_sent_at && resume - g_drain_sent_at <= 5000 &&
+        atomic_load(&g_dci_callbacks) != g_sent_drain.callbacks;
+    if (!changed && !resumed && now - g_drain_sent_at < 5000) return;
+    struct jb j;
+    jb_init(&j, "dci_buffer");
+    jb_add(&j, ",\"phase\":\"%s\",\"request_mono_ms\":%lld,\"callback_before\":%lu,\"callbacks_observed\":%lu",
+           changed ? "superseded" : resumed ? "resumed" : "timeout",
+           g_drain_sent_at, g_sent_drain.callbacks, atomic_load(&g_dci_callbacks));
+    if (!changed && resumed)
+        jb_add(&j, ",\"resume_mono_ms\":%lld,\"resume_after_ms\":%lld", resume, resume - g_drain_sent_at);
+    jb_emit(&j);
+    g_drain_sent_at = 0;
+}
+
 static void *qmdl_mask_worker(void *unused) {
     (void)unused;
     int enabled = 0;
     unsigned applied_generation = 0;
     pthread_mutex_lock(&g_qmdl_mask_mu);
     while (!g_qmdl_mask_exit) {
-        while (!g_qmdl_mask_exit && enabled == g_qmdl_mask_wanted && g_pending_live_mask == LIVE_MASK_NONE &&
+        while (!g_qmdl_mask_exit && enabled == g_qmdl_mask_wanted && !g_pending_drain.callbacks &&
+               g_pending_live_mask == LIVE_MASK_NONE &&
                (!enabled || applied_generation == atomic_load(&g_qmdl_mask_generation)))
             pthread_cond_wait(&g_qmdl_mask_cond, &g_qmdl_mask_mu);
         if (g_qmdl_mask_exit) break;
         if (enabled == g_qmdl_mask_wanted &&
             (!enabled || applied_generation == atomic_load(&g_qmdl_mask_generation))) {
             unsigned actions = g_pending_live_mask;
+            struct dci_drain_ticket drain = g_pending_drain;
+            g_pending_drain.callbacks = 0;
             g_pending_live_mask = LIVE_MASK_NONE;
             g_live_mask_queued = 0;
             pthread_mutex_unlock(&g_qmdl_mask_mu);
+            /* A concurrent subscription change or recovery supersedes a drain. */
+            if (actions == LIVE_MASK_NONE && drain.callbacks) dci_send_drain(drain);
             if ((actions & LIVE_MASK_REOPEN) && !g_stop) {
                 dci_resubscribe_open();
                 pthread_mutex_lock(&g_qmdl_mask_mu);
@@ -8191,7 +8427,7 @@ static void *qmdl_mask_worker(void *unused) {
                 if ((actions & LIVE_MASK_ADD_OPTIONAL) && !g_stop) dci_enable_optional_live();
             }
             if ((actions & LIVE_MASK_RECOVER) && !(actions & LIVE_MASK_REOPEN) && !g_stop &&
-                atomic_load(&g_dci_callbacks) == atomic_load(&g_diag_recovery_callbacks) &&
+                diag_activity() == atomic_load(&g_diag_recovery_callbacks) &&
                 diag_channel_recovery_allowed(atomic_load(&g_dci_channel),
                     atomic_load(&g_dci_closed_at), mono_ms()))
                 dci_resubscribe_base(atomic_fetch_add_explicit(
@@ -8256,6 +8492,31 @@ static int request_mask_work(int qmdl_enabled, unsigned live_actions) {
 
 static void qmdl_request_mask(int enabled) {
     request_mask_work(enabled, LIVE_MASK_NONE);
+}
+
+static void dci_schedule_drain(long long now) {
+    static unsigned long handled;
+    static long long scheduled;
+    static unsigned generation;
+    if (!g_qmdl_mask_started || !atomic_load(&g_buffer_watched)) return;
+    struct dci_drain_ticket ticket = {
+        atomic_load(&g_dci_callbacks), atomic_load(&g_dci_channel_generation), atomic_load(&g_log_start_ms)
+    };
+    if (generation != ticket.generation) {
+        generation = ticket.generation;
+        handled = ticket.callbacks; /* wait for fresh traffic after a channel transition */
+        return;
+    }
+    if (ticket.callbacks == handled || (scheduled && now - scheduled < 5000) ||
+        !dci_drain_due(ticket, now)) return;
+    pthread_mutex_lock(&g_qmdl_mask_mu);
+    if (!g_qmdl_mask_exit && !g_live_mask_queued && !g_pending_live_mask && !g_pending_drain.callbacks) {
+        handled = ticket.callbacks;
+        scheduled = now;
+        g_pending_drain = ticket;
+        pthread_cond_signal(&g_qmdl_mask_cond);
+    }
+    pthread_mutex_unlock(&g_qmdl_mask_mu);
 }
 
 static void qmdl_stop_mask_worker(void) {
@@ -8575,6 +8836,7 @@ static void qmdl_start(const char *path) {
     g_record_rotate = 0;
     memset(&g_record_status, 0, sizeof g_record_status);
     g_record_queue.head = g_record_queue.tail = g_record_queue.count = g_record_queue.high_water = 0;
+    g_record_queue.read_offset = g_record_queue.used = 0;
     g_record_queue.accepted = g_record_queue.dropped = 0;
     g_record_stop = g_record_queue_error = 0;
     g_record_generation++;
@@ -8703,7 +8965,7 @@ int main(int argc, char **argv) {
     emit_status_locked("authorized", 0);
     emit_ims_provider("mediatek", "unsupported", "false", "no_backend");
     diag_q_init_burst(&g_dq, &g_dq_short);
-    diag_q_init(&g_dq_lo);
+    diag_q_init_burst(&g_dq_lo, &g_sample_short);
     diag_latest_init(&g_latest);
     if (pthread_create(&g_dq_th, NULL, decode_worker, NULL) == 0) g_dq_started = 1;
     alarm(12);
@@ -8720,7 +8982,7 @@ int main(int argc, char **argv) {
     int64_t last_health_request = connected_at;
     int64_t last_diag_output = connected_at;
     int64_t quiet_probe_at = 0;
-    unsigned long last_diag_callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
+    unsigned long last_diag_callbacks = diag_activity();
     unsigned live_requested = LIVE_MASK_NONE;
     /* Subscribe the three NR sources individually as soon as the router is ready.
        The large live mask still requires a decoded packet. */
@@ -8766,8 +9028,9 @@ int main(int argc, char **argv) {
             dci_health_request(DCI_HEALTH_PERIODIC);
             last_health_request = now;
         }
+        if (!g_dci_reopen_pending) dci_schedule_drain(now);
         if (now - last_snapshot < 1000) continue;
-        unsigned long diag_callbacks = atomic_load_explicit(&g_dci_callbacks, memory_order_relaxed);
+        unsigned long diag_callbacks = diag_activity();
         if (diag_callbacks != last_diag_callbacks) {
             last_diag_callbacks = diag_callbacks;
             quiet_probe_at = 0;
@@ -8787,7 +9050,9 @@ int main(int argc, char **argv) {
                     g_health.generation == atomic_load(&g_dci_channel_generation);
                 pthread_mutex_unlock(&g_mu);
             }
-            if (diag_recovery_after_probe(silent_ms, attempts, diag_callbacks, healthy, atomic_load(&g_qmdl_active)) &&
+            if ((diag_router_startup_due(silent_ms, attempts, diag_callbacks, atomic_load(&g_dci_use_dev_node),
+                                         atomic_load(&g_qmdl_active)) ||
+                 diag_recovery_after_probe(silent_ms, attempts, diag_callbacks, healthy, atomic_load(&g_qmdl_active))) &&
                 diag_channel_recovery_allowed(atomic_load(&g_dci_channel), atomic_load(&g_dci_closed_at), now)) {
                 atomic_store_explicit(&g_diag_recovery_silent_ms, silent_ms, memory_order_relaxed);
                 atomic_store_explicit(&g_diag_recovery_callbacks, diag_callbacks, memory_order_relaxed);
@@ -8802,6 +9067,7 @@ int main(int argc, char **argv) {
            while records are still being decoded (2026-11-28 exports). The
            previous iteration's stall (if any) rides along in this line. */
         emit_status_locked("running", 0);
+        dci_buffer_observe_locked(now);
         int previous_sim = g_cur_sim;
         for (g_cur_sim = 0; g_cur_sim < DIAG_SIM_STATES; g_cur_sim++) {
             emit_serving_locked(&g_lte);

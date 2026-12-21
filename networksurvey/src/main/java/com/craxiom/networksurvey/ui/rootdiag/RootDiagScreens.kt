@@ -54,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -888,9 +889,6 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     val filtered = remember(cardRecords, workbench, filter, eventFilter, search, showPaging) {
         val query = search.trim()
         cardRecords.filter { record ->
-            val nas = record.data.optString("nested_nas").ifBlank {
-                record.data.optJSONObject("dedicatedNAS")?.optString("nas_message_type").orEmpty()
-            }
             val shown = if (workbench == Workbench.Signaling) {
                 record.isSignalingMessage &&
                     record.matches(filter, query.isNotEmpty()) &&
@@ -899,33 +897,46 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
             } else {
                 record.isWorkbenchEvent && record.matchesEvent(eventFilter)
             }
-            shown && !record.isUnknownMrEvent && (query.isEmpty() || record.title().contains(query, ignoreCase = true) ||
+            if (!shown || record.isUnknownMrEvent) return@filter false
+            if (query.isEmpty()) return@filter true
+            val nas = record.data.optString("nested_nas").ifBlank {
+                record.data.optJSONObject("dedicatedNAS")?.optString("nas_message_type").orEmpty()
+            }
+            record.title().contains(query, ignoreCase = true) ||
                 record.data.optString("msg").contains(query, ignoreCase = true) ||
                 record.data.optString("event").contains(query, ignoreCase = true) ||
                 record.data.optString("title_key").contains(query, ignoreCase = true) ||
                 record.data.optString("title_zh").contains(query, ignoreCase = true) ||
                 record.data.optString("evidence").contains(query, ignoreCase = true) ||
                 record.data.optString("family").contains(query, ignoreCase = true) ||
-                (nasNames[nas] ?: nas).contains(query, ignoreCase = true))
+                (nasNames[nas] ?: nas).contains(query, ignoreCase = true)
         }
     }
-    val paceLive = followLatest && !replay.active && openedIndex < 0 && search.isEmpty()
+    val paceLive = !replay.active && search.isEmpty()
+    val liveSince = remember(paceLive, followLatest, workbench, openedIndex >= 0) {
+        android.os.SystemClock.elapsedRealtime()
+    }
     // A fresh screen, filter change or SIM switch always opens on the full history.
-    var shownId by remember(paceLive, selectedSim, diagnosticSim, workbench, filter, eventFilter, showPaging) {
+    val cursor = remember(paceLive, selectedSim, diagnosticSim, workbench, filter, eventFilter, showPaging) {
         mutableStateOf(filtered.firstOrNull()?.id)
     }
+    var shownId by cursor
+    var lastShownAt by remember(cursor) { mutableStateOf(0L) }
     val waiting = if (paceLive) livePrefixSize(filtered, shownId) else 0
     val visible = if (waiting == 0) filtered else filtered.subList(waiting, filtered.size)
-    LaunchedEffect(filtered, paceLive) {
+    val next = filtered.getOrNull(waiting - 1)
+    val latestRows by androidx.compose.runtime.rememberUpdatedState(filtered)
+    LaunchedEffect(cursor, next?.id, filtered.isEmpty()) {
         if (!paceLive) return@LaunchedEffect
-        var remaining = livePrefixSize(filtered, shownId)
-        if (remaining == 0) shownId = filtered.firstOrNull()?.id
-        while (remaining > 0) {
-            withFrameMillis {
-                remaining = (remaining - 1).coerceAtLeast(0)
-                shownId = filtered[remaining].id
-            }
-            if (remaining > 0) kotlinx.coroutines.delay(40L)
+        if (next == null) {
+            shownId = filtered.firstOrNull()?.id
+            return@LaunchedEffect
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        kotlinx.coroutines.delay(liveRowDelayMs(filtered.getOrNull(waiting), next, now - lastShownAt, now - next.receivedAt))
+        withFrameMillis {
+            lastShownAt = android.os.SystemClock.elapsedRealtime()
+            shownId = liveGroupEnd(latestRows, next)
         }
     }
     val listState = rememberLazyListState()
@@ -934,8 +945,10 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
             if (interaction is DragInteraction.Start) followLatest = false
         }
     }
-    LaunchedEffect(followLatest, visible.firstOrNull()?.id, openedIndex >= 0) {
-        if (followLatest && openedIndex < 0 && visible.isNotEmpty()) listState.requestScrollToItem(0)
+    LaunchedEffect(followLatest, visible.firstOrNull()?.id, visible.lastOrNull()?.id, replay.active, openedIndex >= 0) {
+        if (followLatest && openedIndex < 0 && visible.isNotEmpty()) {
+            listState.requestScrollToItem(if (replay.active) visible.lastIndex else 0)
+        }
     }
     val detail = linkedPacket ?: openedMessages.getOrNull(openedIndex)
     if (detail != null) {
@@ -1073,7 +1086,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 12.dp),
-                reverseLayout = visible.isNotEmpty(),
+                reverseLayout = visible.isNotEmpty() && !replay.active,
                 verticalArrangement = Arrangement.Top,
             ) {
                 if (visible.isEmpty()) {
@@ -1102,7 +1115,9 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                     }
                 }
                 items(visible, key = { it.id }) { record ->
-                    MessageRow(record) {
+                    val traceDraw = paceLive && followLatest && openedIndex < 0 &&
+                        workbench == Workbench.Signaling && record.receivedAt >= liveSince && record.id == shownId
+                    MessageRow(record, traceDraw) {
                         openedMessages = visible
                         openedIndex = visible.indexOf(record)
                     }
@@ -1263,8 +1278,8 @@ private fun SignalListAction(label: String, modifier: Modifier, selected: Boolea
     TextButton(onClick = onClick, modifier = modifier, enabled = enabled,
         contentPadding = PaddingValues(horizontal = 2.dp),
         colors = ButtonDefaults.textButtonColors(
-            containerColor = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
-            contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface,
+            containerColor = if (selected) colors.primary else colors.surfaceContainerLow,
+            contentColor = if (selected) colors.onPrimary else colors.onSurface,
         )) {
         Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -1290,7 +1305,7 @@ private fun CaptureErrors(status: RootSignalState) {
 }
 
 @Composable
-private fun MessageRow(record: DiagRecord, onClick: () -> Unit) {
+private fun MessageRow(record: DiagRecord, traceDraw: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
     val phase = record.data.optString("phase")
@@ -1305,7 +1320,12 @@ private fun MessageRow(record: DiagRecord, onClick: () -> Unit) {
     }
     val protocol = stringResource(record.protocol.label)
     val details = record.signalingInfo(protocol)
-    Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
+    val shownAt = androidx.compose.runtime.remember(record.id) { android.os.SystemClock.elapsedRealtime() }
+    val drawTrace = if (!traceDraw) Modifier else Modifier.drawWithContent {
+        drawContent()
+        com.craxiom.networksurvey.util.FramePerformanceDiagnostics.recordLiveDraw(record.id, record.receivedAt, shownAt)
+    }
+    Column(Modifier.fillMaxWidth().then(drawTrace).clickable(role = Role.Button, onClick = onClick)
         .padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Text(record.signalingHeading(protocol), style = MaterialTheme.typography.bodyMedium, color = directionColor,
             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -1,5 +1,6 @@
 #include "../../main/cpp/diag_queue.c"
 #include "../../main/cpp/diag_recovery.h"
+#include "../../main/cpp/diag_clock.h"
 #include "../../main/cpp/diag_event.h"
 #include "../../main/cpp/diag_log.h"
 #include "../../main/cpp/diag_dci_health.h"
@@ -15,6 +16,15 @@ int _fltused;
 #endif
 
 static int run_queue_tests(void) {
+    struct diag_clock clock = {0};
+    CHECK(diag_packet_time(&clock, 100500, 100000, 10000) == 100000);
+    for (int i = 0; i < 9; i++)
+        CHECK(diag_packet_time(&clock, 101140 + 640 * i, 109000, 19000) == 100640 + 640 * i);
+    CHECK(diag_packet_time(&clock, 108820, 109000, 19000) == 108320);
+    CHECK(diag_packet_time(&clock, 0, 109000, 19000) == 0);
+    CHECK(diag_packet_time(&clock, 109500, 169000, 19000) == 169000);
+    CHECK(diag_packet_time(&clock, 105500, 170000, 20000) == 165000);
+    CHECK(diag_packet_time(&clock, 135500, 200000, 50000) == 200000);
     static struct diag_queue q;
     struct diag_q_item it;
     uint8_t a[8] = {1,2,3,4,5,6,7,8};
@@ -157,7 +167,21 @@ static int run_queue_tests(void) {
     CHECK(diag_recovery_after_probe(8000, 0, 17, 1, 1));
     CHECK(!diag_recovery_after_probe(11999, 0, 17, 1, 0));
     CHECK(diag_recovery_after_probe(12000, 0, 17, 1, 0));
-    CHECK(!diag_recovery_after_probe(37000, 1, 17, 1, 0));
+    CHECK(!diag_recovery_after_probe(19999, 1, 17, 1, 0));
+    CHECK(diag_recovery_after_probe(20000, 1, 17, 1, 0));
+    CHECK(!diag_recovery_after_probe(20000, 2, 17, 1, 0));
+    CHECK(!diag_recovery_after_probe(20000, 1, 0, 1, 0));
+    CHECK(!diag_router_startup_due(2999, 0, 0, 0, 0));
+    CHECK(diag_router_startup_due(3000, 0, 0, 0, 0));
+    CHECK(!diag_router_startup_due(3999, 0, 0, 0, 1));
+    CHECK(diag_router_startup_due(4000, 0, 0, 0, 1));
+    CHECK(!diag_router_startup_due(4000, 0, 0, 1, 0));
+    CHECK(!diag_router_startup_due(4000, 0, 1, 0, 0));
+    diag_q_init_burst(&q, &pool);
+    for (unsigned i = 0; i < DIAG_Q_ENTRIES - 12; i++)
+        CHECK(diag_q_push_sample(&q, 0xB887, a, 8, 0));
+    CHECK(!diag_q_push_sample(&q, 0xB887, a, 8, 0));
+    CHECK(diag_q_push_sample(&q, 0xB885, a, 8, 0));
     CHECK(!diag_recovery_due(-1, 0));
     CHECK(!diag_recovery_due(DIAG_RECOVERY_FIRST_MS - 1, 0));
     CHECK(diag_recovery_due(DIAG_RECOVERY_FIRST_MS, 0));
