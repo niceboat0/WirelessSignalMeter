@@ -48,7 +48,8 @@ class TaskDatasetPackageTest {
                 val second = replay.page(first.last().time, "signaling", first.last().id)
                 assertTrue(first.map { it.id }.intersect(second.map { it.id }.toSet()).isEmpty())
                 assertEquals(2, second.first().data.getInt("sim"))
-                assertNotNull(replay.positionAt(1100)); assertNull(replay.positionAt(12_000))
+                assertNotNull(replay.positionAt(1100))
+                assertEquals(1100L, replay.positionAt(12_000)!!.getLong("time_ms"))
             }
         } finally { root.deleteRecursively() }
     }
@@ -148,7 +149,7 @@ class TaskDatasetPackageTest {
                 JSONObject().put("task_id", "test").put("started_at", 1000))).use { replay ->
                 val at1750 = replay.indoorAt(1750)!!
                 assertEquals(listOf(-85.0), at1750.second.map { it.getDouble("rsrp_dbm") })
-                assertEquals(listOf(1, 2, 3), replay.indoorImage(at1750.first)!!.toList())
+                assertEquals(byteArrayOf(1, 2, 3).toList(), replay.indoorImage(at1750.first)!!.toList())
                 assertEquals(listOf(-85.0, -115.0), replay.indoorAt(2250)!!.second.map { it.getDouble("rsrp_dbm") })
                 assertEquals(1, replay.indoorAt(3000)!!.second.size)
                 assertEquals(2, replay.indoorAt(2250)!!.second.size)

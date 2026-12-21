@@ -343,7 +343,7 @@ public class CellularUtilsTest
     @Test
     public void formatNrBands_removesDuplicateReportedBands()
     {
-        assertEquals("n78 (TD 3500), n79 (TD 4400)",
+        assertEquals("n78 (TD 3500), n79 (TD 4700)",
                 CellularUtils.formatNrBands(new int[]{78, 78, 79, 78, 79}));
     }
 

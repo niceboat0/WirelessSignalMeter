@@ -62,9 +62,14 @@ internal object DiagRecordingPolicy {
     const val LEGACY_MANUAL_RECORDING_TASK_ID = "manual-recording"
 
     /** Name of the task row that owns a recording started without a task. */
-    fun standaloneRecordingName(nowMs: Long, format: DiagLogFormat, locale: java.util.Locale = java.util.Locale.getDefault()): String =
-        "手动录制 QMDL " +
+    fun standaloneRecordingName(nowMs: Long, format: DiagLogFormat, locale: java.util.Locale = java.util.Locale.getDefault()): String {
+        val label = when (format) {
+            DiagLogFormat.Qmdl -> "QMDL"
+            DiagLogFormat.Dlf -> "DLF"
+        }
+        return "手动录制 $label " +
             java.text.SimpleDateFormat("MM-dd HH:mm:ss", locale).format(java.util.Date(nowMs))
+    }
 
     fun shouldHoldService(mode: Mode): Boolean = shouldListen(mode)
 
