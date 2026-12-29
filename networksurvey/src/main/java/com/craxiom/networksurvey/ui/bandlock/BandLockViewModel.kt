@@ -37,6 +37,8 @@ internal data class QmiLockState(
     val pendingDiagFallback: BandLockCommand? = null,
     /* SIM the QMI commands are bound to: 1/2, or 0 for the modem default. */
     val sim: Int = 0,
+    val nrPreference: NrPreference? = null,
+    val nrChecked: Boolean = false,
 )
 internal data class BandLockState(
     val availability: LockAvailability = LockAvailability.Unchecked,
@@ -147,7 +149,7 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
         mutableState.update { it.copy(appliedMode = null, result = null) }
         qmiMutable.update {
             it.copy(backends = loadBackends(), availability = LockAvailability.Unchecked,
-                result = null, pendingDiagFallback = null, sim = activeSim)
+                result = null, pendingDiagFallback = null, sim = activeSim, nrPreference = null, nrChecked = false)
         }
     }
 
@@ -187,6 +189,66 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
         }
     }
 
+    private fun nrController(): NrDeploymentController {
+        val target = activeTarget
+        val started = SystemClock.elapsedRealtime()
+        fun report(detail: String) {
+            DiagJournal.append(app, JSONObject().put("type", "band_lock").put("operation", "nr_deployment")
+                .put("sim", target.slot).put("run_id", started).put("detail", detail)
+                .put("t", System.currentTimeMillis()))
+        }
+        return NrDeploymentController(
+            run = { args ->
+                qmiRunner.run(args).also { result ->
+                    report("cmd=${args.first()} exit=${result.exit} verdict=${result.verdict} error=${result.errorCode}")
+                    qmiMutable.update { it.copy(log = (it.log + result.output).takeLast(8000)) }
+                }
+            },
+            samsung = { samsungNrMode(app, target, it, ::report) },
+            report = ::report,
+        )
+    }
+
+    fun checkNrMode() {
+        if (qmiMutable.value.busy || mutableState.value.busy) return
+        qmiMutable.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val pref = nrController().read(preferSamsung = qmi.value.nrPreference?.samsung == true)
+                qmiMutable.update { it.copy(nrPreference = pref) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                DiagJournal.append(app, JSONObject().put("type", "band_lock").put("operation", "nr_deployment")
+                    .put("sim", activeSim).put("probe_error", error.javaClass.simpleName))
+                qmiMutable.update { it.copy(nrPreference = null) }
+            } finally {
+                qmiMutable.update { it.copy(busy = false, nrChecked = true) }
+            }
+        }
+    }
+
+    private suspend fun deploymentFor(mode: LockNetworkMode?, controller: NrDeploymentController): NrPreference? {
+        if (mode != LockNetworkMode.Nr && mode != LockNetworkMode.Auto) return null
+        if (!qmi.value.nrChecked) {
+            val pref = controller.read()
+            if (controller.probeResult?.accepted == true) {
+                qmiMutable.update { it.copy(nrPreference = pref, nrChecked = true) }
+            }
+        }
+        val pref = qmi.value.nrPreference ?: return null
+        return if (mode == LockNetworkMode.Auto) pref.copy(deployment = NrDeployment.Both) else pref
+    }
+
+    private suspend fun applyNr(pref: NrPreference, automatic: Boolean, restart: Boolean = false): QmiLockOutcome {
+        val controller = nrController()
+        val result = if (restart && controller.read(true, pref.samsung) == null) {
+            QmiLockOutcome(1, "", "unverified", false)
+        } else controller.apply(pref, automatic)
+        qmiMutable.update { it.copy(nrPreference = controller.verified, nrChecked = controller.verified != null) }
+        return result
+    }
+
     fun runPreferred(
         command: BandLockCommand,
         preferDiag: Boolean,
@@ -196,6 +258,17 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
         afterDiag: (() -> Unit)? = null,
     ) {
         val plan = command.qmi
+        val standalone = command.standaloneMode()
+        if (command.deployment != null || (standalone == LockNetworkMode.Auto && qmi.value.nrPreference != null)) {
+            qmiRun("mode", standalone, R.string.lock_accepted) {
+                val pref = qmi.value.nrPreference
+                val outcome = if (pref == null) QmiLockOutcome(1, "", "unverified", false)
+                    else applyNr(pref.copy(deployment = command.deployment ?: NrDeployment.Both),
+                        standalone == LockNetworkMode.Auto)
+                QmiLockExecution(outcome, writeAttempted = true)
+            }
+            return
+        }
         val backends = qmiMutable.value.backends
         val legacy = {
             run(
@@ -221,7 +294,17 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
             onUnavailable = fallback,
             rejectedFallback = command.takeIf { plan.allowsDiagFallback() && diagAllowed },
         ) { step ->
-            val result = plan.execute(beforeWrite = { rememberBackend(plan.slot, LockBackend.Qmi) }, run = step)
+            val controller = nrController()
+            val pref = if (plan.slot != null) deploymentFor(plan.mode, controller) else null
+            val result = plan.execute(
+                beforeWrite = { rememberBackend(plan.slot, LockBackend.Qmi) },
+                applyDeployment = if (plan.mode == LockNetworkMode.Nr || plan.mode == LockNetworkMode.Auto) {
+                    { pref?.let { applyNr(it, plan.restoring) }
+                        ?: QmiLockOutcome(1, "", "unverified", false) }
+                } else null,
+                initialBands = controller.probeResult,
+                run = step,
+            )
             if (!result.outcome.accepted) {
                 rememberBackend(plan.slot, previous)
             } else if (result.modeConfirmed && plan.restoring) {
@@ -348,6 +431,7 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
        log pane, so the code is explained rather than hidden. */
     private fun qmiResultMessage(outcome: QmiLockOutcome): String? = when {
         outcome.accepted -> null
+        outcome.verdict == "unverified" -> app.getString(R.string.lock_nr_unverified)
         outcome.verdict == "unavailable" -> app.getString(R.string.lock_qmi_unavailable)
         outcome.simBindFailed -> app.getString(R.string.lock_qmi_sim_bind_failed, activeSim)
         /* The modem accepted both the legacy and the extended LTE write but kept
@@ -453,7 +537,14 @@ internal class BandLockViewModel(application: Application) : AndroidViewModel(ap
                             val slot = command.qmi?.slot
                             val previous = slot?.let { qmiMutable.value.backends[it] }
                             rememberBackend(slot, LockBackend.Diag)
+                            val pref = if (fromConsole) null else deploymentFor(command.modeAfterLock, nrController())
                             val execution = command.executeWithMode(
+                                applyDeployment = if (command.modeAfterLock == LockNetworkMode.Nr ||
+                                    command.modeAfterLock == LockNetworkMode.Auto) {
+                                    { restart -> pref?.let { desired ->
+                                        applyNr(desired, command.modeAfterLock == LockNetworkMode.Auto, restart).accepted
+                                    } ?: false }
+                                } else null,
                                 onModemRestartRequested = {
                                     withContext(Dispatchers.Main) { onModemRestartRequested?.invoke() }
                                 },

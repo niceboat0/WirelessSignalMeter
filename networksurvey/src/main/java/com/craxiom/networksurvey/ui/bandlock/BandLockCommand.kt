@@ -17,6 +17,7 @@ internal data class BandLockCommand(
     val restartsModem: Boolean,
     val modeAfterLock: LockNetworkMode? = null,
     val qmi: QmiLockPlan? = null,
+    val deployment: NrDeployment? = null,
 ) {
     companion object {
         private fun number(text: String, maximum: Int, minimum: Int = 0): Int {
@@ -111,6 +112,7 @@ internal suspend fun BandLockCommand.executeWithMode(
     pause: suspend (Long) -> Unit = { delay(it) },
     onModemRestartRequested: suspend () -> Unit = {},
     executeQmiMode: (suspend (LockNetworkMode) -> QmiLockOutcome)? = null,
+    applyDeployment: (suspend (Boolean) -> Boolean)? = null,
     execute: suspend (BandLockCommand) -> BandLockOutcome,
 ): BandLockExecution {
     val standalone = standaloneMode()
@@ -126,6 +128,8 @@ internal suspend fun BandLockCommand.executeWithMode(
     val mode = modeAfterLock?.takeIf { outcome.accepted } ?: return BandLockExecution(outcome)
     val maxAttempts = if (restart) 6 else 1
     if (restart) pause(5_000)
+    // A legacy NR-only command would undo the LTE anchor even on a partial failure.
+    if (applyDeployment != null) return BandLockExecution(outcome, applyDeployment(restart))
     if (executeQmiMode != null && executeQmiMode(mode).accepted) {
         return BandLockExecution(outcome, true)
     }

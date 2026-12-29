@@ -133,7 +133,7 @@ static int is_lock_command(const char *cmd) {
     static const char *const names[] = {
         "bands-set", "bands-get", "bands-hw", "bands-restore",
         "celllte-set", "celllte-get", "celllte-clear",
-        "cellnr-set", "cellnr-get", "cellnr-clear", "mode",
+        "cellnr-set", "cellnr-get", "cellnr-clear", "mode", "nr-mode",
     };
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
         if (!strcmp(cmd, names[i])) return 1;
@@ -186,6 +186,7 @@ static const char *verdict_of(enum qp_result r, uint16_t error) {
 static int mode_pref_text(const char *text) {
     if (!strcmp(text, "auto") || !strcmp(text, "all")) return 0xFF;
     if (!strcmp(text, "lte")) return 16;
+    if (!strcmp(text, "lte-nr")) return 80;
     if (!strcmp(text, "nr") || !strcmp(text, "nr5g")) return 64;
     if (!strcmp(text, "gsm")) return 4;
     if (!strcmp(text, "wcdma") || !strcmp(text, "umts")) return 8;
@@ -243,8 +244,9 @@ static void print_ssp_state(const char *tag, const uint8_t *buf, size_t len) {
     }
     if (qp_find_tlv(buf, len, QP_TLV_SSP_NR_BANDS, &v, &tlen)) {
         if (tlen == 4) {
-            const char *nm = v[0] == 0 ? "both" : v[0] == 1 ? "nsa" : v[0] == 2 ? "sa" : "other";
-            printf("QMI %s nr_mode=%s(%u)\n", tag, nm, (unsigned)v[0]);
+            unsigned mode = qp_read32(v);
+            const char *nm = mode == 0 ? "both" : mode == 1 ? "nsa" : mode == 2 ? "sa" : "other";
+            printf("QMI %s nr_mode=%s(%u)\n", tag, nm, mode);
         } else if (tlen == 64) {
             qp_format_band_list(v, 64, bands, sizeof bands);
             printf("QMI %s nr=", tag);
@@ -530,6 +532,11 @@ static int run_lock_command(int argc, char **argv, int sim) {
         else snprintf(nr_csv, sizeof nr_csv, "keep");
         printf("QMI bands-set req lte_bands=%s nr_bands=%s mode=%d\n", lte_csv, nr_csv, mode);
         n = (int)qp_nas_ssp_set(buf, 1, use_lte ? lte_mask : NULL, use_nr ? nr_mask : NULL, mode);
+    } else if (!strcmp(cmd, "nr-mode")) {
+        if (argc != 4 || !argv[2][0] || argv[2][1] || argv[2][0] < '0' || argv[2][0] > '2' ||
+            !(n = (int)qp_nas_nr_mode(buf, 1, argv[2][0] - '0', mode_pref_text(argv[3])))) {
+            printf("QMI nr-mode fail=usage\n"); close(sd); return 5;
+        }
     } else if (!strcmp(cmd, "mode")) {
         if (argc < 3) { printf("QMI mode fail=usage\n"); close(sd); return 5; }
         int mode = mode_pref_text(argv[2]);

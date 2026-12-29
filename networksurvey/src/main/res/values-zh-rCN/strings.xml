@@ -111,6 +111,11 @@
     <string name="lock_radio_info_open">打开手机信息</string>
     <string name="lock_radio_info_missing">系统未开放此手机信息页。可尝试在拨号盘输入 *#*#4636#*#*。</string>
     <string name="lock_mode_auto">自动</string>
+    <string name="lock_nr_deployment">5G 组网模式</string>
+    <string name="lock_sa_only">仅 SA</string>
+    <string name="lock_nsa_only">仅 NSA</string>
+    <string name="lock_nr_retry">组网模式不可用，重新检测</string>
+    <string name="lock_nr_unverified">未能确认 5G 组网模式，请检查当前设置</string>
     <string name="lock_apply_mode">应用网络制式</string>
     <string name="lock_execution_log">执行记录</string>
     <string name="lock_clear_log">清空记录</string>
@@ -805,4 +810,11 @@
     <string name="diag_router_restart_no_service">本机没有 diag-router 服务，未执行重启。</string>
     <string name="diag_router_restart_no_root">没有 root 或 root 被拒绝。</string>
     <string name="diag_router_restart_failed">重启失败。</string>
+    <string name="diag_export_both">导出双卡信令文本</string>
+    <string name="diag_export_folder">选择文件夹</string>
+    <string name="diag_export_name">文件名</string>
+    <string name="diag_export_privacy">包含隐私字段和原始码流。仅为有明确归属的卡生成文件。</string>
+    <string name="diag_export_unmapped">没有可确认卡槽的信令，未生成文件</string>
+    <string name="diag_export_both_saved">已导出 %1$s，跳过 %2$d 条归属不明的信令</string>
+    <string name="diag_export_partial">仅导出 %1$s，另一份写入失败。跳过 %2$d 条归属不明的信令</string>
 </resources>

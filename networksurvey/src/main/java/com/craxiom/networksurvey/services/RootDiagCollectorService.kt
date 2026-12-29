@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.graphics.Outline
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -20,6 +21,8 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.craxiom.networksurvey.ui.tasks.*
 import com.craxiom.networksurvey.ui.theme.NsTheme
 import android.view.WindowManager
+import android.view.View
+import android.view.ViewOutlineProvider
 import com.craxiom.networksurvey.constants.NetworkSurveyConstants
 import com.craxiom.networksurvey.ui.rootdiag.DiagOverlaySnapshot
 import com.craxiom.networksurvey.ui.rootdiag.DiagOverlayState
@@ -61,15 +64,15 @@ class RootDiagCollectorService : Service() {
         acquireWakeLock()
         serviceState.value = State.Running
         scope.launch {
-            combine(DiagOverlayState.snapshot, DiagOverlayState.appVisible, TestPlanService.state) { snap, visible, test ->
-                Triple(snap, visible, test)
-            }.collect { (snap, visible, test) ->
+            combine(DiagOverlayState.snapshot, TestPlanService.state, TaskReplayController.state) { snap, test, replay ->
+                Triple(snap, test, replay.active)
+            }.collect { (snap, test, replayActive) ->
                 CaptureServiceNotification.updateDiag(this@RootDiagCollectorService, snap.presence())
-                if (!visible && (snap.recording || test.busy ||
-                    RootDiagPrefs.overlayWanted(this@RootDiagCollectorService))) {
+                if (snap.recording || test.busy || replayActive ||
+                    RootDiagPrefs.overlayWanted(this@RootDiagCollectorService)) {
                     maybeShowOverlay(snap)
                 } else {
-                    hideOverlay()
+                    hideOverlay("no_active_panel_state")
                 }
             }
         }
@@ -87,7 +90,10 @@ class RootDiagCollectorService : Service() {
                 stopRecordingRequested.value = true
                 return START_NOT_STICKY
             }
-            ACTION_REFRESH_OVERLAY -> { hideOverlay(); maybeShowOverlay(DiagOverlayState.snapshot.value) }
+            ACTION_REFRESH_OVERLAY -> {
+                Timber.i("diag_overlay refresh requested attached=%s", overlay?.isAttachedToWindow == true)
+                maybeShowOverlay(DiagOverlayState.snapshot.value)
+            }
         }
         return START_NOT_STICKY
     }
@@ -149,10 +155,18 @@ class RootDiagCollectorService : Service() {
     private fun DiagOverlaySnapshot.presence() = DiagRecordingPolicy.presence(status, recording)
 
     private fun maybeShowOverlay(snapshot: DiagOverlaySnapshot = DiagOverlayState.snapshot.value) {
-        if (DiagOverlayState.appVisible.value ||
-            (!RootDiagPrefs.overlayWanted(this) && !snapshot.recording && !TestPlanService.state.value.busy) ||
-            !Settings.canDrawOverlays(this)) {
-            hideOverlay()
+        // This WindowManager view is the only panel host. It remains attached while the
+        // Activity is visible, so foreground transitions never swap UI trees or positions.
+        val wanted = RootDiagPrefs.overlayWanted(this) || snapshot.recording ||
+            TestPlanService.state.value.busy || TaskReplayController.state.value.active
+        if (!wanted) {
+            hideOverlay("not_requested")
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            Timber.w("diag_overlay unavailable reason=permission_missing recording=%s test=%s replay=%s",
+                snapshot.recording, TestPlanService.state.value.busy, TaskReplayController.state.value.active)
+            hideOverlay("permission_missing")
             return
         }
         if (overlay != null) return
@@ -165,9 +179,18 @@ class RootDiagCollectorService : Service() {
         ).apply { gravity = Gravity.TOP or Gravity.START }
         val lifecycleOwner = PanelOwner()
         val view = ComposeView(this).apply {
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, 20f * density)
+                }
+            }
+            addOnLayoutChangeListener { changed, _, _, _, _, _, _, _, _ -> changed.invalidateOutline() }
             setViewTreeLifecycleOwner(lifecycleOwner)
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
         }
+        Timber.i("diag_overlay rounded_clip configured cornerDp=20 density=%.2f viewClip=%s", density, view.clipToOutline)
         fun place() {
             params.x = (12 * density + PanelState.offset.x).toInt()
             params.y = (64 * density + PanelState.offset.y).toInt()
@@ -183,6 +206,10 @@ class RootDiagCollectorService : Service() {
             manager.addView(view, params)
             overlay = view
             owner = lifecycleOwner
+            Timber.i(
+                "diag_overlay attached owner=shared_system_window position=(%d,%d) measured=%dx%d cornerDp=20",
+                params.x, params.y, view.width, view.height,
+            )
         } catch (e: RuntimeException) {
             view.disposeComposition()
             lifecycleOwner.destroy()
@@ -201,8 +228,9 @@ class RootDiagCollectorService : Service() {
         fun destroy() { lifecycle.currentState = Lifecycle.State.DESTROYED }
     }
 
-    private fun hideOverlay() {
+    private fun hideOverlay(reason: String = "service_destroyed") {
         overlay?.let { view ->
+            Timber.i("diag_overlay detached reason=%s", reason)
             runCatching { getSystemService(WindowManager::class.java).removeViewImmediate(view) }
             view.disposeComposition()
         }
@@ -226,6 +254,7 @@ class RootDiagCollectorService : Service() {
             if (isMaintained) return
             val intent = Intent(context, RootDiagCollectorService::class.java)
             serviceState.value = State.Starting
+            Timber.i("diag_overlay host_service_start requested reason=shared_panel")
             try {
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
             } catch (error: RuntimeException) {

@@ -218,6 +218,16 @@ static inline size_t qp_nas_ssp_set(uint8_t *out, uint32_t txn,
     return qp_nas_ssp_set_nr_tag(out, txn, lte_mask, nr_mask, QP_TLV_SSP_NR_BANDS, mode_pref);
 }
 
+/* NR deployment preference is a u32, not a band mask. Send RAT and
+ * deployment together so NSA is never requested with LTE disabled. */
+static inline size_t qp_nas_nr_mode(uint8_t *out, uint32_t txn, unsigned deployment, int rat) {
+    if (deployment > 2 || (rat != 80 && rat != 255 && !(rat == 64 && deployment == 2))) return 0;
+    size_t at = qp_nas_ssp_set(out, txn, NULL, NULL, rat);
+    uint8_t value[4];
+    qp_put32(value, deployment);
+    return qp_finish(out, qp_tlv(out, at, QP_TLV_SSP_NR_MODE, value, 4));
+}
+
 /* Extended LTE band mask (0x24, 32 bytes for >B64). Never sent together
  * with 0x15 because Qualcomm modems reject requests carrying both. */
 static inline size_t qp_nas_ssp_set_ext_lte(uint8_t *out, uint32_t txn,

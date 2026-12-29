@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import timber.log.Timber
 
 internal data class TaskReplayState(
     val name: String = "",
@@ -59,6 +60,8 @@ internal object TaskReplayController {
     private var replay: TaskDatasetReplay? = null
     private var playback: Job? = null
     private var seekJob: Job? = null
+    private var replayHostContext: Context? = null
+    private var startedHostForReplay = false
     @Volatile private var generation = 0L
 
     suspend fun openTask(context: Context, taskId: String) = open(context) {
@@ -78,6 +81,13 @@ internal object TaskReplayController {
         seekJob?.cancel()
         val ticket = ++generation
         mutable.value = TaskReplayState(active = true, loading = true)
+        // Playback and live recording use the same system-window host. Start it even
+        // when DIAG collection was previously idle so the replay panel is available.
+        val appContext = context.applicationContext
+        replayHostContext = appContext
+        startedHostForReplay = !RootDiagCollectorService.isMaintained
+        RootDiagCollectorService.start(appContext)
+        Timber.i("task_replay overlay_host_requested task=%s", context.packageName)
         try {
             withContext(Dispatchers.IO) {
                 ioLock.withLock {
@@ -108,6 +118,7 @@ internal object TaskReplayController {
         } catch (error: Exception) {
             if (ticket == generation) {
                 mutable.value = TaskReplayState(error = error.message ?: "无法打开录制数据")
+                stopReplayHostIfOwned()
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                     ioLock.withLock {
                         if (ticket == generation) { replay?.close(); replay = null }
@@ -212,6 +223,21 @@ internal object TaskReplayController {
                 if (ticket == generation) { replay?.close(); replay = null }
             }
         }
+        stopReplayHostIfOwned()
+    }
+
+    private fun stopReplayHostIfOwned() {
+        val context = replayHostContext ?: return
+        val owned = startedHostForReplay
+        replayHostContext = null
+        startedHostForReplay = false
+        if (!owned) return
+        val diag = com.craxiom.networksurvey.ui.rootdiag.DiagOverlayState.snapshot.value
+        val keepHost = TestPlanService.state.value.busy || diag.recording || diag.collecting ||
+            com.craxiom.networksurvey.ui.rootdiag.RootDiagPrefs.overlayWanted(context)
+        Timber.i("task_replay overlay_host_release owned=%s keep=%s diag=%s test=%s",
+            owned, keepHost, diag.collecting, TestPlanService.state.value.busy)
+        if (!keepHost) RootDiagCollectorService.stop(context)
     }
 
     private suspend fun loadFrame(time: Long, ticket: Long) {

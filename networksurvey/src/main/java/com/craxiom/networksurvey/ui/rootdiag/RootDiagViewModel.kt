@@ -1154,8 +1154,8 @@ class RootDiagViewModel internal constructor(
 
     internal suspend fun exportSignalingTranscript(uri: Uri, records: List<DiagRecord> = signalingState.value) {
         if (records.isEmpty()) throw IOException("No signaling records")
-        val transcript = buildSignalingTranscript(records)
         withContext(Dispatchers.IO) {
+            val transcript = buildSignalingTranscript(records)
             val output = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("No output stream")
             output.bufferedWriter(Charsets.UTF_8).use { it.write(transcript) }
         }
@@ -1823,14 +1823,37 @@ class RootDiagViewModel internal constructor(
     }
 
     private fun syncCollectorService(status: RootDiagStatus) {
-        val active = status == RootDiagStatus.Checking || status == RootDiagStatus.Starting ||
-            status == RootDiagStatus.Running
+        // Do not launch the foreground service while root/DIAG is still being
+        // checked. A denied su request can leave a service start pending long
+        // enough for Android to kill the process with
+        // ForegroundServiceDidNotStartInTimeException. The foreground screen
+        // already owns the collector. Start the keep-alive service only after
+        // the collector has actually reached Running and the UI is no longer
+        // the owner (or a test execution explicitly holds it).
+        val active = status == RootDiagStatus.Running
         val mode = currentMode()
         val hold = DiagRecordingPolicy.shouldHoldService(mode)
-        if ((active || retryJob != null || capture?.restartRequested == true ||
-                lingeringSession?.restartRequested == true) && hold) {
-            if (!RootDiagCollectorService.isMaintained && (foreground || taskExecutionHold > 0)) RootDiagCollectorService.start(app)
+        if (active && hold && (!foreground || taskExecutionHold > 0)) {
+            if (!RootDiagCollectorService.isMaintained) {
+                DiagJournal.append(app, JSONObject()
+                    .put("type", "collector_service_policy")
+                    .put("action", "start")
+                    .put("status", status.name)
+                    .put("foreground", foreground)
+                    .put("task_hold", taskExecutionHold)
+                    .put("t", System.currentTimeMillis()))
+                RootDiagCollectorService.start(app)
+            }
         } else {
+            if (RootDiagCollectorService.isMaintained) {
+                DiagJournal.append(app, JSONObject()
+                    .put("type", "collector_service_policy")
+                    .put("action", "stop")
+                    .put("status", status.name)
+                    .put("foreground", foreground)
+                    .put("task_hold", taskExecutionHold)
+                    .put("t", System.currentTimeMillis()))
+            }
             RootDiagCollectorService.stop(app)
         }
     }

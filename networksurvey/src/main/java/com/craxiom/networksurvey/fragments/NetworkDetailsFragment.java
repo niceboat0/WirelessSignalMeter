@@ -42,6 +42,7 @@ import com.craxiom.networksurvey.constants.NetworkSurveyConstants;
 import com.craxiom.networksurvey.databinding.FragmentNetworkDetailsBinding;
 import com.craxiom.networksurvey.fragments.model.CarrierAggregationViewState;
 import com.craxiom.networksurvey.fragments.model.CellularViewModel;
+import com.craxiom.networksurvey.ui.rootdiag.AndroidSpectrum;
 import com.craxiom.networksurvey.fragments.model.GsmNeighbor;
 import com.craxiom.networksurvey.fragments.model.LteNeighbor;
 import com.craxiom.networksurvey.fragments.model.NrNeighbor;
@@ -389,11 +390,9 @@ public class NetworkDetailsFragment extends AServiceDataFragment implements ICel
         viewModel.setChannelNumber("");
         viewModel.setFrequency("");
         viewModel.setUplinkReference(null);
-        viewModel.setBand("");
-        viewModel.setLteBand("");
+        viewModel.setAndroidSpectrum(null);
 
         viewModel.setPci("");
-        viewModel.setBandwidth("");
         viewModel.setTa("");
         viewModel.setCqi("");
 
@@ -792,32 +791,8 @@ public class NetworkDetailsFragment extends AServiceDataFragment implements ICel
         viewModel.setUplinkReference(data.hasEarfcn()
                 ? CellularUtils.lteUplinkReference(data.getEarfcn().getValue()) : null);
 
-        // Set LTE band field with band number and name
-        if (data.hasEarfcn())
-        {
-            int earfcn = data.getEarfcn().getValue();
-            int bandNumber = CellularUtils.downlinkEarfcnToBand(earfcn);
-            if (bandNumber != -1)
-            {
-                String bandName = CellularUtils.getLteBandName(bandNumber);
-                if (bandName != null)
-                {
-                    viewModel.setLteBand(bandNumber + " (" + bandName + ")");
-                } else
-                {
-                    viewModel.setLteBand(String.valueOf(bandNumber));
-                }
-            } else
-            {
-                viewModel.setLteBand("");
-            }
-        } else
-        {
-            viewModel.setLteBand("");
-        }
-
+        viewModel.setAndroidSpectrum(AndroidSpectrum.lte(data, bandwidthKhz));
         viewModel.setPci(data.hasPci() ? formatPci(data.getPci().getValue()) : "");
-        viewModel.setBandwidth(bandwidthKhz > 0 ? CellularBandwidthUtils.formatBandwidthMhz(bandwidthKhz) : "");
         viewModel.setTa(data.hasTa() ? String.valueOf(data.getTa().getValue()) : "");
         viewModel.setCqi(data.hasCqi() ? String.valueOf(data.getCqi().getValue()) : "");
 
@@ -847,15 +822,13 @@ public class NetworkDetailsFragment extends AServiceDataFragment implements ICel
         // Set NARFCN without band information
         viewModel.setChannelNumber(data.hasNarfcn() ? String.valueOf(data.getNarfcn().getValue()) : "");
 
-        viewModel.setBand(CellularUtils.formatNrBands(wrapper.bands,
-                data.hasNarfcn() ? data.getNarfcn().getValue() : -1));
+        viewModel.setAndroidSpectrum(AndroidSpectrum.nr(data, wrapper.bands, bandwidthKhz));
         viewModel.setUplinkReference(data.hasNarfcn()
                 ? CellularUtils.nrUplinkReference(wrapper.bands, data.getNarfcn().getValue()) : null);
 
         viewModel.setPci(data.hasPci() ? formatPci(data.getPci().getValue()) : "");
 
         viewModel.setFrequency(data.hasNarfcn() ? formatNrFrequency(data.getNarfcn().getValue()) : "");
-        viewModel.setBandwidth(bandwidthKhz > 0 ? CellularBandwidthUtils.formatBandwidthMhz(bandwidthKhz) : "");
 
         viewModel.setTa(data.hasTa() ? String.valueOf(data.getTa().getValue()) : "");
 

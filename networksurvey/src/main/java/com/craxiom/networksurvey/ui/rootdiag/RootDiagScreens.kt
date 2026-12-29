@@ -270,7 +270,8 @@ internal fun DiagRecord.rawStream(): String? {
     return null
 }
 
-internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
+internal fun buildSignalingTranscript(records: List<DiagRecord>, slot: Int? = null): String {
+    fun label(record: DiagRecord) = if (slot == null) record.exportSimLabel() else "SIM$slot"
     val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
     val ordered = records.sortedWith(
         compareBy<DiagRecord> {
@@ -284,7 +285,7 @@ internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
         appendLine("记录数: ${ordered.size}")
         appendLine("时间顺序: 升序")
         appendLine("隐私字段: 已包含解析树和原始码流，请勿分享")
-        val simCounts = ordered.groupingBy { it.exportSimLabel() }.eachCount()
+        val simCounts = ordered.groupingBy { label(it) }.eachCount()
         appendLine("来源SIM: " + listOf("SIM1", "SIM2", "未知")
             .mapNotNull { label -> simCounts[label]?.let { "$label $it 条" } }
             .joinToString("，").ifBlank { "—" })
@@ -304,7 +305,7 @@ internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
                     "task=${record.taskId}".takeIf { record.taskId != null },
                 ).joinToString("  "),
             )
-            appendLine("SIM: ${record.exportSimLabel()}")
+            appendLine("SIM: ${label(record)}")
             // The list row's second line for RRC (#92); NAS and IMS have none.
             record.rrcExportInfo().takeIf(String::isNotBlank)?.let(::appendLine)
             val tree = record.selectedDecodedTree(showPrivateFields = true).trim().ifBlank {
@@ -317,10 +318,10 @@ internal fun buildSignalingTranscript(records: List<DiagRecord>): String {
                     showPrivateFields = true,
                 )
             }.ifBlank { "暂无解析字段" }
-            appendLine("解析:")
-            appendLine(tree)
             appendLine("码流:")
             appendLine(record.rawStream().orEmpty().ifBlank { "—" })
+            appendLine("解析:")
+            appendLine(tree)
         }
         appendLine()
         appendLine("*".repeat(80))
@@ -855,6 +856,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     var showPrivateFields by remember { mutableStateOf(RootDiagPrefs.showPrivateFields(context)) }
     var menuOpen by remember { mutableStateOf(false) }
     val exportScope = rememberCoroutineScope()
+    val exportBoth = rememberDualSimExport(liveRecords, selectedSim, simBindings, liveStatus.simTagged)
     val signalingExporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
@@ -1020,6 +1022,11 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                                 menuOpen = false
                                 signalingExporter.launch("wireless-signaling-${System.currentTimeMillis()}.txt")
                             },
+                        )
+                        if (!replay.active) AppMenuItem(
+                            title = stringResource(R.string.diag_export_both),
+                            enabled = liveRecords.isNotEmpty(),
+                            onClick = { menuOpen = false; exportBoth() },
                         )
                         HorizontalDivider()
                         AppMenuItem(

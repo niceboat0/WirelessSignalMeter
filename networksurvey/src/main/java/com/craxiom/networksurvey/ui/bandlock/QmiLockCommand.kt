@@ -137,22 +137,29 @@ internal data class QmiLockPlan(
 
     suspend fun execute(
         beforeWrite: suspend () -> Unit,
+        applyDeployment: (suspend () -> QmiLockOutcome)? = null,
+        initialBands: QmiLockOutcome? = null,
         run: suspend (List<String>) -> QmiLockOutcome,
     ): QmiLockExecution {
         val args = if (bands != null) {
             val radio = requireNotNull(slot).radio
-            val readback = run(QmiLockCommand.probe())
+            val readback = initialBands ?: run(QmiLockCommand.probe())
             if (!readback.accepted) return QmiLockExecution(readback)
             val masks = QmiLockCommand.parseBandMasks(readback.output)
             if (radio == LockRadio.Nr && masks.lte == null) {
                 return QmiLockExecution(readback.copy(exit = 1, verdict = "fail"))
             }
-            QmiLockCommand.applyBands(radio, bands, masks)
+            val request = QmiLockCommand.applyBands(radio, bands, masks)
+            if (applyDeployment != null) request.takeWhile { it != "--mode" } else request
         } else arguments
         beforeWrite()
         val outcome = run(args)
-        val modeOutcome = mode?.takeIf { switchModeAfterWrite && outcome.accepted }
-            ?.let { run(QmiLockCommand.mode(it)) }
+        val modeOutcome = when {
+            !outcome.accepted -> null
+            applyDeployment != null -> applyDeployment()
+            switchModeAfterWrite && mode != null -> run(QmiLockCommand.mode(mode))
+            else -> null
+        }
         return QmiLockExecution(outcome, modeOutcome, writeAttempted = true)
     }
 }

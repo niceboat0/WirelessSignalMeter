@@ -75,6 +75,8 @@ import com.craxiom.networksurvey.ui.rootdiag.NeighborMeasurements
 import com.craxiom.networksurvey.ui.rootdiag.SIGNAL_UNAVAILABLE
 import com.craxiom.networksurvey.ui.rootdiag.ServingParameterFields
 import com.craxiom.networksurvey.ui.rootdiag.SignalParameterCard
+import com.craxiom.networksurvey.ui.rootdiag.SimSelection
+import com.craxiom.networksurvey.ui.rootdiag.bandwidthMhzText
 import com.craxiom.networksurvey.ui.rootdiag.servingCellIdFields
 import com.craxiom.networksurvey.ui.rootdiag.signalDisplayValue
 import com.craxiom.networksurvey.ui.theme.InterfaceStyle
@@ -149,10 +151,11 @@ fun CellularDetailsScreen(
     val channelNumber by viewModel.getChannelNumber().observeAsState("")
     val frequency by viewModel.getFrequency().observeAsState("")
     val uplink by viewModel.uplinkReference.observeAsState()
-    val band by viewModel.getBand().observeAsState("")
-    val lteBand by viewModel.getLteBand().observeAsState("")
     val pci by viewModel.getPci().observeAsState("")
-    val bandwidth by viewModel.getBandwidth().observeAsState("")
+    val reported by viewModel.androidSpectrum.observeAsState()
+    val spectrum = reported?.takeIf { !airplaneMode && it.cell.rat == protocol.name }?.let {
+        viewModel.servingSpectrum.display(it.cell, SimSelection.target.value.epoch, null, it.raw)
+    }
     val ta by viewModel.getTa().observeAsState("")
     val cqi by viewModel.getCqi().observeAsState("")
 
@@ -186,7 +189,8 @@ fun CellularDetailsScreen(
     val matchedCell = cellMatch?.takeIf { it.key() == matchKey }?.parameter()
     val fields = cellIdentityFields(
         protocol, registeredPlmn, cellPlmns, areaCode, cellId, channelNumber, frequency,
-        band, lteBand, pci, bandwidth, ta, cqi, matchedCell, uplink,
+        spectrum?.androidBand(protocol == CellularProtocol.NR).orEmpty(), pci,
+        spectrum?.let { bandwidthMhzText(it.widths) }.orEmpty(), ta, cqi, matchedCell, uplink,
     )
     val primaryFields = remember(fields.primary) { fields.primary }
     val secondaryFields = remember(fields.secondary) { fields.secondary }
@@ -623,7 +627,6 @@ private fun cellIdentityFields(
     channelNumber: String,
     frequency: String,
     band: String,
-    lteBand: String,
     pci: String,
     bandwidth: String,
     ta: String,
@@ -657,7 +660,7 @@ private fun cellIdentityFields(
     fun field(label: String, value: String?) = DiagField(label, value.signalDisplayValue())
     val rows = buildList {
         add(field(pciLabel, pci.substringBefore(' ')))
-        if (hasLteOrNr) add(field(stringResource(R.string.diag_band), if (protocol == CellularProtocol.NR) band else lteBand))
+        if (hasLteOrNr) add(field(stringResource(R.string.diag_band), band))
         addAll(servingCellIdFields(protocol, rawCi))
         add(field(channelLabel, channelNumber))
         if (hasLteOrNr) {
@@ -670,7 +673,7 @@ private fun cellIdentityFields(
             val dlFrequencyLabel = if (protocol == CellularProtocol.NR) R.string.cell_downlink_reference_frequency
                 else R.string.cell_downlink_frequency
             add(field(stringResource(dlFrequencyLabel), frequency))
-            add(field(stringResource(R.string.diag_bandwidth_label), bandwidth.takeIf(String::isNotBlank)?.let { "$it MHz" }))
+            add(field(stringResource(R.string.diag_bandwidth_label), bandwidth))
         }
     }
     val detailRows = when (protocol) {

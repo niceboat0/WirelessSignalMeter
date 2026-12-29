@@ -34,9 +34,36 @@ class SignalingTranscriptHeaderTest {
         val text = buildSignalingTranscript(listOf(rrc(1, sim = 2)))
         val sim = text.indexOf("SIM: SIM2")
         val header = text.indexOf("DL-CCCH-Message  PCI 32  EARFCN 6200  23 B")
+        val raw = text.indexOf("码流:")
         val tree = text.indexOf("解析:")
         assertTrue(text, sim in 0 until tree)
-        assertTrue(text, header in 0 until tree)
+        assertTrue(text, header in 0 until raw && raw < tree)
+    }
+
+    private val target = SimTarget(count = 2, topology = "0:11,1:22", epoch = 7)
+
+    @Test
+    fun exportUsesPhysicalSlotsEvenWhenModemOrderIsReversed() {
+        val export = DualSimExport("路测", listOf(rrc(1, 1), rrc(2, 2), rrc(3, null)),
+            target, ModemSimBindings(2, 1))
+        val groups = export.groups()
+        assertEquals(listOf(2L), groups.getValue(1).map { it.id })
+        assertEquals(listOf(1L), groups.getValue(2).map { it.id })
+        assertEquals("路测_SIM1.txt", export.fileName(1))
+        assertEquals("路测_SIM2.txt", export.fileName(2))
+        val text = buildSignalingTranscript(groups.getValue(2), 2)
+        assertTrue(text, "来源SIM: SIM2 1 条" in text && "SIM: SIM2" in text && "SIM1" !in text)
+    }
+
+    @Test
+    fun oldOrUnmappedRecordsDoNotCreateAnExtraFile() {
+        val old = rrc(1, 1).apply { data.put("subscription_epoch", 6).put("sim_slot", 0) }
+        val android = rrc(2, 1).apply { data.put("subscription_id", 22) }
+        val slot = rrc(3, null).apply { data.put("sim_slot", 1) }
+        val extended = rrc(4, 1).apply { data.put("dci_extended", true).put("subscription_id", 22) }
+        val export = DualSimExport("x", listOf(old, android, slot, extended, rrc(5, 2)), target, null)
+        assertEquals(mapOf(2 to listOf(android, slot)), export.groups())
+        assertEquals(listOf(extended), export.copy(bindings = ModemSimBindings(1, 2)).groups()[1])
     }
 
     @Test

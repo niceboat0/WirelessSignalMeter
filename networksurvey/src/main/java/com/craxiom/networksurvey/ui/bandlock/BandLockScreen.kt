@@ -75,7 +75,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.ui.common.AppDialog
-import top.yukonga.miuix.kmp.basic.Scaffold
 import com.craxiom.networksurvey.ui.main.appbar.TitleBar
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagStatus
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
@@ -90,6 +89,7 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
+import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
@@ -126,6 +126,12 @@ internal fun BandLockScreen(
     val lockScroll = rememberLazyListState()
     val advancedScroll = rememberLazyListState()
     var networkMode by rememberSaveable { mutableStateOf(state.appliedMode ?: LockNetworkMode.Auto) }
+    var deployment by remember(selectedSim, qmi.nrPreference) { mutableStateOf(qmi.nrPreference?.deployment) }
+    LaunchedEffect(advanced, selectedSim, qmi.sim, qmi.nrChecked, qmi.busy, state.busy) {
+        if (advanced && !qmi.nrChecked && qmi.sim == selectedSim.slot && !state.busy && !qmi.busy) {
+            model.checkNrMode()
+        }
+    }
     LaunchedEffect(state.appliedMode) { state.appliedMode?.let { networkMode = it } }
     var lteBands by rememberSaveable { mutableStateOf("") }
     var nrBands by rememberSaveable { mutableStateOf("") }
@@ -452,7 +458,9 @@ internal fun BandLockScreen(
             } else {
                 item("network-mode") {
                     val modeLabel = stringResource(R.string.lock_apply_mode)
-                    val modeValue = if (networkMode == LockNetworkMode.Auto) {
+                    val selectedNr = deployment.takeIf { networkMode == LockNetworkMode.Nr }
+                    val nrLabels = listOf("SA + NSA", stringResource(R.string.lock_sa_only), stringResource(R.string.lock_nsa_only))
+                    val modeValue = if (selectedNr != null) nrLabels[selectedNr.ordinal] else if (networkMode == LockNetworkMode.Auto) {
                         stringResource(R.string.lock_mode_auto)
                     } else networkMode.argument.uppercase()
                     LockCard(stringResource(R.string.lock_network_mode), Icons.Rounded.SettingsInputAntenna) {
@@ -462,8 +470,23 @@ internal fun BandLockScreen(
                             onTabSelected = { if (!busy) networkMode = LockNetworkMode.entries[it] },
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        if (networkMode == LockNetworkMode.Nr) {
+                            if (selectedNr != null) {
+                                Text(stringResource(R.string.lock_nr_deployment))
+                                TabRowWithContour(
+                                    tabs = nrLabels,
+                                    selectedTabIndex = selectedNr.ordinal,
+                                    onTabSelected = { if (!busy) deployment = NrDeployment.entries[it] },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else if (qmi.nrChecked) {
+                                Button(onClick = model::checkNrMode, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                                    Text(stringResource(R.string.lock_nr_retry))
+                                }
+                            }
+                        }
                         Button(
-                            { pending = BandLockCommand.mode(networkMode); confirmation = "$modeLabel · $modeValue" },
+                            { pending = BandLockCommand.mode(networkMode).copy(deployment = selectedNr); confirmation = "$modeLabel · $modeValue" },
                             Modifier.fillMaxWidth(), enabled = !busy,
                         ) { LockButtonContent(Icons.Rounded.SettingsInputAntenna, modeLabel) }
                         Button(
@@ -544,7 +567,9 @@ internal fun BandLockScreen(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(confirmation)
-                val chosen = backendFor(action)
+                val viaQmi = action.deployment != null ||
+                    (action.standaloneMode() == LockNetworkMode.Auto && qmi.nrPreference != null)
+                val chosen = if (viaQmi) LockBackend.Qmi else backendFor(action)
                 val instant = chosen == LockBackend.Qmi
                 val recorded = action.qmi?.savedBackend(qmi.backends)
                 val possibleFallback = instant && action.qmi?.allowsDiagFallback() == true && action.restartsModem

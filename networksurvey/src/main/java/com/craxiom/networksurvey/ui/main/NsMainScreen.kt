@@ -3,6 +3,7 @@ package com.craxiom.networksurvey.ui.main
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -28,7 +29,8 @@ import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.ui.component.PagerNavigationSpringSpec
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
 import com.craxiom.networksurvey.ui.theme.NsTheme
-import com.craxiom.networksurvey.ui.tasks.TaskFloatingPanel
+import com.craxiom.networksurvey.ui.tasks.OverlayFieldsDialog
+import com.craxiom.networksurvey.ui.tasks.PanelState
 import top.yukonga.miuix.kmp.basic.Scaffold
 import timber.log.Timber
 
@@ -61,6 +63,24 @@ fun MainCompose(
     }
 
     NsTheme(window = window) {
+        val appVisible by com.craxiom.networksurvey.ui.rootdiag.DiagOverlayState.appVisible.collectAsStateWithLifecycle()
+        val panelRequest = PanelState.pendingMap
+        var showOverlayFields by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        LaunchedEffect(appVisible, panelRequest) {
+            if (appVisible && panelRequest != null) {
+                PanelState.pendingMap = null
+                if (panelRequest) {
+                    Timber.i("task_overlay request=map consumed_by=main_activity")
+                    mainNavController.navigate(NavOption.TowerMap.name) { launchSingleTop = true }
+                } else {
+                    Timber.i("task_overlay request=fields consumed_by=main_activity")
+                    showOverlayFields = true
+                }
+            }
+        }
+        if (showOverlayFields) {
+            OverlayFieldsDialog(onDismiss = { showOverlayFields = false })
+        }
         val deepLinkDestination by deepLinkViewModel.navigationDestination.collectAsStateWithLifecycle()
         LaunchedEffect(deepLinkDestination) {
             deepLinkDestination?.let { destination ->
@@ -120,9 +140,6 @@ fun MainCompose(
                     sharedViewModel = viewModel,
                     rootDiag = rootDiag,
                 )
-            }
-            TaskFloatingPanel {
-                mainNavController.navigate(NavOption.TowerMap.name) { launchSingleTop = true }
             }
             }
         }

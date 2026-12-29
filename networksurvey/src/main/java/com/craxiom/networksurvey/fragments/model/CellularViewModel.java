@@ -11,6 +11,8 @@ import com.craxiom.messaging.NrRecordData;
 import com.craxiom.networksurvey.model.CellularProtocol;
 import com.craxiom.networksurvey.model.EngineeringParam;
 import com.craxiom.networksurvey.model.NrCarrier;
+import com.craxiom.networksurvey.ui.rootdiag.AndroidSpectrum;
+import com.craxiom.networksurvey.ui.rootdiag.ServingSpectrumCache;
 import com.craxiom.networksurvey.util.CellularUtils.UplinkReference;
 import com.craxiom.networksurvey.util.OperatorUtil;
 import com.craxiom.networksurvey.util.TelephonyStateUtils.NrMode;
@@ -27,6 +29,8 @@ import java.util.SortedSet;
  */
 public class CellularViewModel extends ViewModel
 {
+    public final ServingSpectrumCache servingSpectrum = new ServingSpectrumCache();
+
     /**
      * A {@link MutableLiveData} whose {@link #postIfChanged} suppresses posts only when the value
      * matches the last POSTED value, not the last delivered one. The distinct check itself is
@@ -102,8 +106,7 @@ public class CellularViewModel extends ViewModel
     private final DistinctLiveData<String> channelNumber = new DistinctLiveData<>(); // AKA ARFCN, EARFCN, etc
     private final DistinctLiveData<String> frequency = new DistinctLiveData<>(); // Serving frequency in MHz
     private final DistinctLiveData<UplinkReference> uplinkReference = new DistinctLiveData<>();
-    private final DistinctLiveData<String> band = new DistinctLiveData<>(); // For NR band with name
-    private final DistinctLiveData<String> lteBand = new DistinctLiveData<>(); // For LTE band with name
+    private final DistinctLiveData<AndroidSpectrum> androidSpectrum = new DistinctLiveData<>();
     private final MutableLiveData<ServingCellMatch> servingCellMatch = new MutableLiveData<>();
 
     public record ServingCellKey(CellularProtocol protocol, long cellId, String mcc, String mnc,
@@ -162,7 +165,6 @@ public class CellularViewModel extends ViewModel
     }
 
     private final DistinctLiveData<String> pci = new DistinctLiveData<>();
-    private final DistinctLiveData<String> bandwidth = new DistinctLiveData<>();
     private final DistinctLiveData<String> ta = new DistinctLiveData<>();
     private final DistinctLiveData<String> cqi = new DistinctLiveData<>();
     private final DistinctLiveData<Integer> signalOne = new DistinctLiveData<>(); // Also used for RSSI and SS_RSRP
@@ -330,7 +332,10 @@ public class CellularViewModel extends ViewModel
     {
         airplaneMode = isAirplaneModeActive;
         airplaneModeActive.postIfChanged(isAirplaneModeActive);
-        if (airplaneMode) registeredPlmn.postIfChanged("");
+        if (airplaneMode) {
+            servingSpectrum.clear();
+            registeredPlmn.postIfChanged("");
+        }
     }
 
     public LiveData<CellularProtocol> getServingCellProtocol()
@@ -340,6 +345,7 @@ public class CellularViewModel extends ViewModel
 
     public void setServingCellProtocol(CellularProtocol newProtocol)
     {
+        if (newProtocol != CellularProtocol.LTE && newProtocol != CellularProtocol.NR) servingSpectrum.clear();
         servingCellProtocol.postIfChanged(newProtocol);
     }
 
@@ -429,24 +435,14 @@ public class CellularViewModel extends ViewModel
         frequency.postIfChanged(newFrequency);
     }
 
-    public LiveData<String> getBand()
+    public LiveData<AndroidSpectrum> getAndroidSpectrum()
     {
-        return band;
+        return androidSpectrum;
     }
 
-    public void setBand(String newBand)
+    public void setAndroidSpectrum(AndroidSpectrum value)
     {
-        band.postIfChanged(newBand);
-    }
-
-    public LiveData<String> getLteBand()
-    {
-        return lteBand;
-    }
-
-    public void setLteBand(String newLteBand)
-    {
-        lteBand.postIfChanged(newLteBand);
+        androidSpectrum.postIfChanged(value);
     }
 
     public LiveData<String> getPci()
@@ -459,11 +455,6 @@ public class CellularViewModel extends ViewModel
         pci.postIfChanged(newPci);
     }
 
-    public LiveData<String> getBandwidth()
-    {
-        return bandwidth;
-    }
-
     public LiveData<UplinkReference> getUplinkReference()
     {
         return uplinkReference;
@@ -472,11 +463,6 @@ public class CellularViewModel extends ViewModel
     public void setUplinkReference(UplinkReference value)
     {
         uplinkReference.postIfChanged(value);
-    }
-
-    public void setBandwidth(String newBandwidth)
-    {
-        bandwidth.postIfChanged(newBandwidth);
     }
 
     public LiveData<NrBandwidthDiagnostic> getNrBandwidthDiagnostic()

@@ -311,9 +311,51 @@ class BandLockCollectorReuseTest {
         model.state.first { !it.busy }
 
         assertEquals(listOf("nr-band"), runner.calls.map { it.second.first() })
-        assertEquals(listOf(listOf("mode", "nr")), qmi.calls)
+        // No NR deployment TLV in this firmware's reply: keep the legacy mode command.
+        assertEquals(listOf(listOf("bands-get"), listOf("mode", "nr")), qmi.calls)
         assertEquals(LockNetworkMode.Nr, model.state.value.appliedMode)
         assertEquals(com.craxiom.networksurvey.R.string.lock_and_mode_accepted, model.state.value.result)
+    }
+
+    @Test
+    fun nsaSurvivesDiagBandLockAndAutomaticRestoresBoth() = runTest(dispatcher) {
+        val model = model()
+        val diag = RecordingRunner { model.state.value.availability }.also { it.connected = true }
+        model.commandRunner = diag
+        model.restoreForTest(BandLockState(
+            availability = LockAvailability.Ready,
+            channel = "samsung-diag-router",
+            profile = BandLockProfile(LockSupportLevel.Verified, "qualcomm-diag", "samsung-diag-router"),
+        ))
+        val commands = mutableListOf<List<String>>()
+        model.qmiRunner = object : QmiLockRunner({ java.io.File("unused") }) {
+            var nsa = false
+            override suspend fun run(arguments: List<String>, timeoutMs: Long): QmiLockOutcome {
+                if (arguments.first() != "bands-get") {
+                    commands.add(arguments)
+                    nsa = arguments[1] == "1"
+                }
+                val mode = if (nsa) "nsa(1)" else "both(0)"
+                val mask = if (nsa) "0050" else "00ff"
+                return QmiLockOutcome(0, "QMI bands nr_mode=$mode\nQMI bands mode_pref=0x$mask\n", "ok", true)
+            }
+        }
+        model.checkNrMode()
+        model.qmi.first { !it.busy }
+        assertEquals(NrDeployment.Both, model.qmi.value.nrPreference?.deployment)
+        model.runPreferred(BandLockCommand.mode(LockNetworkMode.Nr).copy(deployment = NrDeployment.Nsa),
+            true, true, {})
+        model.qmi.first { !it.busy }
+        model.runPreferred(BandLockCommand.apply(LockRadio.Nr, LockTarget.Bands, "78", "", "", 30),
+            true, true, {})
+        model.state.first { !it.busy }
+        assertEquals(listOf("nr-band"), diag.calls.map { it.second.first() })
+        assertEquals(NrDeployment.Nsa, model.qmi.value.nrPreference?.deployment)
+        model.runPreferred(BandLockCommand.mode(LockNetworkMode.Auto), true, true, {})
+        model.qmi.first { !it.busy }
+        assertEquals(NrDeployment.Both, model.qmi.value.nrPreference?.deployment)
+        val nsa = listOf("nr-mode", "1", "lte-nr")
+        assertEquals(listOf(nsa, nsa, listOf("nr-mode", "0", "auto")), commands)
     }
 
     @Test

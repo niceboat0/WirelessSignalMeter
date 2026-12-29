@@ -142,6 +142,11 @@
     <string name="lock_radio_info_open">Open phone information</string>
     <string name="lock_radio_info_missing">This phone information page is not exposed by the system. Try dialing *#*#4636#*#*.</string>
     <string name="lock_mode_auto">Automatic</string>
+    <string name="lock_nr_deployment">5G deployment</string>
+    <string name="lock_sa_only">SA only</string>
+    <string name="lock_nsa_only">NSA only</string>
+    <string name="lock_nr_retry">5G mode unavailable · Retry</string>
+    <string name="lock_nr_unverified">Could not verify the 5G mode. Check the current settings.</string>
     <string name="lock_apply_mode">Apply network mode</string>
     <string name="lock_execution_log">Execution log</string>
     <string name="lock_clear_log">Clear log</string>
@@ -1015,4 +1020,11 @@
     <string name="diag_router_restart_no_service">This device has no diag-router service; nothing was restarted.</string>
     <string name="diag_router_restart_no_root">Root is not available or was denied.</string>
     <string name="diag_router_restart_failed">Restart failed.</string>
+    <string name="diag_export_both">Export both SIMs</string>
+    <string name="diag_export_folder">Choose folder</string>
+    <string name="diag_export_name">File name</string>
+    <string name="diag_export_privacy">Includes private fields and raw data. Only SIMs with identified messages get a file.</string>
+    <string name="diag_export_unmapped">No messages could be matched to a SIM slot.</string>
+    <string name="diag_export_both_saved">Exported %1$s. Skipped %2$d unassigned messages.</string>
+    <string name="diag_export_partial">Only %1$s saved. Other write failed. Skipped %2$d unassigned messages.</string>
 </resources>

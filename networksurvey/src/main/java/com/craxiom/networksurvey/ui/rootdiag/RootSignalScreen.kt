@@ -94,7 +94,7 @@ import kotlin.math.roundToInt
 /* One 0xB184 secondary carrier: identity plus its per-slot activation state. */
 private data class LteCaSecondary(val pci: Int, val earfcn: Int, val band: Int, val activated: Boolean)
 
-private data class ServingIdentity(
+internal data class ServingIdentity(
     val rat: String,
     val cid: Long,
     val pci: Int,
@@ -193,6 +193,14 @@ private fun RootSignalBody(
             it.data.channel("arfcn") == servingData.channel("arfcn")
     }?.data?.neighborMetric("sinr_index", "LTE", singleReading = true)?.value
     val identity = rat?.let { ServingIdentity(it, servingData) }
+    val config = remember(identity, servingData, records) {
+        identity?.let { servingConfiguration(it, servingData, records) }
+    }
+    val spectrum = if (identity == null || config == null || replayMode) config?.spectrum else {
+        val android = androidCells.androidSpectrum.observeAsState().value
+        val raw = android?.supplement(identity, config.spectrum) ?: config.spectrum
+        androidCells.servingSpectrum.display(identity, state.subscriptionEpoch, radioSim, raw)
+    }
     val lteMeasurementRecords = records["lte_meas"].orEmpty()
     val lteSecondaries = remember(identity, state.status, servingCell, state.cachedMeasureIds, lteMeasurementRecords, now / 1_000) {
         if (identity?.rat == "LTE" && state.status == RootDiagStatus.Running &&
@@ -329,7 +337,7 @@ private fun RootSignalBody(
                 }
             }
         }
-        if (rat == null || identity == null) return@LazyColumn
+        if (rat == null || identity == null || config == null || spectrum == null) return@LazyColumn
         item("serving:$rat") {
             val cellPlmns = remember(broadcast, identity.plmn) {
                 if (broadcast == null) listOfNotNull(identity.plmn.validPlmn())
@@ -337,7 +345,7 @@ private fun RootSignalBody(
             }
             SignalParameterCard(
                 stringResource(R.string.serving_cell_parameters),
-            servingCellFields(identity, servingData, records, registeredPlmn, cellPlmns),
+                servingCellFields(identity, servingData, records, config, spectrum, registeredPlmn, cellPlmns),
             )
         }
         item("neighbors:$rat") {
@@ -360,7 +368,7 @@ private fun RootSignalBody(
         item("cell-details:$rat") {
             SignalParameterCard(
                 stringResource(R.string.diag_cell_details),
-                servingCellFields(identity, servingData, records, details = true, sinrChains = servingSinrChains),
+                servingCellFields(identity, servingData, records, config, spectrum, details = true, sinrChains = servingSinrChains),
             )
         }
         // Keep the NAS session picker within the SIM selected by the shared signal-page switch.
@@ -855,16 +863,19 @@ private fun SignalSelection(selected: String, options: List<String>, prefix: Str
     }
 }
 
-@Composable
-private fun servingCellFields(
+internal data class ServingConfiguration(
+    val lteCell: JSONObject?,
+    val lteMib: JSONObject?,
+    val nrConfig: JSONObject?,
+    val nrCarrier: JSONObject?,
+    val spectrum: ServingSpectrum,
+)
+
+internal fun servingConfiguration(
     identity: ServingIdentity,
     data: JSONObject?,
     records: Map<String, List<DiagRecord>>,
-    registeredPlmn: String? = null,
-    cellPlmns: List<String> = emptyList(),
-    details: Boolean = false,
-    sinrChains: List<AntennaSinr>? = null,
-): List<DiagField> {
+): ServingConfiguration {
     val lteCell = records["lte_cell"].orEmpty().firstOrNull {
         val cell = it.data
         !identity.isNr && cell.channel("earfcn") == identity.arfcn && cell.channel("pci") == identity.pci &&
@@ -880,16 +891,42 @@ private fun servingCellFields(
         ?: nrConfig?.objects("cells")?.firstOrNull {
         it.optInt("pci", -1) == identity.pci && it.channel("ssb_arfcn") == identity.arfcn
     }
-    val frequencyBand = data?.optInt("band")?.takeIf { it > 0 } ?: nrCarrier?.optInt("band")?.takeIf { it > 0 }
+    val nrCell = if (!identity.isNr) null else records["nr_cell"].orEmpty().firstOrNull {
+        !it.isEstimated() && identity.canRetainSpectrum &&
+            identity.spectrumConflict(ServingIdentity("NR", it.data)) == null
+    }?.data
+    val frequencyBand = data?.optInt("band")?.takeIf { it in 1..1024 }
+        ?: nrCarrier?.optInt("band")?.takeIf { it in 1..1024 }
+        ?: nrCell?.optInt("band")?.takeIf { it in 1..1024 }
         ?: if (!identity.isNr) CellularUtils.downlinkEarfcnToBand(identity.arfcn).takeIf { it > 0 } else null
-    val bandwidthCandidates = listOf(
+    val spectrum = ServingSpectrum.of(frequencyBand,
         lteCell?.number("bw_mhz"), lteMib?.number("bw_mhz"), data?.number("bw_mhz"), nrCarrier?.number("bw_mhz"),
     )
+    val resolved = if (spectrum.widths.isEmpty() && nrCell != null &&
+        (nrCell.optInt("band") <= 0 || nrCell.optInt("band") == frequencyBand))
+        ServingSpectrum.of(frequencyBand, nrCell.number("dl_bw_mhz")) else spectrum
+    return ServingConfiguration(lteCell, lteMib, nrConfig, nrCarrier, resolved)
+}
+
+@Composable
+private fun servingCellFields(
+    identity: ServingIdentity,
+    data: JSONObject?,
+    records: Map<String, List<DiagRecord>>,
+    config: ServingConfiguration,
+    spectrum: ServingSpectrum,
+    registeredPlmn: String? = null,
+    cellPlmns: List<String> = emptyList(),
+    details: Boolean = false,
+    sinrChains: List<AntennaSinr>? = null,
+): List<DiagField> {
+    val (lteCell, lteMib, nrConfig, nrCarrier) = config
+    val frequencyBand = spectrum.band
     if (!details) {
         val frequency = if (identity.isNr) data.signalValue("freq_mhz") else
             CellularUtils.downlinkEarfcnToFrequencyMhz(identity.arfcn).takeIf { it >= 0 }
                 ?.let { String.format(Locale.ROOT, "%.1f MHz", it) }.signalDisplayValue()
-        val band = frequencyBand?.let { if (identity.isNr) "n$it" else "B$it" } ?: "—"
+        val band = spectrum.bands.joinToString(", ") { if (identity.isNr) "n$it" else "B$it" }.ifEmpty { "—" }
         val protocol = if (identity.isNr) CellularProtocol.NR else CellularProtocol.LTE
         return listOf(
             DiagField("PCI", identity.pci.takeIf { it >= 0 }?.toString() ?: "—"),
@@ -901,10 +938,10 @@ private fun servingCellFields(
             DiagField("TAC", data.signalValue("tac")),
             DiagField(if (identity.isNr) "NCI" else "ECI", identity.cid.takeIf { it > 0 }?.toString() ?: "—"),
             DiagField(if (identity.isNr) "SSB (MHz)" else stringResource(R.string.diag_frequency_label), frequency),
-            DiagField(stringResource(R.string.diag_bandwidth_label), bandwidthMhzText(bandwidthCandidates).signalDisplayValue()),
+            DiagField(stringResource(R.string.diag_bandwidth_label), bandwidthMhzText(spectrum.widths).signalDisplayValue()),
         )
     }
-    val bandwidthMhz = bandwidthCandidates.firstOrNull { it != null && it in 1.4..400.0 }?.toInt()
+    val bandwidthMhz = spectrum.widths.firstOrNull()?.toInt()
     val broadcast = if (identity.isNr) records.cellConfig("nr_sib1_config", data) else null
     val mib = if (identity.isNr) records.cellConfig("nr_mib_config", data) else null
     val dedicatedFrequency = if (identity.isNr) records.cellConfig("nr_frequency_config", data) else null

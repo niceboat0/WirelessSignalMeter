@@ -155,6 +155,16 @@ __declspec(dllexport) int test_qmi_lock(void) {
     uint16_t error = 0;
     CHECK(qp_read_result(resp, r, &error) == QP_SUCCESS);
     CHECK(qp_find_tlv(resp, r, 0x33, &v, &len) == 0);
+    for (unsigned mode = 0; mode <= 2; mode++) {
+        int rat = mode == 2 ? 64 : 80;
+        n = qp_nas_nr_mode(out, 17, mode, rat);
+        CHECK(n == 23 && qp_read16(out + 3) == QMI_NAS_SET_SSP && qp_read16(out + 5) == 16);
+        CHECK(out[11] == 0x11 && qp_read16(out + 14) == rat);
+        CHECK(out[16] == 0x2e && qp_read16(out + 17) == 4 && qp_read32(out + 19) == mode);
+    }
+    CHECK(!qp_nas_nr_mode(out, 17, 1, 64));
+    CHECK(!qp_nas_nr_mode(out, 17, 3, 80));
+    CHECK(qp_nas_nr_mode(out, 17, 0, 255) == 23);
 
     /* NR-only SSP write under 0x2F (SA) / 0x30 (NSA) with no LTE/mode TLVs. */
     n = qp_nas_ssp_set_nr_tag(out, 18, NULL, nr_m, QP_TLV_SSP_NR_SA_SET, -1);
