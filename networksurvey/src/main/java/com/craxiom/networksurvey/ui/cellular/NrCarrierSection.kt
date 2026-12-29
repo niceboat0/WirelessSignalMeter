@@ -22,8 +22,6 @@ import androidx.compose.ui.unit.sp
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.model.CellularProtocol
 import com.craxiom.networksurvey.model.NrCarrier
-import com.craxiom.networksurvey.ui.theme.InterfaceStyle
-import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
 import java.util.Locale
 
 @Composable
@@ -32,7 +30,6 @@ internal fun NrCarrierSection(carriers: List<NrCarrier>, fromDiag: Boolean) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val palettes = rememberSignalBarColors(CellularProtocol.NR)
-    val style = LocalInterfaceStyle.current
     SignalSectionCard {
         val currentCount = carriers.count { !it.lastObservation() }
         val hasHeld = currentCount != carriers.size
@@ -88,8 +85,7 @@ internal fun NrCarrierSection(carriers: List<NrCarrier>, fromDiag: Boolean) {
                 val signal = carrier.signal()
                 if (!carrier.lastObservation()) {
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val columns = style == InterfaceStyle.CLASSIC && maxWidth >= 280.dp &&
-                            LocalDensity.current.fontScale <= 1.15f
+                        val columns = maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.15f
                         if (columns) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 NrCarrierMetric(Modifier.weight(1f), "SS-RSRP", signal.rsrp(), "dBm", palettes[0])

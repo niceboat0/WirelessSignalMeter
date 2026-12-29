@@ -77,8 +77,10 @@ import com.craxiom.networksurvey.ui.rootdiag.ServingParameterFields
 import com.craxiom.networksurvey.ui.rootdiag.SignalParameterCard
 import com.craxiom.networksurvey.ui.rootdiag.servingCellIdFields
 import com.craxiom.networksurvey.ui.rootdiag.signalDisplayValue
-import com.craxiom.networksurvey.ui.theme.InterfaceStyle
+import com.craxiom.networksurvey.ui.common.StyledCard
+import com.craxiom.networksurvey.ui.common.StyledDivider
 import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
+import com.craxiom.networksurvey.ui.theme.LocalUiTokens
 import com.craxiom.networksurvey.util.ColorUtils
 import com.craxiom.networksurvey.util.CellularUtils.UplinkReference
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
@@ -248,26 +250,7 @@ fun CellularDetailsScreen(
 
 @Composable
 internal fun SignalSectionCard(contentPadding: Dp? = null, content: @Composable () -> Unit) {
-    val style = LocalInterfaceStyle.current
-    val colors = MaterialTheme.colorScheme
-    val background = when {
-        colors.surfaceContainerLow == Color.Black -> colors.surfaceBright
-        style == InterfaceStyle.MINIMAL -> colors.surface
-        else -> colors.surfaceContainerLow
-    }
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(
-            horizontal = DashboardCardDefaults.margin,
-            vertical = style.sectionSpacing / 2f,
-        ),
-        cornerRadius = style.cardRadius,
-        insideMargin = PaddingValues(contentPadding ?: style.cardPadding),
-        colors = CardDefaults.defaultColors(color = background, contentColor = colors.onSurface),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(if (style == InterfaceStyle.COMPACT) 4.dp else 8.dp)) {
-            content()
-        }
-    }
+    StyledCard(contentPadding = contentPadding, content = content)
 }
 
 @Composable
@@ -421,8 +404,8 @@ internal fun ServingSignalMetrics(
             modifier = Modifier.semantics { heading() },
         )
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val columns = style == InterfaceStyle.CLASSIC && metrics.size > 1 &&
-                maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.15f
+            // Every style uses columns when they fit; only a narrow window or a large font stacks them.
+            val columns = metrics.size > 1 && maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.15f
             if (columns) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     metrics.forEachIndexed { index, metric ->
@@ -473,20 +456,20 @@ internal fun SignalMetricReading(
     horizontal: Boolean = false,
     bar: @Composable () -> Unit,
 ) {
-    val style = LocalInterfaceStyle.current
+    val tokens = LocalUiTokens.current
     val colors = MaterialTheme.colorScheme
-    val compact = style == InterfaceStyle.COMPACT
+    val compact = tokens.rowPadding <= 3.dp
     val readingColor = if (available) colors.onSurface else colors.onSurfaceVariant
     val readingWithUnit = if (available) "$reading $unit" else reading
     if (!horizontal) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
-                color = colors.onSurfaceVariant)
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = tokens.kpiLabelSize,
+                letterSpacing = 0.sp), color = colors.onSurfaceVariant)
             Text(
                 readingWithUnit,
                 style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 15.sp,
-                    lineHeight = 19.sp,
+                    fontSize = tokens.kpiValueSize,
+                    lineHeight = tokens.kpiValueSize * 1.27f,
                     fontFeatureSettings = "tnum",
                     letterSpacing = 0.sp,
                 ),
@@ -500,7 +483,7 @@ internal fun SignalMetricReading(
         }
     } else {
         Column(
-            modifier.padding(vertical = style.parameterRowPadding),
+            modifier.padding(vertical = tokens.rowPadding),
             verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -519,7 +502,6 @@ internal fun SignalMetricReading(
                             fontFeatureSettings = "tnum",
                             letterSpacing = 0.sp,
                         ),
-                    fontFamily = if (compact) FontFamily.Monospace else null,
                     fontWeight = FontWeight.SemiBold,
                     color = readingColor,
                     textAlign = TextAlign.End,
@@ -779,25 +761,18 @@ private fun NrSecondaryCard(
 
 @Composable
 internal fun NeighborSectionCard(title: String, neighbors: List<String>) {
-    val style = LocalInterfaceStyle.current
+    val tokens = LocalUiTokens.current
     SignalSectionCard {
         Text(title, style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.sp),
             modifier = Modifier.semantics { heading() })
         Column(Modifier.fillMaxWidth()) {
             neighbors.forEachIndexed { index, line ->
-                if (index > 0) {
-                    androidx.compose.material3.HorizontalDivider(
-                        modifier = Modifier.fillMaxWidth(),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                    )
-                }
+                if (index > 0) StyledDivider()
                 Text(
                     text = line,
-                    style = MaterialTheme.typography.bodyMedium.copy(letterSpacing = 0.sp),
-                    fontFamily = if (style == InterfaceStyle.COMPACT) FontFamily.Monospace else null,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum", letterSpacing = 0.sp),
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = style.parameterRowPadding),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = tokens.rowPadding),
                 )
             }
         }

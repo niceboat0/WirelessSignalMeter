@@ -421,8 +421,7 @@ private fun ThemePreviewReadings() {
     val readings = listOf(Triple("RSRP", "-86", "dBm"), Triple("RSRQ", "-10", "dB"), Triple("SINR", "23", "dB"))
     val progresses = listOf(0.68f, 0.6f, 0.82f)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = style == InterfaceStyle.CLASSIC && maxWidth >= 280.dp &&
-            LocalDensity.current.fontScale <= 1.15f
+        val columns = maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.15f
         if (columns) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 readings.forEachIndexed { index, (label, reading, unit) ->

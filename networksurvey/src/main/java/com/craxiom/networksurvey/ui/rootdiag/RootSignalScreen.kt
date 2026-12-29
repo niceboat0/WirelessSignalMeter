@@ -77,7 +77,8 @@ import com.craxiom.networksurvey.ui.cellular.ServingNetworkCard
 import com.craxiom.networksurvey.ui.cellular.ServingSignalMetrics
 import com.craxiom.networksurvey.ui.cellular.SignalSectionCard
 import com.craxiom.networksurvey.ui.cellular.baidumap.isRecent
-import com.craxiom.networksurvey.ui.theme.InterfaceStyle
+import com.craxiom.networksurvey.ui.common.StyledDivider
+import com.craxiom.networksurvey.ui.theme.LocalUiTokens
 import com.craxiom.networksurvey.ui.common.AppMenu
 import com.craxiom.networksurvey.ui.common.AppMenuItem
 import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
@@ -814,19 +815,19 @@ private fun JSONObject?.modulationShare(index: Int): Double? {
 private fun DirectionTable(rows: List<DirectionRow>) {
     val header = DirectionRow(stringResource(R.string.diag_parameter), stringResource(R.string.diag_uplink),
         stringResource(R.string.diag_downlink))
-    val interfaceStyle = LocalInterfaceStyle.current
+    val tokens = LocalUiTokens.current
     Column(Modifier.fillMaxWidth()) {
         (listOf(header) + rows).forEachIndexed { index, row ->
             if (index > 0) SignalTableDivider()
-            Row(Modifier.fillMaxWidth().defaultMinSize(minHeight = 27.dp)
-                .padding(vertical = interfaceStyle.parameterRowPadding / 2f),
+            Row(Modifier.fillMaxWidth().defaultMinSize(minHeight = tokens.rowMinHeight)
+                .padding(vertical = tokens.rowPadding / 2f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                val style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.sp)
+                val style = MaterialTheme.typography.bodySmall.copy(fontSize = tokens.labelSize, letterSpacing = 0.sp)
                 Text(row.parameter, Modifier.weight(1.5f), style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 listOf(row.ul, row.dl).forEach { value ->
                     Text(value.signalDisplayValue(), Modifier.weight(1f), textAlign = TextAlign.End,
-                        style = style.copy(fontFeatureSettings = "tnum"),
-                        fontFamily = if (interfaceStyle == InterfaceStyle.COMPACT) FontFamily.Monospace else null)
+                        style = style.copy(fontSize = tokens.valueSize, fontFeatureSettings = "tnum"),
+                        fontWeight = if (tokens.boldValues && index > 0) FontWeight.SemiBold else null)
                 }
             }
         }
@@ -1215,14 +1216,14 @@ internal fun SignalParameterCard(title: String, fields: List<DiagField>) {
 
 @Composable
 private fun SignalTableDivider() {
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+    StyledDivider()
 }
 
 private fun JSONObject.number(key: String) = optDouble(key).takeIf { it.isFinite() }
 
 @Composable
 private fun SignalParameterTable(fields: List<DiagField>, lastRow: (@Composable () -> Unit)? = null) {
-    val interfaceStyle = LocalInterfaceStyle.current
+    val tokens = LocalUiTokens.current
     Column(Modifier.fillMaxWidth()) {
         fields.forEachIndexed { index, field ->
             key(index, field.label) {
@@ -1230,9 +1231,9 @@ private fun SignalParameterTable(fields: List<DiagField>, lastRow: (@Composable 
                 SignalParameterRow(field.label) {
                     val value = field.value.signalDisplayValue()
                     Text(value, textAlign = TextAlign.End,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum", letterSpacing = 0.sp),
-                        fontFamily = if (interfaceStyle == InterfaceStyle.COMPACT) FontFamily.Monospace else null,
-                        fontWeight = FontWeight.Medium,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = tokens.valueSize,
+                            fontFeatureSettings = "tnum", letterSpacing = 0.sp),
+                        fontWeight = if (tokens.boldValues) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (value == SIGNAL_UNAVAILABLE) MaterialTheme.colorScheme.onSurfaceVariant
                         else MaterialTheme.colorScheme.onSurface)
                 }
@@ -1247,10 +1248,11 @@ private fun SignalParameterTable(fields: List<DiagField>, lastRow: (@Composable 
 
 @Composable
 internal fun SignalParameterRow(label: String, value: @Composable () -> Unit) {
-    val style = LocalInterfaceStyle.current
-    Row(Modifier.fillMaxWidth().defaultMinSize(minHeight = 27.dp).padding(vertical = style.parameterRowPadding),
+    val tokens = LocalUiTokens.current
+    Row(Modifier.fillMaxWidth().defaultMinSize(minHeight = tokens.rowMinHeight).padding(vertical = tokens.rowPadding),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.sp),
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.copy(fontSize = tokens.labelSize,
+            letterSpacing = 0.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { value() }
     }
@@ -1465,14 +1467,14 @@ internal fun NeighborMeasurementsCard(
     status: String? = null,
     matchFor: (NeighborReading) -> NeighborMatch? = { null },
 ) {
-    val style = LocalInterfaceStyle.current
+    val tokens = LocalUiTokens.current
     val palettes = rememberSignalBarColors(if (rat == "NR") CellularProtocol.NR else CellularProtocol.LTE)
     val valueLine = MaterialTheme.typography.labelMedium.lineHeight
     val detailLine = MaterialTheme.typography.labelSmall.lineHeight
-    // Keep the fixed row height aligned with its vertical padding, metric gap, and 5 dp signal bar.
-    val rowHeight = with(LocalDensity.current) { valueLine.toDp() } + style.parameterRowPadding + 7.dp
+    // Keep the fixed row height aligned with its vertical padding, metric gap, and the style's signal bar.
+    val rowHeight = with(LocalDensity.current) { valueLine.toDp() } + tokens.rowPadding + tokens.signalBarHeight + 2.dp
     val detailHeight = with(LocalDensity.current) { detailLine.toDp() } + 2.dp
-    val visibleRows = 4
+    val visibleRows = tokens.neighborVisibleRows
     SignalSectionCard {
         Text(status?.takeIf { ordered.isEmpty() } ?: stringResource(R.string.diag_neighbor_count, ordered.size),
             style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.sp),
@@ -1498,8 +1500,7 @@ internal fun NeighborMeasurementsCard(
                         Box(Modifier.fillMaxWidth().height(heightOf(neighbor))) {
                             NeighborMeasurement(neighbor, matchFor(neighbor), palettes, showBeam)
                             if (index + 1 < ordered.size) {
-                                HorizontalDivider(Modifier.align(Alignment.BottomCenter),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                                StyledDivider(Modifier.align(Alignment.BottomCenter))
                             }
                         }
                     }
@@ -1549,10 +1550,11 @@ private fun MeasurementCandidates(records: List<DiagRecord>) {
 
 @Composable
 private fun NeighborColumns(rat: String, showBeam: Boolean) {
-    val style = LocalInterfaceStyle.current
-    val labels = listOf("PCI", if (rat == "NR") "ARFCN" else "EARFCN", "RSRP\ndBm", "RSRQ\ndB")
-    val textStyle = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp)
-    Row(Modifier.fillMaxWidth().padding(horizontal = style.cardPadding / 2f, vertical = style.parameterRowPadding / 2f),
+    val tokens = LocalUiTokens.current
+    val labels = listOf("PCI", if (rat == "NR") "ARFCN" else "EARFCN",
+        if (tokens.unitsInHeader) "RSRP dBm" else "RSRP\ndBm", if (tokens.unitsInHeader) "RSRQ dB" else "RSRQ\ndB")
+    val textStyle = MaterialTheme.typography.labelSmall.copy(fontSize = tokens.labelSize, letterSpacing = 0.sp)
+    Row(Modifier.fillMaxWidth().padding(horizontal = tokens.cardPadding / 2f, vertical = tokens.rowPadding / 2f),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showBeam) Text("Beam", Modifier.weight(neighborBeamWeight), style = textStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -1570,14 +1572,17 @@ private const val neighborBeamWeight = 0.85f
 private fun NeighborMeasurement(
     neighbor: NeighborReading, match: NeighborMatch?, palettes: List<SignalBarColors>, showBeam: Boolean,
 ) {
-    val style = LocalInterfaceStyle.current
+    val tokens = LocalUiTokens.current
     val colors = MaterialTheme.colorScheme
     val valueStyle = MaterialTheme.typography.labelMedium.copy(
+        fontSize = tokens.valueSize,
         fontFeatureSettings = "tnum",
-        fontFamily = if (style == InterfaceStyle.COMPACT) FontFamily.Monospace else null,
+        // Only the all-number neighbour columns may use monospace; mixed text keeps the UI font.
+        fontFamily = if (tokens.monospaceTableNumbers) FontFamily.Monospace else null,
+        fontWeight = if (tokens.boldValues) FontWeight.SemiBold else null,
         letterSpacing = 0.sp,
     )
-    Column(Modifier.fillMaxWidth().padding(horizontal = style.cardPadding / 2f, vertical = style.parameterRowPadding / 2f),
+    Column(Modifier.fillMaxWidth().padding(horizontal = tokens.cardPadding / 2f, vertical = tokens.rowPadding / 2f),
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (showBeam) Text(neighbor.beam?.toString().signalDisplayValue(), Modifier.weight(neighborBeamWeight),

@@ -109,6 +109,7 @@ fun NsTheme(
         // Use Miuix's rounded-shape fallback without compiling an AGSL corner mask.
         CompositionLocalProvider(
             LocalInterfaceStyle provides interfaceStyle,
+            LocalUiTokens provides interfaceStyle.tokens,
             LocalSquircleEnabled provides false,
         ) {
             MaterialTheme(colorScheme = materialColors, typography = AppTypography) {

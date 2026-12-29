@@ -43,13 +43,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.ui.common.collectAsStateWhenVisible
 import com.craxiom.networksurvey.ui.rootdiag.SIGNAL_UNAVAILABLE
-import com.craxiom.networksurvey.ui.theme.InterfaceStyle
-import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
+import com.craxiom.networksurvey.ui.theme.LocalUiTokens
 import kotlinx.coroutines.delay
 import kotlin.math.ceil
 import kotlin.math.floor
-
-private val signalPlotHeight = 144.dp
 
 @Composable
 internal fun CellularChartComponent(viewModel: CellularChartViewModel, active: Boolean = true) {
@@ -79,7 +76,7 @@ internal fun CellularTrendCard(history: CellularSignalHistory, end: Long) {
     val values = remember(samples) { samples.mapNotNull { it.dbm } }
     val latest = samples.lastOrNull()?.dbm?.takeIf { end - samples.last().time <= 30_000L }
     val colors = MaterialTheme.colorScheme
-    val style = LocalInterfaceStyle.current
+    val tokens = LocalUiTokens.current
     val title = stringResource(R.string.cellular_trend)
 
     SignalSectionCard {
@@ -101,7 +98,6 @@ internal fun CellularTrendCard(history: CellularSignalHistory, end: Long) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(latest?.toString() ?: SIGNAL_UNAVAILABLE,
                     style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum", letterSpacing = 0.sp),
-                    fontFamily = if (style == InterfaceStyle.COMPACT) FontFamily.Monospace else null,
                     fontWeight = FontWeight.SemiBold, color = colors.primary)
                 Text("dBm", style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
                     color = colors.onSurfaceVariant)
@@ -109,10 +105,10 @@ internal fun CellularTrendCard(history: CellularSignalHistory, end: Long) {
         }
 
         if (values.size < 2) {
-            Box(Modifier.fillMaxWidth().height(signalPlotHeight), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(tokens.chartHeight), contentAlignment = Alignment.Center) {
                 Text(
                     stringResource(if (values.isEmpty()) R.string.cellular_trend_waiting else R.string.cellular_trend_waiting_next),
-                    Modifier.padding(style.cardPadding),
+                    Modifier.padding(tokens.cardPadding),
                     style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.sp),
                     color = colors.onSurfaceVariant,
                 )
@@ -144,7 +140,7 @@ private fun SignalPlot(
     val bottomDbm = floor((values.min() - 4) / 10f).toInt() * 10
     val topDbm = maxOf(bottomDbm + 20, ceil((values.max() + 4) / 10f).toInt() * 10)
     Canvas(
-        Modifier.fillMaxWidth().height(signalPlotHeight).semantics { contentDescription = title }
+        Modifier.fillMaxWidth().height(LocalUiTokens.current.chartHeight).semantics { contentDescription = title }
             .drawWithCache {
                 val axisStyle: TextStyle = textStyle.copy(fontSize = 10.sp)
                 val yLabels = listOf(topDbm, (topDbm + bottomDbm) / 2, bottomDbm)

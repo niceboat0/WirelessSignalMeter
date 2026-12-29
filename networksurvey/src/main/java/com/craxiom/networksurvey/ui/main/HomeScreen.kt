@@ -72,6 +72,7 @@ import com.craxiom.networksurvey.update.UpdateDialog
 import com.craxiom.networksurvey.update.UpdateDownloader
 import com.craxiom.networksurvey.util.FramePerformanceDiagnostics
 import com.craxiom.networksurvey.util.ThemePref
+import com.craxiom.networksurvey.ui.theme.LocalUiTokens
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import kotlinx.coroutines.launch
@@ -247,6 +248,8 @@ private fun HomeTabPage(
         TitleBar(
             title = stringResource(title),
             appBarActions = actions,
+            // Dense styles trade the large collapsing title for rows of data.
+            compact = LocalUiTokens.current.compactTitleBar,
             scrollBehavior = scrollBehavior,
             onBackClick = null,
         )
