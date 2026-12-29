@@ -55,10 +55,13 @@ import java.io.File
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33, 34], application = Application::class, qualifiers = "zh-rCN-w320dp-h3500dp-xhdpi")
+@Config(sdk = [33, 34], application = Application::class, qualifiers = "zh-rCN-w320dp-h1750dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class ColorPaletteFlowTest {
+    /** Settles the composition of the running test; used when a label has to be scrolled into view. */
+    private var settleCurrent: () -> Unit = {}
+
     @Test
     fun presetAndDisplayModeUpdateTheRunningThemeAndPersist() {
         val context = RuntimeEnvironment.getApplication()
@@ -78,6 +81,7 @@ class ColorPaletteFlowTest {
         val recomposition = CoroutineScope(Dispatchers.Main.immediate + frameClock)
             .launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
         fun settleTheme() = settle(activity, frameClock)
+        settleCurrent = { settleTheme() }
         var primary = Color.Unspecified
         var miuixPrimary = Color.Unspecified
         var background = Color.Unspecified
@@ -277,7 +281,9 @@ class ColorPaletteFlowTest {
         try {
             activity.setContentView(view)
             settle(activity, frameClock)
+            settleCurrent = { settle(activity, frameClock) }
             val label = activity.getString(R.string.liquid_glass)
+            reveal(view) { root(view).hasDisabledLabel(label) }
             assertTrue("Liquid glass must remain visible and disabled", root(view).hasDisabledLabel(label))
             assertTrue("The floating bar must still render", root(view).actionFor(
                 activity.getString(R.string.home_tools),
@@ -308,7 +314,7 @@ class ColorPaletteFlowTest {
     }
 
     private fun rendersColor(activity: ComponentActivity, color: Color): Boolean {
-        val bitmap = Bitmap.createBitmap(640, PAGE_HEIGHT_PX, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(640, 3500, Bitmap.Config.ARGB_8888)
         return try {
             activity.window.decorView.draw(Canvas(bitmap))
             val foreground = color.toArgb()
@@ -322,9 +328,28 @@ class ColorPaletteFlowTest {
         (view.getChildAt(0) as RootForTest).semanticsOwner.unmergedRootSemanticsNode
 
     private fun click(view: ComposeView, label: String) {
+        reveal(view) { root(view).actionFor(label) != null }
         val action = checkNotNull(root(view).actionFor(label)) { "No click action for $label" }
         assertTrue(action())
     }
+
+    /**
+     * The appearance page is a lazy list and the interface style previews push the palette and effect
+     * groups below the first screen. Scrolls item by item until [found] holds, or the list ends.
+     */
+    private fun reveal(view: ComposeView, found: () -> Boolean) {
+        var index = 0
+        while (!found()) {
+            val scrollTo = root(view).scrollToIndexAction() ?: return
+            // An index past the last item is refused (or throws); either way the list has ended.
+            if (index > 16 || !runCatching { scrollTo(index++) }.getOrDefault(false)) return
+            settleCurrent()
+        }
+    }
+
+    private fun SemanticsNode.scrollToIndexAction(): ((Int) -> Boolean)? =
+        config.getOrNull(SemanticsActions.ScrollToIndex)?.action
+            ?: children.firstNotNullOfOrNull { it.scrollToIndexAction() }
 
     private fun SemanticsNode.hasSelectedLabel(label: String, parentSelected: Boolean = false): Boolean {
         val selected = config.getOrNull(SemanticsProperties.Selected) ?: parentSelected
@@ -344,8 +369,8 @@ class ColorPaletteFlowTest {
         repeat(20) {
             Snapshot.sendApplyNotifications()
             decor.measure(View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(PAGE_HEIGHT_PX, View.MeasureSpec.EXACTLY))
-            decor.layout(0, 0, 640, PAGE_HEIGHT_PX)
+                View.MeasureSpec.makeMeasureSpec(3500, View.MeasureSpec.EXACTLY))
+            decor.layout(0, 0, 640, 3500)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
             frameClock?.sendFrame(SystemClock.uptimeMillis() * 1_000_000)
         }
@@ -353,13 +378,10 @@ class ColorPaletteFlowTest {
 
     private fun capture(activity: ComponentActivity, name: String) {
         val output = System.getProperty("ui.preview.output") ?: return
-        val bitmap = Bitmap.createBitmap(640, PAGE_HEIGHT_PX, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(640, 3500, Bitmap.Config.ARGB_8888)
         activity.window.decorView.draw(Canvas(bitmap))
         val file = File(output, "$name-${android.os.Build.VERSION.SDK_INT}.png")
         file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         bitmap.recycle()
     }
 }
-
-/** Tall enough that the whole appearance page, including the five interface style previews, is composed. */
-private const val PAGE_HEIGHT_PX = 7000
