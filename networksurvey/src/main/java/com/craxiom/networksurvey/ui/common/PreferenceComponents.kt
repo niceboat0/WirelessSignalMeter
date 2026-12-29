@@ -27,11 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
 import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
-import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun PreferenceGroup(
@@ -47,15 +43,10 @@ internal fun PreferenceGroup(
             style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.sp),
             color = colors.onSurfaceVariant,
         )
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = style.cardRadius,
-            colors = CardDefaults.defaultColors(
-                color = MiuixTheme.colorScheme.surfaceContainer,
-                contentColor = colors.onSurface,
-            ),
-            content = content,
-        )
+        // The same card as every other screen; rows bring their own padding, so the card adds none.
+        StyledCard(contentPadding = 0.dp, horizontalMargin = 0.dp) {
+            Column(content = content)
+        }
     }
 }
 
@@ -123,10 +114,7 @@ internal fun PreferenceLink(
 @Composable
 internal fun PreferenceDivider() {
     val style = LocalInterfaceStyle.current
-    HorizontalDivider(
-        modifier = Modifier.padding(start = style.cardPadding + 40.dp, end = style.cardPadding),
-        color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.55f),
-    )
+    StyledDivider(Modifier.padding(start = style.cardPadding + 40.dp, end = style.cardPadding))
 }
 
 @Composable

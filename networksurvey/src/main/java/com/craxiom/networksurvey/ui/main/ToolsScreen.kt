@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.craxiom.networksurvey.R
+import com.craxiom.networksurvey.ui.theme.LocalUiTokens
 import com.craxiom.networksurvey.ui.common.PreferenceDivider
 import com.craxiom.networksurvey.ui.common.PreferenceGroup
 import com.craxiom.networksurvey.ui.common.PreferenceLink
@@ -60,8 +61,9 @@ internal fun ToolsScreen(
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier.widthIn(max = 600.dp).fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
+            contentPadding = PaddingValues(start = LocalUiTokens.current.screenMargin, end = LocalUiTokens.current.screenMargin,
+                top = LocalUiTokens.current.cardSpacing, bottom = bottomPadding),
+            verticalArrangement = Arrangement.spacedBy(LocalUiTokens.current.cardSpacing * 2),
         ) {
             item("field-tests") {
                 PreferenceGroup(stringResource(R.string.tools_field_tests)) {

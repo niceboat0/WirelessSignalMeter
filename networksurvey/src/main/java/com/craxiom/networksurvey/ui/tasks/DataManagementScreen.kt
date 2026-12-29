@@ -45,6 +45,8 @@ import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.db.MapPointDbHelper
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.craxiom.networksurvey.ui.common.StyledCard
+import com.craxiom.networksurvey.ui.theme.LocalUiTokens
 import androidx.core.content.FileProvider
 import com.craxiom.networksurvey.services.TaskDatasetStore
 import com.craxiom.networksurvey.services.TaskReplayController
@@ -56,10 +58,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
@@ -156,10 +155,11 @@ internal fun DataManagementScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = { TitleBar(stringResource(R.string.tool_data_management_title), compact = true, onBackClick = onBack) },
     ) { padding ->
+        val tokens = LocalUiTokens.current
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = tokens.screenMargin, vertical = tokens.cardSpacing),
+            verticalArrangement = Arrangement.spacedBy(tokens.cardSpacing / 2f),
         ) {
             item("open-file") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -352,18 +352,13 @@ private fun DatasetCard(
     enabled: Boolean,
 ) {
     var menu by remember { mutableStateOf(false) }
-    Card(
-        Modifier.fillMaxWidth(),
-        cornerRadius = com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle.current.cardRadius,
-        colors = CardDefaults.defaultColors(
-            color = MiuixTheme.colorScheme.surfaceContainer,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val tokens = LocalUiTokens.current
+    // Margins come from the list; padding, radius, border and colour follow the style tokens.
+    StyledCard(horizontalMargin = 0.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(tokens.cardContentSpacing)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(row.task.name, style = MaterialTheme.typography.titleMedium)
+                    Text(row.task.name, style = MaterialTheme.typography.titleMedium.copy(fontSize = tokens.titleSize))
                     Text(
                         "${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(row.task.startedAt))} · " +
                             "${row.mode?.label ?: "-"} · ${displayRecordingFormat(row.format)}",
