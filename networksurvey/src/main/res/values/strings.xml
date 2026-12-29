@@ -972,6 +972,7 @@
     <string name="interface_style_minimal_summary">Only the summary strip and the headline readings; everything else is hidden.</string>
     <string name="interface_style_switch">Switch interface style</string>
     <string name="interface_style_preview">Preview</string>
+    <string name="test_plan_start">Start test</string>
     <string name="interface_style_hidden_hint">Other blocks are hidden in this style · tap for Standard</string>
     <string name="diag_details_radio">Radio</string>
     <string name="diag_details_config">Broadcast and access</string>
