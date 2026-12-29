@@ -763,6 +763,12 @@
     <string name="interface_style_switch">切换界面样式</string>
     <string name="interface_style_preview">预览</string>
     <string name="test_plan_start">开始测试</string>
+    <string name="tool_status_diag_running">DIAG 运行中</string>
+    <string name="tool_status_recording">录制中 %1$s</string>
+    <string name="tool_status_test_running">执行中</string>
+    <string name="tool_status_test_running_step">执行中 %1$d/%2$d</string>
+    <string name="tool_status_speed_running">测速中</string>
+    <string name="tool_status_last_speed">上次 %1$s · %2$s</string>
     <string name="interface_style_hidden_hint">当前样式隐藏了其他区块 · 点此切换到标准</string>
     <string name="diag_details_radio">无线测量</string>
     <string name="diag_details_config">广播与接入</string>

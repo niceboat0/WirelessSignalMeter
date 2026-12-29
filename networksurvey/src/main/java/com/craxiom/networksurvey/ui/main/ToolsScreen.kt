@@ -1,5 +1,25 @@
 package com.craxiom.networksurvey.ui.main
 
+import android.app.Application
+import android.text.format.DateUtils
+import android.text.format.Formatter
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.craxiom.networksurvey.db.SpeedTestDbHelper
+import com.craxiom.networksurvey.model.SpeedTestRecord
+import com.craxiom.networksurvey.services.SpeedTestService
+import com.craxiom.networksurvey.services.TestPlanService
+import com.craxiom.networksurvey.ui.rootdiag.QmdlPhase
+import com.craxiom.networksurvey.ui.rootdiag.RootDiagStatus
+import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModelStore
+import com.craxiom.networksurvey.ui.speedtest.formatRate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,6 +56,7 @@ internal fun ToolsScreen(
     onOpenSignaling: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val status = rememberToolStatus()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier.widthIn(max = 600.dp).fillMaxSize(),
@@ -51,11 +72,13 @@ internal fun ToolsScreen(
                     PreferenceDivider()
                     PreferenceLink(
                         Icons.Rounded.Assignment, stringResource(R.string.tool_test_plans_title),
+                        summary = status.testPlan,
                         onClick = onOpenTestPlans,
                     )
                     PreferenceDivider()
                     PreferenceLink(
                         Icons.Rounded.Speed, stringResource(R.string.tool_speed_test_title),
+                        summary = status.speedTest,
                         onClick = onOpenSpeedTest,
                     )
                     PreferenceDivider()
@@ -69,6 +92,7 @@ internal fun ToolsScreen(
                 PreferenceGroup(stringResource(R.string.tools_diagnostics)) {
                     PreferenceLink(
                         Icons.Rounded.Sensors, stringResource(R.string.tool_signaling_title),
+                        summary = status.signaling,
                         iconTint = colors.tertiary,
                         onClick = onOpenSignaling,
                     )
@@ -82,4 +106,45 @@ internal fun ToolsScreen(
             }
         }
     }
+}
+
+/** One status line per tool entry; null hides the line when the state is idle or unknown. */
+private data class ToolStatus(val signaling: String?, val testPlan: String?, val speedTest: String?)
+
+@Composable
+private fun rememberToolStatus(): ToolStatus {
+    val context = LocalContext.current
+    val application = context.applicationContext as Application
+    val diag = remember(application) { RootDiagViewModelStore.get(application) }
+    val signal by diag.signal.collectAsStateWithLifecycle()
+    val qmdl by diag.qmdl.collectAsStateWithLifecycle()
+    val plan by TestPlanService.state.collectAsStateWithLifecycle()
+    val speed by SpeedTestService.state.collectAsStateWithLifecycle()
+    var lastSpeed by remember { mutableStateOf<SpeedTestRecord?>(null) }
+    LaunchedEffect(speed.revision) {
+        lastSpeed = runCatching {
+            withContext(Dispatchers.IO) { SpeedTestDbHelper.getInstance(application).getRecent(1).firstOrNull() }
+        }.getOrNull()
+    }
+    val diagRunning = signal.status == RootDiagStatus.Running
+    val recording = qmdl.phase == QmdlPhase.Recording
+    val signaling = listOfNotNull(
+        stringResource(R.string.tool_status_diag_running).takeIf { diagRunning },
+        if (recording) stringResource(R.string.tool_status_recording,
+            Formatter.formatShortFileSize(context, qmdl.bytes)) else null,
+    ).joinToString(" · ").ifBlank { null }
+    val testPlan = if (plan.busy) {
+        if (plan.total > 0) stringResource(R.string.tool_status_test_running_step, plan.ordinal, plan.total)
+        else stringResource(R.string.tool_status_test_running)
+    } else null
+    val speedTest = when {
+        speed.busy -> stringResource(R.string.tool_status_speed_running)
+        else -> lastSpeed?.let { record ->
+            val bits = maxOf(record.downloadSpeed, record.uploadSpeed)
+            if (bits <= 0L || record.time <= 0L) null else stringResource(R.string.tool_status_last_speed,
+                formatRate(bits), DateUtils.getRelativeTimeSpanString(record.time, System.currentTimeMillis(),
+                    DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString())
+        }
+    }
+    return ToolStatus(signaling, testPlan, speedTest)
 }
