@@ -55,7 +55,7 @@ import java.io.File
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33, 34], application = Application::class, qualifiers = "zh-rCN-w320dp-h1750dp-xhdpi")
+@Config(sdk = [33, 34], application = Application::class, qualifiers = "zh-rCN-w320dp-h3500dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class ColorPaletteFlowTest {
@@ -308,7 +308,7 @@ class ColorPaletteFlowTest {
     }
 
     private fun rendersColor(activity: ComponentActivity, color: Color): Boolean {
-        val bitmap = Bitmap.createBitmap(640, 3500, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(640, PAGE_HEIGHT_PX, Bitmap.Config.ARGB_8888)
         return try {
             activity.window.decorView.draw(Canvas(bitmap))
             val foreground = color.toArgb()
@@ -344,8 +344,8 @@ class ColorPaletteFlowTest {
         repeat(20) {
             Snapshot.sendApplyNotifications()
             decor.measure(View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(3500, View.MeasureSpec.EXACTLY))
-            decor.layout(0, 0, 640, 3500)
+                View.MeasureSpec.makeMeasureSpec(PAGE_HEIGHT_PX, View.MeasureSpec.EXACTLY))
+            decor.layout(0, 0, 640, PAGE_HEIGHT_PX)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
             frameClock?.sendFrame(SystemClock.uptimeMillis() * 1_000_000)
         }
@@ -353,10 +353,13 @@ class ColorPaletteFlowTest {
 
     private fun capture(activity: ComponentActivity, name: String) {
         val output = System.getProperty("ui.preview.output") ?: return
-        val bitmap = Bitmap.createBitmap(640, 3500, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(640, PAGE_HEIGHT_PX, Bitmap.Config.ARGB_8888)
         activity.window.decorView.draw(Canvas(bitmap))
         val file = File(output, "$name-${android.os.Build.VERSION.SDK_INT}.png")
         file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         bitmap.recycle()
     }
 }
+
+/** Tall enough that the whole appearance page, including the five interface style previews, is composed. */
+private const val PAGE_HEIGHT_PX = 7000
