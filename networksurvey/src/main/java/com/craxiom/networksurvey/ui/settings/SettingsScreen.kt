@@ -85,7 +85,8 @@ fun SettingsScreen(
         ) {
             item("general") {
                 SettingsGroup(stringResource(R.string.settings_general_group)) {
-                    SettingsLink(Icons.Rounded.Palette, "外观", "深色模式、动态取色与主题色", onNavigateToTheme)
+                    SettingsLink(Icons.Rounded.Palette, stringResource(R.string.settings_appearance),
+                        stringResource(R.string.settings_appearance_summary), onNavigateToTheme)
                     SettingsDivider()
                     SettingsLink(Icons.Rounded.SignalCellularAlt, stringResource(R.string.signal_bar_colors),
                         stringResource(R.string.signal_bar_colors_subtitle)) { showBarColors = true }

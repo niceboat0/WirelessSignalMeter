@@ -4,16 +4,27 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.Dp
 import com.craxiom.networksurvey.R
-import com.craxiom.networksurvey.util.ThemePref
 
+/**
+ * Interface styles. Each one differs from the others in at least two of: page structure,
+ * density, type size and colour contrast. The values live in [UiTokens].
+ */
 enum class InterfaceStyle(
     val preferenceValue: String,
     @param:StringRes val labelRes: Int,
+    @param:StringRes val descriptionRes: Int,
     val tokens: UiTokens,
 ) {
-    CLASSIC(ThemePref.STYLE_CLASSIC, R.string.interface_style_classic, UiTokens.Classic),
-    MINIMAL(ThemePref.STYLE_MINIMAL, R.string.interface_style_minimal, UiTokens.Minimal),
-    COMPACT(ThemePref.STYLE_COMPACT, R.string.interface_style_compact, UiTokens.Compact);
+    STANDARD(InterfaceStylePreference.STANDARD, R.string.interface_style_standard,
+        R.string.interface_style_standard_summary, UiTokens.Standard),
+    ENGINEERING(InterfaceStylePreference.ENGINEERING, R.string.interface_style_engineering,
+        R.string.interface_style_engineering_summary, UiTokens.Engineering),
+    DASHBOARD(InterfaceStylePreference.DASHBOARD, R.string.interface_style_dashboard,
+        R.string.interface_style_dashboard_summary, UiTokens.Dashboard),
+    OUTDOOR(InterfaceStylePreference.OUTDOOR, R.string.interface_style_outdoor,
+        R.string.interface_style_outdoor_summary, UiTokens.Outdoor),
+    MINIMAL(InterfaceStylePreference.MINIMAL, R.string.interface_style_minimal,
+        R.string.interface_style_minimal_summary, UiTokens.Minimal);
 
     val cardRadius: Dp get() = tokens.cardRadius
     val cardPadding: Dp get() = tokens.cardPadding
@@ -21,9 +32,14 @@ enum class InterfaceStyle(
     val parameterRowPadding: Dp get() = tokens.rowPadding
 
     companion object {
-        fun fromPreference(value: String): InterfaceStyle =
-            entries.firstOrNull { it.preferenceValue == value } ?: CLASSIC
+        val DEFAULT = STANDARD
+
+        /** Accepts current and legacy stored values. */
+        fun fromPreference(value: String?): InterfaceStyle {
+            val migrated = InterfaceStylePreference.migrate(value)
+            return entries.firstOrNull { it.preferenceValue == migrated } ?: DEFAULT
+        }
     }
 }
 
-val LocalInterfaceStyle = staticCompositionLocalOf { InterfaceStyle.CLASSIC }
+val LocalInterfaceStyle = staticCompositionLocalOf { InterfaceStyle.DEFAULT }

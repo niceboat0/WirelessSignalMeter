@@ -98,9 +98,8 @@ data class UiTokens(
         }
 
     companion object {
-        private val defaultCollapsed = setOf(SignalSection.MODULATION)
-
-        val Classic = UiTokens(
+        /** Default. Close to the former classic cards, now built from the shared components. */
+        val Standard = UiTokens(
             cardRadius = 24.dp, cardPadding = 16.dp, cardSpacing = 12.dp, screenMargin = 16.dp,
             cardContentSpacing = 8.dp, cardBorder = 0.dp, rowMinHeight = 24.dp, rowPadding = 6.dp,
             parameterColumnBreakpoints = listOf(360, 600, 840), wideValueChars = 14,
@@ -109,18 +108,65 @@ data class UiTokens(
             monospaceTableNumbers = false, boldValues = false, divider = DividerWeight.HAIRLINE,
             signalBarHeight = 5.dp, chartHeight = 144.dp, neighborVisibleRows = 4,
             kpiLayout = KpiLayout.GRID, unitsInHeader = false, highContrast = false,
-            collapsedSections = defaultCollapsed, hiddenSections = emptySet(),
+            collapsedSections = setOf(SignalSection.DETAILS_CONFIG, SignalSection.MODULATION),
+            hiddenSections = emptySet(),
         )
 
-        val Minimal = Classic.copy(cardRadius = 8.dp)
+        /** Densest: small title bar, units in column headers, all tables, static blocks folded. */
+        val Engineering = Standard.copy(
+            cardRadius = 2.dp, cardPadding = 8.dp, cardSpacing = 4.dp, screenMargin = 6.dp,
+            cardContentSpacing = 2.dp, rowMinHeight = 18.dp, rowPadding = 1.dp,
+            parameterColumnBreakpoints = listOf(280, 400, 600), wideValueChars = 10,
+            compactTitleBar = true, typeScale = 0.92f,
+            labelSize = 10.5.sp, valueSize = 11.5.sp, titleSize = 12.sp, kpiValueSize = 13.sp, kpiLabelSize = 10.sp,
+            monospaceTableNumbers = true, signalBarHeight = 2.dp, chartHeight = 96.dp, neighborVisibleRows = 8,
+            kpiLayout = KpiLayout.TABLE, unitsInHeader = true,
+            collapsedSections = setOf(
+                SignalSection.TREND, SignalSection.DETAILS_CONFIG, SignalSection.DETAILS_POWER,
+                SignalSection.NAS, SignalSection.MODULATION, SignalSection.CANDIDATES,
+            ),
+        )
 
-        val Compact = Classic.copy(
-            cardRadius = 4.dp, cardPadding = 8.dp, cardSpacing = 4.dp, screenMargin = 8.dp,
-            cardContentSpacing = 2.dp, rowMinHeight = 20.dp, rowPadding = 2.dp,
-            parameterColumnBreakpoints = listOf(320, 480, 680), compactTitleBar = true,
-            signalBarHeight = 3.dp, neighborVisibleRows = 6, unitsInHeader = true,
+        /** Glanceable: big tiles with sparklines up top, detail blocks folded, no row dividers. */
+        val Dashboard = Standard.copy(
+            cardRadius = 20.dp, cardPadding = 14.dp, cardSpacing = 10.dp, screenMargin = 12.dp,
+            cardContentSpacing = 10.dp, rowPadding = 5.dp, compactTitleBar = true,
+            valueSize = 13.sp, kpiValueSize = 30.sp, kpiLabelSize = 12.sp,
+            divider = DividerWeight.NONE, signalBarHeight = 6.dp, chartHeight = 120.dp,
+            kpiLayout = KpiLayout.TILES,
+            collapsedSections = setOf(
+                SignalSection.SERVING_PARAMETERS, SignalSection.TREND, SignalSection.DETAILS_RADIO,
+                SignalSection.DETAILS_CONFIG, SignalSection.DETAILS_POWER, SignalSection.NAS,
+                SignalSection.THROUGHPUT, SignalSection.SCHEDULING, SignalSection.MODULATION,
+                SignalSection.CANDIDATES,
+            ),
+        )
+
+        /** Sunlight: larger type, bold values, high-contrast colours, thick dividers and bars. */
+        val Outdoor = Standard.copy(
+            cardRadius = 12.dp, cardPadding = 16.dp, cardSpacing = 12.dp, screenMargin = 12.dp,
+            cardContentSpacing = 10.dp, cardBorder = 2.dp, rowMinHeight = 34.dp, rowPadding = 6.dp,
+            parameterColumnBreakpoints = listOf(520, 800, 1100), wideValueChars = 18,
+            compactTitleBar = true, typeScale = 1.2f,
+            labelSize = 14.sp, valueSize = 16.sp, titleSize = 17.sp, kpiValueSize = 26.sp, kpiLabelSize = 14.sp,
+            boldValues = true, divider = DividerWeight.BOLD, signalBarHeight = 9.dp, chartHeight = 160.dp,
+            kpiLayout = KpiLayout.LARGE_GRID, highContrast = true,
+            collapsedSections = setOf(
+                SignalSection.DETAILS_CONFIG, SignalSection.DETAILS_POWER, SignalSection.NAS,
+                SignalSection.MODULATION, SignalSection.CANDIDATES,
+            ),
+        )
+
+        /** Summary strip and the headline grid only; every other block is hidden. */
+        val Minimal = Standard.copy(
+            cardRadius = 28.dp, cardPadding = 20.dp, cardSpacing = 16.dp, screenMargin = 16.dp,
+            cardContentSpacing = 12.dp, rowMinHeight = 28.dp, rowPadding = 8.dp, typeScale = 1.05f,
+            labelSize = 13.sp, valueSize = 14.sp, titleSize = 15.sp, kpiValueSize = 22.sp, kpiLabelSize = 12.sp,
+            divider = DividerWeight.NONE, signalBarHeight = 4.dp,
+            collapsedSections = emptySet(),
+            hiddenSections = SignalSection.entries.toSet() - setOf(SignalSection.SUMMARY, SignalSection.KPI),
         )
     }
 }
 
-val LocalUiTokens = staticCompositionLocalOf { UiTokens.Classic }
+val LocalUiTokens = staticCompositionLocalOf { UiTokens.Standard }

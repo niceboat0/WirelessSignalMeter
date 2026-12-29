@@ -87,9 +87,12 @@ fun NsTheme(
             surfaceContainer = card,
         )
     }
-    val materialColors = remember(miuixColors, dark, pureBlack) {
-        miuixColors.toMaterialColorScheme(dark, pureBlack)
+    val materialColors = remember(miuixColors, dark, pureBlack, interfaceStyle) {
+        miuixColors.toMaterialColorScheme(dark, pureBlack).let {
+            if (interfaceStyle.tokens.highContrast) it.highContrast(dark) else it
+        }
     }
+    val typography = remember(interfaceStyle) { AppTypography.scaled(interfaceStyle.tokens.typeScale) }
 
     SideEffect {
         publishViewColors(materialColors)
@@ -112,7 +115,7 @@ fun NsTheme(
             LocalUiTokens provides interfaceStyle.tokens,
             LocalSquircleEnabled provides false,
         ) {
-            MaterialTheme(colorScheme = materialColors, typography = AppTypography) {
+            MaterialTheme(colorScheme = materialColors, typography = typography) {
                 // Miuix containers do not supply a Material foreground color.
                 CompositionLocalProvider(LocalContentColor provides materialColors.onBackground, content = content)
             }

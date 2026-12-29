@@ -6,6 +6,8 @@ import android.os.Build
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.preference.PreferenceManager
+import com.craxiom.networksurvey.ui.theme.InterfaceStylePreference
+import timber.log.Timber
 
 /**
  * 主题偏好：浅色 / 深色 / 跟随系统 + Material You（Monet）动态取色开关。
@@ -25,9 +27,6 @@ object ThemePref {
     private const val KEY_LIQUID_GLASS = "liquid_glass_navigation"
     private const val KEY_FLOATING_NAVIGATION = "floating_navigation"
     const val KEY_INTERFACE_STYLE = "interface_style"
-    const val STYLE_CLASSIC = "classic"
-    const val STYLE_MINIMAL = "minimal"
-    const val STYLE_COMPACT = "compact"
     // KernelSU ColorPalette 扩展：配色风格 + 规格
     const val KEY_PALETTE_STYLE = "theme_palette_style"
     const val KEY_COLOR_SPEC = "theme_color_spec"
@@ -97,16 +96,25 @@ object ThemePref {
         themeVersion.intValue++
     }
 
+    /**
+     * Stored interface style, migrated from the 1.2.x values on first read
+     * (classic -> standard, compact -> engineering, minimal stays minimal).
+     */
     fun getInterfaceStyle(context: Context): String {
-        val style = try { prefs(context).getString(KEY_INTERFACE_STYLE, STYLE_CLASSIC) }
-        catch (_: ClassCastException) { null }
-        return style.takeIf { it == STYLE_CLASSIC || it == STYLE_MINIMAL || it == STYLE_COMPACT } ?: STYLE_CLASSIC
+        val sp = prefs(context)
+        val raw = try { sp.getString(KEY_INTERFACE_STYLE, null) } catch (_: ClassCastException) { null }
+        val style = InterfaceStylePreference.migrate(raw)
+        if (InterfaceStylePreference.needsRewrite(raw)) {
+            sp.edit().putString(KEY_INTERFACE_STYLE, style).apply()
+            Timber.i("Interface style preference migrated from %s to %s", raw, style)
+        }
+        return style
     }
 
     fun setInterfaceStyle(context: Context, style: String) {
-        val selected = style.takeIf { it == STYLE_CLASSIC || it == STYLE_MINIMAL || it == STYLE_COMPACT }
-            ?: STYLE_CLASSIC
+        val selected = InterfaceStylePreference.migrate(style)
         prefs(context).edit().putString(KEY_INTERFACE_STYLE, selected).apply()
+        Timber.i("Interface style set to %s", selected)
         themeVersion.intValue++
     }
 

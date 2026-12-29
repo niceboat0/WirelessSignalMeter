@@ -57,6 +57,7 @@ import com.craxiom.networksurvey.ui.component.PagerSpringSpec
 import com.craxiom.networksurvey.ui.common.AppBottomNavigation
 import com.craxiom.networksurvey.ui.common.AppFloatingNavigation
 import com.craxiom.networksurvey.ui.common.AppNavigationItem
+import com.craxiom.networksurvey.ui.common.InterfaceStyleMenu
 import com.craxiom.networksurvey.ui.common.collectAsStateWhenVisible
 import com.craxiom.networksurvey.ui.main.appbar.AppBarAction
 import com.craxiom.networksurvey.ui.main.appbar.TitleBar
@@ -369,11 +370,18 @@ private fun SignalTab(rootDiag: RootDiagViewModel, bottomPadding: Dp, active: Bo
         onDispose { cellular?.setSimSwitchCallback(null) }
     }
 
+    var styleMenu by remember { mutableStateOf(false) }
+    val styleAction = AppBarAction(R.drawable.ic_interface_style, R.string.interface_style_switch,
+        onClick = { styleMenu = true })
     val actions = if (simCount > 1) {
-        listOf(AppBarAction(R.drawable.ic_sim_switch, R.string.sim_switch, onClick = { fragment?.switchToNextSim() }))
-    } else emptyList()
+        listOf(styleAction,
+            AppBarAction(R.drawable.ic_sim_switch, R.string.sim_switch, onClick = { fragment?.switchToNextSim() }))
+    } else listOf(styleAction)
     HomeTabPage(R.string.home_signal, actions) { scrollBehavior ->
         Box(Modifier.fillMaxSize()) {
+            Box(Modifier.align(Alignment.TopEnd)) {
+                InterfaceStyleMenu(expanded = styleMenu, onDismiss = { styleMenu = false })
+            }
             // Keep the Android cellular fragment alive to serve the map and instant fallback.
             if (hostReady) Box(Modifier.matchParentSize().then(
                 if (!showAndroidFallback) Modifier.semantics { hideFromAccessibility() } else Modifier
