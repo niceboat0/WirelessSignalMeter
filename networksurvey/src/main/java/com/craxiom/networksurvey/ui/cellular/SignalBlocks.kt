@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -61,6 +62,8 @@ import com.craxiom.networksurvey.ui.theme.KpiLayout
 import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
 import com.craxiom.networksurvey.ui.theme.LocalUiTokens
 import com.craxiom.networksurvey.ui.theme.SignalSection
+import com.craxiom.networksurvey.ui.theme.InterfaceStyle
+import com.craxiom.networksurvey.util.ThemePref
 import timber.log.Timber
 import java.util.Locale
 
@@ -445,10 +448,12 @@ private fun CarrierLine(
 @Composable
 internal fun ParameterGrid(fields: List<DiagField>, lastRow: (@Composable () -> Unit)? = null) {
     val tokens = LocalUiTokens.current
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val fontScale = LocalDensity.current.fontScale
-        val columns = ParameterGridLayout.columnsFor(maxWidth.value / fontScale.coerceAtLeast(1f),
-            tokens.parameterColumnBreakpoints)
+    // Breakpoints are screen widths (360 dp phone -> 2 columns in the standard style); a large font
+    // counts as a narrower screen so labels are not squeezed.
+    val fontScale = LocalDensity.current.fontScale
+    val screenWidth = LocalConfiguration.current.screenWidthDp.toFloat()
+    val columns = ParameterGridLayout.columnsFor(screenWidth / fontScale.coerceAtLeast(1f), tokens.parameterColumnBreakpoints)
+    Box(Modifier.fillMaxWidth()) {
         val values = remember(fields) { fields.map { it.value.signalDisplayValue() } }
         val rows = remember(values, columns, tokens.wideValueChars) {
             ParameterGridLayout.rows(values, columns, tokens.wideValueChars)
@@ -566,4 +571,19 @@ internal fun SectionHeader(
         Icon(if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown, null,
             tint = colors.onSurfaceVariant)
     }
+}
+
+/** Shown at the end of the signal page when the style hides blocks; tapping returns to the standard style. */
+@Composable
+internal fun HiddenSectionsHint() {
+    val context = LocalContext.current
+    Text(
+        stringResource(R.string.interface_style_hidden_hint),
+        Modifier.fillMaxWidth().clickable(role = Role.Button) {
+            ThemePref.setInterfaceStyle(context, InterfaceStyle.STANDARD.preferenceValue)
+        }.padding(horizontal = 24.dp, vertical = 12.dp),
+        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp),
+        color = MaterialTheme.colorScheme.primary,
+        textAlign = TextAlign.Center,
+    )
 }

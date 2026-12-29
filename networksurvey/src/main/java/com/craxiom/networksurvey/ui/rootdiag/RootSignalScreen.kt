@@ -72,12 +72,23 @@ import com.craxiom.networksurvey.ui.cellular.CellularChartViewModel
 import com.craxiom.networksurvey.ui.cellular.ColoredSignalBar
 import com.craxiom.networksurvey.ui.cellular.rememberSignalBarColors
 import com.craxiom.networksurvey.ui.cellular.SignalBarColors
-import com.craxiom.networksurvey.ui.cellular.NetworkStatusPills
-import com.craxiom.networksurvey.ui.cellular.ServingNetworkCard
-import com.craxiom.networksurvey.ui.cellular.ServingSignalMetrics
 import com.craxiom.networksurvey.ui.cellular.SignalSectionCard
 import com.craxiom.networksurvey.ui.cellular.baidumap.isRecent
 import com.craxiom.networksurvey.ui.common.StyledDivider
+import com.craxiom.networksurvey.ui.cellular.CarrierRow
+import com.craxiom.networksurvey.ui.cellular.CarrierTable
+import com.craxiom.networksurvey.ui.cellular.CollapsibleSection
+import com.craxiom.networksurvey.ui.cellular.HiddenSectionsHint
+import com.craxiom.networksurvey.ui.cellular.Kpi
+import com.craxiom.networksurvey.ui.cellular.KpiBlock
+import com.craxiom.networksurvey.ui.cellular.ParameterGrid
+import com.craxiom.networksurvey.ui.cellular.SectionHeader
+import com.craxiom.networksurvey.ui.cellular.SignalSummaryStrip
+import com.craxiom.networksurvey.ui.cellular.SummaryItem
+import com.craxiom.networksurvey.ui.cellular.rememberSectionExpanded
+import com.craxiom.networksurvey.ui.theme.InterfaceStyle
+import com.craxiom.networksurvey.ui.theme.SignalSection
+import com.craxiom.networksurvey.util.ThemePref
 import com.craxiom.networksurvey.ui.theme.LocalUiTokens
 import com.craxiom.networksurvey.ui.common.AppMenu
 import com.craxiom.networksurvey.ui.common.AppMenuItem
@@ -231,12 +242,6 @@ private fun RootSignalBody(
                 }
         }.orEmpty()
     }
-    val lteCaLabels = remember(lteCaScells) {
-        lteCaScells.filter { it.activated }.map { row ->
-            CarrierAggregation.chipLabel(CarrierAggregation.Component(CarrierAggregation.LTE,
-                row.pci, row.earfcn, row.band, 0))
-        }
-    }
     fun matchesServing(record: DiagRecord) = identity != null && record.data.optString("rat") == identity.rat &&
         record.data.channel("pci") == identity.pci && record.data.channel("arfcn") == identity.arfcn
     val broadcast = records["plmn_broadcast"].orEmpty().firstOrNull(::matchesServing)?.data?.optJSONArray("plmns")
@@ -244,7 +249,6 @@ private fun RootSignalBody(
     val selectedPlmn = if (plmnIndex > 0) broadcast?.optString(plmnIndex - 1)?.validPlmn() else null
     val androidPlmn by androidCells.registeredPlmn.observeAsState()
     val registeredPlmn = androidPlmn ?: selectedPlmn?.displayPlmn()
-    val androidCa by androidCells.carrierAggregation.observeAsState()
     var servingKeys by remember { mutableStateOf(mapOf<String, Pair<Int, Int>>()) }
     var servingChanges by remember { mutableStateOf(mapOf<String, Long>()) }
     val cellChangedAt = if (identity == null || diagServing == null || diagServing.id in state.cachedMeasureIds) 0L else {
@@ -278,70 +282,72 @@ private fun RootSignalBody(
     SideEffect {
         if (!replayMode) SignalCsvCapture.publishView(SignalCaptureView(rat, radioSim, servingData, headlineSinrValue, registeredPlmn))
     }
+    val tokens = LocalUiTokens.current
+    val nr = rat == "NR"
+    val protocol = if (nr) CellularProtocol.NR else CellularProtocol.LTE
+    val scheduleSamples = records.servingSchedule(identity)
+    // One grouping per publish feeds both the headline grid and the scheduling card.
+    val schedule = remember(scheduleSamples, nr, now / 500) { scheduleCarriers(scheduleSamples, nr, now) }
+    val lteServingCqi = servingData?.channel("cqi")?.takeIf {
+        !nr && scheduleSamples.none { it.data.optString("group") == "lte_csf" && it.data.optInt("cc", -1) == 0 }
+    }
+    val headlineScheduling = remember(schedule, nr, lteServingCqi) { schedulingKpis(nr, schedule.at(0), lteServingCqi) }
+    val rachRecords = records[if (nr) "nr_rach" else "lte_rach"].orEmpty()
+    val timingAdvance = remember(servingData, rachRecords, rat) {
+        servingData?.channel("ta") ?: rat?.let { lastRarTimingAdvance(it, servingData, rachRecords) }
+    }
+    val kpis = remember(servingData, headlineSinrValue, timingAdvance, headlineScheduling, nr) {
+        headlineKpis(nr, servingData?.number("rsrp"), servingData?.number("rsrq"), headlineSinrValue,
+            timingAdvance, headlineScheduling)
+    }
+    val carrierRows = lteCarrierRows(identity, servingData, lteCaScells, lteSecondaries, lteMeasurementRecords)
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding),
     ) {
-        item("network") {
-            if (replayMode) SignalSectionCard {
-                Text(listOfNotNull(rat, servingData?.optInt("mcc", -1)?.takeIf { it > 0 }?.let { mcc ->
-                    "$mcc/${servingData.optInt("mnc", -1)}" }).joinToString(" · "),
-                    style = MaterialTheme.typography.titleMedium)
-            } else ServingNetworkCard(androidCells)
+        item("summary") {
+            if (replayMode) {
+                SignalSummaryStrip(
+                    operator = null,
+                    first = listOfNotNull(rat?.let { SummaryItem(null, it) }, radioSim.takeIf { it > 0 }?.let { SummaryItem(null, "SIM$it") }),
+                    second = listOfNotNull(servingData?.optInt("mcc", -1)?.takeIf { it > 0 }?.let { mcc ->
+                        SummaryItem("PLMN", "$mcc/${servingData.optInt("mnc", -1)}") }),
+                )
+            } else {
+                RootServingSummary(androidCells, identity, servingData, records, radioSim,
+                    nsa = rat == "LTE" && androidNr != null)
+            }
         }
         if (replayMode) records["csv_sample"]?.firstOrNull()?.data?.optJSONObject("values")?.let { values ->
-            item("csv-values") {
+            if (!tokens.isHidden(SignalSection.SERVING_PARAMETERS)) item("csv-values") {
                 SignalParameterCard("CSV 参数", values.keys().asSequence().filter {
                     it !in setOf("Timestamp", "Latitude", "Longitude", "Altitude_m", "Accuracy_m", "Speed_mps")
                 }.map { DiagField(it, values.optString(it)) }.toList())
             }
         }
-        if (rat != null &&
-            (rat != "NR" || state.nrCarriers.count { !it.lastObservation() } < 2)) {
-            item("metrics:$rat") {
-                ServingSignalMetrics(
-                    if (rat == "NR") CellularProtocol.NR else CellularProtocol.LTE,
-                    servingData?.number("rsrp"), servingData?.number("rsrq"),
-                    headlineSinrValue,
-                )
-            }
-        }
-        if (state.nrCarriers.size >= 2) item("nr-carriers") {
-            NrCarrierSection(state.nrCarriers, fromDiag = true)
-        }
-        if (lteCaScells.isNotEmpty()) item("lte-carriers-b184") {
-            if (!androidCa?.chipLabels.orEmpty().containsAll(lteCaLabels)) {
-                SignalSectionCard {
-                    if (lteCaLabels.isNotEmpty()) NetworkStatusPills(lteCaLabels)
-                    Text(stringResource(R.string.ca_lte_b184, lteCaLabels.size, lteCaScells.size),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        } else if (lteSecondaries.isNotEmpty()) item("lte-carriers") {
-            val labels = lteSecondaries.map { row ->
-                CarrierAggregation.chipLabel(CarrierAggregation.Component(CarrierAggregation.LTE,
-                    row.pci, row.earfcn, CellularUtils.downlinkEarfcnToBand(row.earfcn), 0))
-            }
-            if (!androidCa?.chipLabels.orEmpty().containsAll(labels)) {
-                SignalSectionCard {
-                    NetworkStatusPills(labels)
-                    Text(stringResource(R.string.ca_lte_b193, labels.size),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+        if (rat != null) item("kpi:$rat") { KpiBlock(protocol, kpis) }
+        if (!tokens.isHidden(SignalSection.CARRIERS)) {
+            if (state.nrCarriers.size >= 2) item("nr-carriers") {
+                NrCarrierSection(state.nrCarriers, fromDiag = true)
+            } else if (carrierRows != null) item("lte-carriers") {
+                CarrierTable(carrierRows.title, carrierRows.rows)
             }
         }
         if (rat == null || identity == null) return@LazyColumn
-        item("serving:$rat") {
+        if (!tokens.isHidden(SignalSection.SERVING_PARAMETERS)) item("serving:$rat") {
             val cellPlmns = remember(broadcast, identity.plmn) {
                 if (broadcast == null) listOfNotNull(identity.plmn.validPlmn())
                 else (0 until broadcast.length()).mapNotNull { broadcast.optString(it).validPlmn() }.distinct()
             }
+            val fields = servingCellFields(identity, servingData, records, registeredPlmn, cellPlmns)
             SignalParameterCard(
-                stringResource(R.string.serving_cell_parameters),
-            servingCellFields(identity, servingData, records, registeredPlmn, cellPlmns),
+                stringResource(R.string.serving_cell_parameters), fields,
+                section = SignalSection.SERVING_PARAMETERS,
+                summary = listOfNotNull(registeredPlmn?.let { "PLMN $it" },
+                    identity.cid.takeIf { it > 0 }?.let { "${if (nr) "NCI" else "ECI"} $it" }).joinToString(" · "),
             )
         }
-        item("neighbors:$rat") {
+        if (!tokens.isHidden(SignalSection.NEIGHBORS)) item("neighbors:$rat") {
             val measures = records[if (rat == "NR") "nr_meas" else "lte_meas"].orEmpty()
             val beamSinr = if (rat == "NR") records["nr_neighbor_sinr"].orEmpty() else emptyList()
             val neighborRecords = remember(measures, beamSinr) { if (beamSinr.isEmpty()) measures else measures + beamSinr }
@@ -353,23 +359,115 @@ private fun RootSignalBody(
             NeighborMeasurements(rat, servingData, neighborRecords, androidCells.takeIf { sameAndroidCell },
                 isSignalTab, state.nrCarriers, secondaryKeys,
                 state.cachedMeasureIds, cellChangedAt)
-            if (rat == "NR") MeasurementCandidates(records["nr_meas_candidate"].orEmpty())
         }
-        if (!replayMode) item("trend:$rat") {
+        if (rat == "NR" && !tokens.isHidden(SignalSection.CANDIDATES)) item("candidates:$rat") {
+            MeasurementCandidates(records["nr_meas_candidate"].orEmpty())
+        }
+        if (!replayMode && !tokens.isHidden(SignalSection.TREND)) item("trend:$rat") {
             CellularChartComponent(viewModel = chartFor(rat, radioSim), active = isSignalTab)
         }
-        item("cell-details:$rat") {
-            SignalParameterCard(
-                stringResource(R.string.diag_cell_details),
-                servingCellFields(identity, servingData, records, details = true, sinrChains = servingSinrChains),
-            )
+        val detailsVisible = listOf(SignalSection.DETAILS_RADIO, SignalSection.DETAILS_CONFIG, SignalSection.DETAILS_POWER)
+            .any { !tokens.isHidden(it) }
+        if (detailsVisible) item("cell-details:$rat") {
+            val groups = cellDetailGroups(identity, servingData, records, servingSinrChains)
+            val detailsTitle = stringResource(R.string.diag_cell_details)
+            SignalParameterCard("$detailsTitle · ${stringResource(R.string.diag_details_radio)}", groups.radio,
+                SignalSection.DETAILS_RADIO, groups.radio.summaryOf("RRC", "CQI", "SCS"))
+            SignalParameterCard("$detailsTitle · ${stringResource(R.string.diag_details_config)}", groups.config,
+                SignalSection.DETAILS_CONFIG, groups.config.summaryOf("SSB GSCN", "PRACH Config Index"))
+            SignalParameterCard("$detailsTitle · ${stringResource(R.string.diag_details_power)}", groups.power,
+                SignalSection.DETAILS_POWER, groups.power.summaryOf("PUSCH Tx Power", "PUCCH Tx Power"))
         }
         // Keep the NAS session picker within the SIM selected by the shared signal-page switch.
         // The picker may still choose another PDU/bearer on that SIM, but must not switch cards.
-        item("nas:$rat") { NasConfiguration(rat, records) }
-        item("throughput:$rat") { LayerThroughput(rat, records, identity, isSignalTab, replayMode) }
-        item("scheduling:$rat") { PhysicalScheduling(rat, identity, servingData, records) }
+        if (!tokens.isHidden(SignalSection.NAS)) item("nas:$rat") { NasConfiguration(rat, records) }
+        if (!tokens.isHidden(SignalSection.THROUGHPUT)) item("throughput:$rat") {
+            LayerThroughput(rat, records, identity, isSignalTab, replayMode)
+        }
+        if (!tokens.isHidden(SignalSection.SCHEDULING)) item("scheduling:$rat") {
+            PhysicalScheduling(rat, identity, schedule, lteServingCqi)
+        }
+        if (tokens.hiddenSections.isNotEmpty()) item("hidden-hint") { HiddenSectionsHint() }
     }
+}
+
+/** Formats the first fields whose label matches, for a folded section title. */
+private fun List<DiagField>.summaryOf(vararg labels: String): String = labels.mapNotNull { label ->
+    firstOrNull { it.label == label }?.value?.signalDisplayValue()?.takeIf { it != SIGNAL_UNAVAILABLE }?.let { "$label $it" }
+}.joinToString(" · ")
+
+/** RSRP RSRQ SINR TA / CQI Rank DL-MCS BLER, in that order, for the headline grid. */
+internal fun headlineKpis(
+    nr: Boolean, rsrp: Double?, rsrq: Double?, sinr: Double?, ta: Int?, scheduling: SchedulingKpis,
+): List<Kpi> = listOf(
+    Kpi.of(if (nr) "SS-RSRP" else "RSRP", "dBm", rsrp, 0),
+    Kpi.of(if (nr) "SS-RSRQ" else "RSRQ", "dB", rsrq, 1),
+    Kpi.of(if (nr) "SS-SINR" else "SINR", "dB", sinr, 2),
+    Kpi.of("TA", "", ta),
+    Kpi("CQI", "", scheduling.cqi),
+    Kpi("Rank", "", scheduling.rank),
+    Kpi("DL MCS", "", scheduling.dlMcs),
+    Kpi("BLER", "", scheduling.bler, scheduling.blerPct),
+)
+
+private data class LteCarrierRows(val title: String, val rows: List<CarrierRow>)
+
+/** LTE CA as table rows: the primary cell, then each secondary cell with its B193 reading when present. */
+@Composable
+private fun lteCarrierRows(
+    identity: ServingIdentity?,
+    serving: JSONObject?,
+    b184: List<LteCaSecondary>,
+    b193: List<CarrierAggregation.B193Sample>,
+    measurements: List<DiagRecord>,
+): LteCarrierRows? {
+    if (identity == null || identity.isNr || (b184.isEmpty() && b193.isEmpty())) return null
+    val title = if (b184.isNotEmpty()) stringResource(R.string.ca_lte_b184, b184.count { it.activated }, b184.size)
+        else stringResource(R.string.ca_lte_b193, b193.size)
+    return remember(identity, serving, b184, b193, measurements) {
+        fun reading(pci: Int, earfcn: Int) = measurements.filter {
+            it.source == "B193" && !it.isEstimated() && it.data.channel("pci") == pci && it.data.channel("earfcn") == earfcn
+        }.maxByOrNull { it.id }?.data
+        val primaryBand = serving?.optInt("band", 0)?.takeIf { it > 0 } ?: CellularUtils.downlinkEarfcnToBand(identity.arfcn)
+        val primary = CarrierRow("PCC", if (primaryBand > 0) "B$primaryBand" else "-",
+            serving?.number("bw_mhz")?.toInt(), identity.arfcn.takeIf { it >= 0 }, identity.pci.takeIf { it >= 0 },
+            serving?.number("rsrp"), serving?.number("rsrq"), serving?.number("sinr"))
+        val secondaries = if (b184.isNotEmpty()) b184.mapIndexed { index, cell ->
+            val data = reading(cell.pci, cell.earfcn)
+            CarrierRow("SCC${index + 1}", if (cell.band > 0) "B${cell.band}" else "-", null, cell.earfcn, cell.pci,
+                data?.number("rsrp"), data?.number("rsrq"), data?.number("sinr"), inactive = !cell.activated)
+        } else b193.mapIndexed { index, cell ->
+            val data = reading(cell.pci, cell.earfcn)
+            val band = CellularUtils.downlinkEarfcnToBand(cell.earfcn)
+            CarrierRow("SCC${index + 1}", if (band > 0) "B$band" else "-", null, cell.earfcn, cell.pci,
+                data?.number("rsrp"), data?.number("rsrq"), data?.number("sinr"))
+        }
+        LteCarrierRows(title, listOf(primary) + secondaries)
+    }
+}
+
+@Composable
+private fun RootServingSummary(
+    androidCells: CellularViewModel,
+    identity: ServingIdentity?,
+    data: JSONObject?,
+    records: Map<String, List<DiagRecord>>,
+    sim: Int,
+    nsa: Boolean,
+) {
+    val carrier by androidCells.carrier.observeAsState("")
+    val registeredPlmn by androidCells.registeredPlmn.observeAsState()
+    val matchedCell = androidCells.servingCellMatch.observeAsState().value?.parameter()
+    val cellName = matchedCell?.let { it.cellName.orEmpty().ifBlank { it.siteName.orEmpty() } }
+    val (first, second) = if (identity == null) emptyList<SummaryItem>() to emptyList() else
+        servingSummaryItems(identity, data, records, sim, nsa)
+    SignalSummaryStrip(
+        operator = carrier.ifBlank { registeredPlmn.orEmpty() },
+        first = first,
+        second = second,
+        note = cellName,
+        status = if (identity == null) stringResource(R.string.waiting_for_cellular_data) else null,
+    )
 }
 
 private fun LteRecordData.matches(diag: JSONObject, channelKey: String): Boolean =
@@ -448,7 +546,7 @@ internal fun String?.signalDisplayValue() = this?.trim()?.takeUnless {
     it.isEmpty() || it == "—" || it == "–" || it == "?"
 } ?: SIGNAL_UNAVAILABLE
 
-private fun JSONObject?.signalValue(key: String): String =
+internal fun JSONObject?.signalValue(key: String): String =
     fixedSignalFields(listOf(key)).single().value.signalDisplayValue()
 
 private val lteApnOperatorSuffix = Regex(
@@ -555,14 +653,17 @@ private fun NasConfiguration(rat: String, records: Map<String, List<DiagRecord>>
     val qualityLabel = (selectedQuality.takeIf { it in qualityValues } ?: qualityValues.firstOrNull())
         ?.toString().signalDisplayValue()
 
-    SignalSectionCard(contentPadding = 12.dp) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.diag_nas), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+    CollapsibleSection(
+        SignalSection.NAS, stringResource(R.string.diag_nas),
+        summary = listOfNotNull(network.takeIf { it != SIGNAL_UNAVAILABLE }, "${if (nr) "5QI" else "QCI"} $qualityLabel")
+            .joinToString(" · "),
+        headerExtra = {
             SignalSelection(id?.let { nasSessionLabel(it, nr) }.signalDisplayValue(), sessionLabels, "") {
                 selection = sessionIds.getOrNull(sessionLabels.indexOf(it)).orEmpty()
             }
-        }
-        SignalParameterTable(fields) {
+        },
+    ) {
+        ParameterGrid(fields) {
             SignalParameterRow(if (nr) "5QI" else "QCI") {
                 SignalSelection(qualityLabel, qualityOptions, "") { value ->
                     value.toIntOrNull()?.let { selectedQuality = it }
@@ -665,8 +766,10 @@ private fun LayerThroughput(rat: String, records: Map<String, List<DiagRecord>>,
         row("MAC", macUlStats ?: macUlTb, macDl),
         row("PHY", phyUl, phyDl),
     )
-    SignalSectionCard(contentPadding = 12.dp) {
-        Text("${stringResource(R.string.diag_throughput)} (Mbps)", style = MaterialTheme.typography.titleSmall)
+    CollapsibleSection(
+        SignalSection.THROUGHPUT, "${stringResource(R.string.diag_throughput)} (Mbps)",
+        summary = listOf("DL ${rows.last().dl}", "UL ${rows.last().ul}", "PHY").joinToString(" · "),
+    ) {
         DirectionTable(rows)
     }
 }
@@ -708,23 +811,19 @@ private fun Map<String, List<DiagRecord>>.servingSchedule(identity: ServingIdent
 
 @Composable
 private fun PhysicalScheduling(
-    rat: String, identity: ServingIdentity?, serving: JSONObject?, records: Map<String, List<DiagRecord>>,
+    rat: String, identity: ServingIdentity?, schedule: ScheduleCarriers, lteServingCqi: Int?,
 ) {
     val nr = rat == "NR"
-    val prefix = if (nr) "nr" else "lte"
-    val now = diagnosticNow()
-    val snapshots = records.servingSchedule(identity)
-    fun samples(suffix: String) = scheduleByCarrier(snapshots, "${prefix}_$suffix", now)
-    val dl = samples("dl_sched")
-    val ul = samples("ul_sched")
-    val grants = samples("grants")
-    val gmTx = samples("ul_tx")
-    val pdsch = samples("pdsch")
-    val csi = samples("csf")
-    val demapper = samples("rank")
+    val dl = schedule.dl
+    val ul = schedule.ul
+    val grants = schedule.grants
+    val gmTx = schedule.ulTx
+    val pdsch = schedule.pdsch
+    val csi = schedule.csi
+    val demapper = schedule.rank
     val layersLabel = stringResource(R.string.diag_mimo_layers)
     val retxLabel = stringResource(R.string.diag_retransmission)
-    val carriers = (dl.keys + ul.keys + grants.keys + gmTx.keys + pdsch.keys + csi.keys + 0).sorted()
+    val carriers = schedule.carriers
     var selected by rememberSaveable(rat) { mutableStateOf(0) }
     val cc = selected.takeIf { it in carriers } ?: carriers.firstOrNull() ?: 0
     val up = ul[cc]?.data
@@ -733,8 +832,6 @@ private fun PhysicalScheduling(
     val feedback = csi[cc]?.data
     // 0xB126 demapper reports the true serving-cell rank and the TX/RX chain count.
     val antenna = demapper[cc]?.data
-    // 0xB126 rank window (mean over one second) with the UL CSF rank as fallback.
-    val rankSample = antenna?.optDouble("rank_avg", Double.NaN)?.takeIf { it.isFinite() }
     val mimoText = antenna?.let { a ->
         val tx = a.optInt("tx", 0)
         val rx = a.optInt("rx", 0)
@@ -746,16 +843,11 @@ private fun PhysicalScheduling(
         }
     }
     // A stale per-CC CSF must not fall back to the serving snapshot, or CQI stays up beside an idle PHY.
-    val lteServingCqi = serving?.channel("cqi")?.takeIf {
-        cc == 0 && snapshots.none { it.data.optString("group") == "lte_csf" && it.data.optInt("cc", -1) == 0 }
-    }
+    val headline = schedulingKpis(nr, schedule.at(cc), lteServingCqi.takeIf { cc == 0 })
     val rows = listOf(
-        DirectionRow("CQI", dl = if (nr) feedback.signalValue("cqi_avg") else
-            (feedback?.channel("cqi") ?: lteServingCqi)?.toString().signalDisplayValue()),
-        DirectionRow("Rank", up.signalValue("rank"),
-            if (nr) feedback.signalValue("rank") else
-                rankSample?.let { String.format(Locale.ROOT, "%.1f", it) }.signalDisplayValue()),
-        DirectionRow("MCS", (if (nr) up else ulTx).signalValue("mcs_avg"), down.signalValue("mcs_avg")),
+        DirectionRow("CQI", dl = headline.cqi),
+        DirectionRow("Rank", up.signalValue("rank"), headline.rank),
+        DirectionRow("MCS", (if (nr) up else ulTx).signalValue("mcs_avg"), headline.dlMcs),
         DirectionRow("RBs", up.signalValue("rb_avg"), down.signalValue("rb_avg")),
         DirectionRow("RB/s", up.scheduledRbPerSecond().rbText(), down.scheduledRbPerSecond().rbText()),
         DirectionRow("Modulation", up.signalValue("mod"), down.signalValue("mod")),
@@ -766,8 +858,7 @@ private fun PhysicalScheduling(
             if (nr) SIGNAL_UNAVAILABLE else feedback.signalValue("tx_mode")),
         DirectionRow("Grant/s", grants[cc]?.data.grantsPerSecond("ul_grants").grantText(),
             grants[cc]?.data.grantsPerSecond("dl_grants").grantText()),
-        DirectionRow("BLER", dl = (down?.number("bler_pct") ?: pdsch[cc]?.data?.number("bler_pct"))
-            ?.let { "$it%" }.signalDisplayValue()),
+        DirectionRow("BLER", dl = headline.bler),
     ) + (if (nr) listOf(
         DirectionRow(retxLabel, up.signalValue("bler_pct")),
     ) else listOf(
@@ -786,22 +877,29 @@ private fun PhysicalScheduling(
             val dlShare = down.modulationShare(index)
             DirectionRow("$name (%)", ulShare.mbpsText(), dlShare.mbpsText())
         }
-    SignalSectionCard(contentPadding = 12.dp) {
-        Text(stringResource(R.string.diag_scheduling), style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.semantics { heading() })
+    val topModulation = modulationRows.filter { it.dl != SIGNAL_UNAVAILABLE }
+        .maxByOrNull { it.dl.toDoubleOrNull() ?: -1.0 }
+    CollapsibleSection(
+        SignalSection.SCHEDULING, stringResource(R.string.diag_scheduling),
+        summary = listOfNotNull("CC $cc", "MCS ${headline.dlMcs}",
+            topModulation?.let { "${it.parameter.removeSuffix(" (%)")} ${it.dl}%" }).joinToString(" · "),
+        headerExtra = {
+            SignalSelection(cc.toString(), carriers.map(Int::toString), "CC ") { selected = it.toInt() }
+        },
+    ) {
         val arfcn = (down?.channel("arfcn") ?: identity?.arfcn?.takeIf { cc == 0 && it >= 0 })
             ?.toString().signalDisplayValue()
         val pci = (down?.channel("pci") ?: identity?.pci?.takeIf { cc == 0 && it >= 0 }).let {
             it?.toString().signalDisplayValue()
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("${if (nr) "NR-ARFCN" else "EARFCN"} $arfcn · PCI $pci", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            SignalSelection(cc.toString(), carriers.map(Int::toString), "CC ") {
-                selected = it.toInt()
-            }
+        Text("${if (nr) "NR-ARFCN" else "EARFCN"} $arfcn · PCI $pci", style = MaterialTheme.typography.labelSmall,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        DirectionTable(rows)
+        val (modulationOpen, setModulationOpen) = rememberSectionExpanded(SignalSection.MODULATION)
+        SectionHeader(stringResource(R.string.diag_modulation_share), null, modulationOpen) {
+            setModulationOpen(!modulationOpen)
         }
-        DirectionTable(rows + modulationRows)
+        if (modulationOpen) DirectionTable(modulationRows)
     }
 }
 
@@ -1094,6 +1192,91 @@ private fun servingCellFields(
         })
 }
 
+internal data class CellDetailGroups(val radio: List<DiagField>, val config: List<DiagField>, val power: List<DiagField>)
+
+/**
+ * Splits the cell details into the radio/measurement, broadcast/access configuration and
+ * power/MAC sub-blocks so a style can fold the static parts on their own.
+ */
+@Composable
+private fun cellDetailGroups(
+    identity: ServingIdentity,
+    data: JSONObject?,
+    records: Map<String, List<DiagRecord>>,
+    sinrChains: List<AntennaSinr>?,
+): CellDetailGroups {
+    val fields = servingCellFields(identity, data, records, details = true, sinrChains = sinrChains)
+    val power = setOf(
+        "PUSCH Tx Power", "PUCCH Tx Power", "PUSCH P-CMAX",
+        stringResource(R.string.diag_broadcast_p_max), stringResource(R.string.diag_preamble_target_power),
+        stringResource(R.string.diag_preamble_ramp), stringResource(R.string.diag_preamble_max_tx),
+        stringResource(R.string.diag_lte_phr), stringResource(R.string.diag_lte_bsr_index),
+    )
+    val config = setOf(
+        "SSB GSCN", "SS/PBCH Block Power", "DL Center ARFCN / MHz", "DL Point A", "UL Point A",
+        "Offset to Point A (RB)", "SSB Subcarrier Offset", "Q-RxLevMin (dBm)", "Q-RxLevMin",
+        "PRACH Config Index", "PRACH Root Index", "TDD SCS", "UL CP Type",
+        stringResource(R.string.diag_ssb_period), stringResource(R.string.diag_initial_bwp_cp),
+        stringResource(R.string.diag_initial_dl_bwp), stringResource(R.string.diag_initial_ul_bwp),
+        stringResource(R.string.diag_rar_window), stringResource(R.string.diag_preamble_count),
+    ) + null.fixedSignalFields(listOf("ul_earfcn", "dl_bw_prb", "ul_bw_prb", "tx_antennas")).map { it.label }
+    val tddPrefixes = listOf(
+        stringResource(R.string.diag_tdd_pattern, 0, "").substringBefore("0"),
+        stringResource(R.string.diag_lte_tdd_assignment, 0).substringBefore("0"),
+    ).filter { it.isNotBlank() }
+    return remember(fields, power, config, tddPrefixes) {
+        fun isConfig(field: DiagField) = field.label in config || tddPrefixes.any { field.label.startsWith(it) }
+        CellDetailGroups(
+            radio = fields.filter { it.label !in power && !isConfig(it) },
+            config = fields.filter { it.label !in power && isConfig(it) },
+            power = fields.filter { it.label in power },
+        )
+    }
+}
+
+/** First and second line of the summary strip for a DIAG serving cell. */
+@Composable
+private fun servingSummaryItems(
+    identity: ServingIdentity,
+    data: JSONObject?,
+    records: Map<String, List<DiagRecord>>,
+    sim: Int,
+    nsa: Boolean,
+): Pair<List<SummaryItem>, List<SummaryItem>> {
+    val primary = servingCellFields(identity, data, records)
+    fun value(label: String) = primary.firstOrNull { it.label == label }?.value?.signalDisplayValue()
+        ?.takeIf { it != SIGNAL_UNAVAILABLE && it != "—" }
+    val bandLabel = stringResource(R.string.diag_band)
+    val bandwidthLabel = stringResource(R.string.diag_bandwidth_label)
+    val frequencyLabel = if (identity.isNr) "SSB (MHz)" else stringResource(R.string.diag_frequency_label)
+    val rrc = records["rrc_state"].orEmpty().firstOrNull {
+        it.data.optString("rat") == identity.rat && it.data.channel("pci") == identity.pci &&
+            it.data.channel("arfcn") == identity.arfcn
+    }?.data.signalValue("state").takeIf { it != SIGNAL_UNAVAILABLE }
+    val ids = servingCellIdFields(if (identity.isNr) CellularProtocol.NR else CellularProtocol.LTE, identity.cid)
+        .map { it.value.signalDisplayValue() }
+    val site = ids.takeIf { it.size == 2 && it.none { value -> value == SIGNAL_UNAVAILABLE } }?.joinToString("-")
+    val first = listOfNotNull(
+        SummaryItem(null, when {
+            identity.isNr -> "NR"
+            nsa -> "LTE + NR"
+            else -> "LTE"
+        }),
+        value(bandLabel)?.let { SummaryItem(null, it) },
+        value(bandwidthLabel)?.let { SummaryItem(null, it) },
+        rrc?.let { SummaryItem("RRC", it) },
+        sim.takeIf { it > 0 }?.let { SummaryItem(null, "SIM$it") },
+    )
+    val second = listOfNotNull(
+        identity.pci.takeIf { it >= 0 }?.let { SummaryItem("PCI", it.toString()) },
+        identity.arfcn.takeIf { it >= 0 }?.let { SummaryItem(if (identity.isNr) "ARFCN" else "EARFCN", it.toString()) },
+        value(frequencyLabel)?.let { SummaryItem(null, if (identity.isNr) "$it MHz" else it) },
+        site?.let { SummaryItem(if (identity.isNr) "gNB" else "eNB", it) },
+        value("TAC")?.let { SummaryItem("TAC", it) },
+    )
+    return first to second
+}
+
 private fun lteDuplexMode(band: Int?): String? = when (band ?: 0) {
     29, 32, 67, 69, 75, 76 -> "SDL"
     in 33..54 -> "TDD"
@@ -1204,13 +1387,22 @@ internal fun servingCellIdFields(protocol: CellularProtocol, cid: Long?): List<D
 }
 
 @Composable
-internal fun SignalParameterCard(title: String, fields: List<DiagField>) {
+internal fun SignalParameterCard(
+    title: String,
+    fields: List<DiagField>,
+    section: SignalSection? = null,
+    summary: String? = null,
+) {
     if (fields.isEmpty()) return
-    val displayedFields = remember(fields) { fields }
+    if (section != null) {
+        CollapsibleSection(section, title, summary) { ParameterGrid(fields) }
+        return
+    }
+    val tokens = LocalUiTokens.current
     SignalSectionCard {
-        Text(title, style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.sp),
+        Text(title, style = MaterialTheme.typography.titleSmall.copy(fontSize = tokens.titleSize, letterSpacing = 0.sp),
             modifier = Modifier.semantics { heading() })
-        SignalParameterTable(displayedFields)
+        ParameterGrid(fields)
     }
 }
 
@@ -1220,31 +1412,6 @@ private fun SignalTableDivider() {
 }
 
 private fun JSONObject.number(key: String) = optDouble(key).takeIf { it.isFinite() }
-
-@Composable
-private fun SignalParameterTable(fields: List<DiagField>, lastRow: (@Composable () -> Unit)? = null) {
-    val tokens = LocalUiTokens.current
-    Column(Modifier.fillMaxWidth()) {
-        fields.forEachIndexed { index, field ->
-            key(index, field.label) {
-                if (index > 0) SignalTableDivider()
-                SignalParameterRow(field.label) {
-                    val value = field.value.signalDisplayValue()
-                    Text(value, textAlign = TextAlign.End,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = tokens.valueSize,
-                            fontFeatureSettings = "tnum", letterSpacing = 0.sp),
-                        fontWeight = if (tokens.boldValues) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (value == SIGNAL_UNAVAILABLE) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.onSurface)
-                }
-            }
-        }
-        if (lastRow != null) {
-            SignalTableDivider()
-            lastRow()
-        }
-    }
-}
 
 @Composable
 internal fun SignalParameterRow(label: String, value: @Composable () -> Unit) {
@@ -1477,7 +1644,7 @@ internal fun NeighborMeasurementsCard(
     val visibleRows = tokens.neighborVisibleRows
     SignalSectionCard {
         Text(status?.takeIf { ordered.isEmpty() } ?: stringResource(R.string.diag_neighbor_count, ordered.size),
-            style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.sp),
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = tokens.titleSize, letterSpacing = 0.sp),
             modifier = Modifier.semantics { heading() })
         if (ordered.isNotEmpty()) {
             val showBeam = rat == "NR"
@@ -1530,10 +1697,8 @@ private fun MeasurementCandidates(records: List<DiagRecord>) {
         .sortedBy { it.first }
     if (rows.isEmpty()) return
     val textStyle = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp)
-    SignalSectionCard {
-        Text(stringResource(R.string.diag_probe_candidate_title, rows.size),
-            style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.sp),
-            modifier = Modifier.semantics { heading() })
+    CollapsibleSection(SignalSection.CANDIDATES, stringResource(R.string.diag_probe_candidate_title, rows.size),
+        summary = rows.take(3).joinToString(" · ") { "${it.second}@${it.first}" }) {
         for ((arfcn, pci) in rows) {
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                 Text("PCI $pci", Modifier.weight(0.3f), style = textStyle)

@@ -972,6 +972,11 @@
     <string name="interface_style_minimal_summary">Only the summary strip and the headline readings; everything else is hidden.</string>
     <string name="interface_style_switch">Switch interface style</string>
     <string name="interface_style_preview">Preview</string>
+    <string name="interface_style_hidden_hint">Other blocks are hidden in this style · tap for Standard</string>
+    <string name="diag_details_radio">Radio</string>
+    <string name="diag_details_config">Broadcast and access</string>
+    <string name="diag_details_power">Power and MAC</string>
+    <string name="diag_modulation_share">Modulation share</string>
     <string name="settings_appearance">Appearance</string>
     <string name="settings_appearance_summary">Interface style, dark mode, dynamic and theme colours</string>
     <string name="carrier_table_role">CC</string>

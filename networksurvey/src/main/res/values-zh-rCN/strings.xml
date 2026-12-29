@@ -762,6 +762,11 @@
     <string name="interface_style_minimal_summary">只显示摘要条和关键指标网格，其余区块全部隐藏。</string>
     <string name="interface_style_switch">切换界面样式</string>
     <string name="interface_style_preview">预览</string>
+    <string name="interface_style_hidden_hint">当前样式隐藏了其他区块 · 点此切换到标准</string>
+    <string name="diag_details_radio">无线测量</string>
+    <string name="diag_details_config">广播与接入</string>
+    <string name="diag_details_power">功率与 MAC</string>
+    <string name="diag_modulation_share">调制占比</string>
     <string name="settings_appearance">外观</string>
     <string name="settings_appearance_summary">界面样式、深色模式、动态取色与主题色</string>
     <string name="carrier_table_role">载波</string>
