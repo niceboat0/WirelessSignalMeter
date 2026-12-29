@@ -20,6 +20,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.text.style.TextAlign
+import com.craxiom.networksurvey.ui.common.StyledDivider
+import com.craxiom.networksurvey.ui.theme.LocalUiTokens
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -649,6 +654,11 @@ private val DiagRecord.channelLabel: String get() = data.optString("ch").let { c
 
 @Composable
 private fun DiagRecord.signalingHeading(protocol: String): String =
+    signalingColumns(protocol).filter(String::isNotBlank).joinToString("  ")
+
+/** Time, RAT, direction arrow and message name: the four columns of the one-line signalling table. */
+@Composable
+private fun DiagRecord.signalingColumns(protocol: String): List<String> =
     listOf(formatTime(time), data.optString("rat").ifBlank { protocol }, directionArrow,
         when (type) {
             "cell_change" -> stringResource(R.string.diag_event_cell_change)
@@ -660,7 +670,7 @@ private fun DiagRecord.signalingHeading(protocol: String): String =
                 if (isDiagHardwareEvent && key.isNotBlank()) diagEventTitle(key)
                 else title().replaceFirstChar { it.uppercase() }
             }
-        }).filter(String::isNotBlank).joinToString("  ")
+        })
 
 @Composable
 private fun DiagRecord.signalingInfo(protocol: String): String {
@@ -1319,21 +1329,33 @@ private fun MessageRow(record: DiagRecord, traceDraw: Boolean, onClick: () -> Un
         else -> colors.onSurface
     }
     val protocol = stringResource(record.protocol.label)
-    val details = record.signalingInfo(protocol)
+    val columns = record.signalingColumns(protocol)
+    val tokens = LocalUiTokens.current
     val shownAt = androidx.compose.runtime.remember(record.id) { android.os.SystemClock.elapsedRealtime() }
     val drawTrace = if (!traceDraw) Modifier else Modifier.drawWithContent {
         drawContent()
         com.craxiom.networksurvey.util.FramePerformanceDiagnostics.recordLiveDraw(record.id, record.receivedAt, shownAt)
     }
-    Column(Modifier.fillMaxWidth().then(drawTrace).clickable(role = Role.Button, onClick = onClick)
-        .padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text(record.signalingHeading(protocol), style = MaterialTheme.typography.bodyMedium, color = directionColor,
+    // One line per message (QXDM-style): time | RAT | arrow | name. Details open on tap.
+    val cell = MaterialTheme.typography.bodySmall.copy(fontSize = tokens.valueSize, fontFeatureSettings = "tnum",
+        letterSpacing = 0.sp)
+    Row(Modifier.fillMaxWidth().then(drawTrace).clickable(role = Role.Button, onClick = onClick)
+        .defaultMinSize(minHeight = tokens.rowMinHeight).padding(vertical = tokens.rowPadding / 2f + 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(columns[0], Modifier.width(SignalingTimeWidth * tokens.typeScale), style = cell,
+            color = colors.onSurfaceVariant, maxLines = 1, softWrap = false)
+        Text(columns[1], Modifier.width(SignalingRatWidth * tokens.typeScale), style = cell,
+            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Clip)
+        Text(columns[2], Modifier.width(14.dp * tokens.typeScale), style = cell, color = directionColor,
+            fontWeight = FontWeight.Bold, maxLines = 1, textAlign = TextAlign.Center)
+        Text(columns[3], Modifier.weight(1f), style = cell, color = directionColor,
             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (details.isNotBlank()) Text(details, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.65f))
+    StyledDivider()
 }
+
+private val SignalingTimeWidth = 84.dp
+private val SignalingRatWidth = 34.dp
 
 internal val RootDiagStatus.title: Int get() = when (this) {
     RootDiagStatus.Checking -> R.string.diag_checking
