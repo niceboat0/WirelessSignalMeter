@@ -285,6 +285,8 @@ class ColorPaletteFlowTest {
             val label = activity.getString(R.string.liquid_glass)
             reveal(view) { root(view).hasDisabledLabel(label) }
             assertTrue("Liquid glass must remain visible and disabled", root(view).hasDisabledLabel(label))
+            // The floating bar lives in the preview at the top of the page; scroll back to it.
+            reveal(view) { root(view).actionFor(activity.getString(R.string.home_tools)) != null }
             assertTrue("The floating bar must still render", root(view).actionFor(
                 activity.getString(R.string.home_tools),
             ) != null)
