@@ -823,7 +823,8 @@
     <string name="usb_diag_not_qualcomm">未识别为高通设备，未修改 USB 配置。</string>
     <string name="usb_diag_not_qualcomm_hint">未识别为高通设备，USB DIAG 口仅支持高通机型。</string>
     <string name="usb_diag_collector_busy">App 内 DIAG 采集未能及时停止，未修改 USB 配置。</string>
-    <string name="usb_diag_not_applied">设备不接受 DIAG USB 配置，已恢复原配置。</string>
+    <string name="usb_diag_not_applied">设备没有保持 DIAG USB 配置，已恢复原配置。切换过程已写入诊断日志。</string>
+    <string name="usb_diag_reverted">DIAG 口出现后又被系统改回（sys.usb.config 被 App 以外的程序修改），App 没有再改动。切换过程已写入诊断日志。</string>
     <string name="usb_diag_disable_failed">关闭 USB DIAG 口失败，App 内采集保持暂停。</string>
     <string name="usb_diag_failed">USB DIAG 口操作失败。</string>
     <string name="diag_router_restart_title">重启 DIAG 服务</string>

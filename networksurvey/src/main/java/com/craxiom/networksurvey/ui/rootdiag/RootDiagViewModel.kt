@@ -1507,7 +1507,26 @@ class RootDiagViewModel internal constructor(
             .put("config_has_diag", probe?.config?.let(UsbDiagPort::hasDiag) ?: JSONObject.NULL)
             .put("state_has_diag", probe?.state?.let(UsbDiagPort::hasDiag) ?: JSONObject.NULL)
             .put("sys_usb_state_empty", probe?.state?.isBlank() ?: JSONObject.NULL)
+            .put("gadget_diag_bound", probe?.gadgetDiagBound ?: JSONObject.NULL)
+            .put("configfs_fallback", probe?.configfsFallback ?: JSONObject.NULL)
             .put("rc", rc ?: JSONObject.NULL))
+    }
+
+    /**
+     * The whole switch script's story (#124): attempts, the per-second
+     * timeline of sys.usb.config / sys.usb.state / configfs / UDC, and the USB
+     * properties, so an exported diagnostic log shows what the system did.
+     */
+    private fun recordUsbDiagTrace(action: String, trace: UsbDiagTrace?) {
+        trace ?: return
+        DiagJournal.append(app, JSONObject().put("type", "usb_diag_trace")
+            .put("t", System.currentTimeMillis()).put("elapsed_ms", SystemClock.elapsedRealtime())
+            .put("action", action).put("xiaomi14_flow", useXiaomiUsb)
+            .put("exit", trace.exitCode ?: JSONObject.NULL)
+            .put("events", JSONArray(trace.events))
+            .put("timeline_fields", "label|sys.usb.config|sys.usb.state|configfs|udc")
+            .put("timeline", JSONArray(trace.timeline))
+            .put("env", JSONObject(trace.env)))
     }
 
     private fun launchUsbDiagWork(block: suspend () -> UsbDiagOutcome?) {
@@ -1544,7 +1563,8 @@ class RootDiagViewModel internal constructor(
         usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
         recordUsbDiagStage("probe_completed", probe)
         usbDiagState.value = usbDiagState.value.copy(probe = probe, checked = true)
-        if (probe != null && probe.rooted && !probe.diagActive && UsbDiagHold.active.value) {
+        // A blank state is a gadget mid re-enumeration, not a closed port (#124).
+        if (probe != null && probe.rooted && probe.state.isNotBlank() && !probe.diagActive && UsbDiagHold.active.value) {
             UsbDiagHold.release(app)
         }
         null
@@ -1574,7 +1594,9 @@ class RootDiagViewModel internal constructor(
             return@launchUsbDiagWork UsbDiagOutcome.CollectorBusy
         }
         recordUsbDiagStage("switch_invoked", probe)
-        when (val result = usbDiagController.enable(restore, probe.persistConfig)) {
+        val result = usbDiagController.enable(restore, probe.persistConfig)
+        recordUsbDiagTrace("enable", usbDiagController.lastTrace)
+        when (result) {
             is UsbDiagSwitch.Applied -> {
                 recordUsbDiagStage("enable_verified", result.probe, 0)
                 usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
@@ -1587,6 +1609,13 @@ class RootDiagViewModel internal constructor(
                 UsbDiagHold.release(app)
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
                 UsbDiagOutcome.NotApplied
+            }
+            is UsbDiagSwitch.Reverted -> {
+                recordUsbDiagStage("enable_reverted_by_system", result.probe)
+                usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
+                UsbDiagHold.release(app)
+                usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
+                UsbDiagOutcome.RevertedBySystem
             }
             UsbDiagSwitch.NoRoot -> {
                 recordUsbDiagStage("enable_no_root", probe)
@@ -1602,7 +1631,9 @@ class RootDiagViewModel internal constructor(
             usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
         }
         val restore = UsbDiagPort.restoreTarget(UsbDiagHold.restoreConfig(app), probe?.persistConfig)
-        when (val result = usbDiagController.disable(restore, UsbDiagHold.restorePersistConfig(app))) {
+        val result = usbDiagController.disable(restore, UsbDiagHold.restorePersistConfig(app))
+        recordUsbDiagTrace("disable", usbDiagController.lastTrace)
+        when (result) {
             is UsbDiagSwitch.Applied -> {
                 usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
@@ -1614,6 +1645,7 @@ class RootDiagViewModel internal constructor(
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe ?: probe)
                 UsbDiagOutcome.DisableFailed
             }
+            is UsbDiagSwitch.Reverted -> UsbDiagOutcome.DisableFailed
             UsbDiagSwitch.NoRoot -> UsbDiagOutcome.NoRoot
         }
     }
