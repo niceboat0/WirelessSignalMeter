@@ -19,6 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.*
 import top.yukonga.miuix.kmp.basic.Scaffold
+import com.craxiom.networksurvey.ui.common.StyledCard
+import com.craxiom.networksurvey.ui.rootdiag.CompactSignalLine
+import com.craxiom.networksurvey.ui.rootdiag.rememberCompactServingSignal
 import top.yukonga.miuix.kmp.basic.Switch
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -333,6 +336,7 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             }
         }
     }
+    val compactSignal = rememberCompactServingSignal()
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = colors.background,
@@ -358,6 +362,10 @@ fun SpeedTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // The serving cell under test, so a rate can be read against RSRP / SINR / CQI / MCS.
+                if (compactSignal != null) item("signal") {
+                    StyledCard(horizontalMargin = 0.dp) { CompactSignalLine(compactSignal) }
+                }
                 item("measurement") {
                     SpeedPanel(
                         title = if (running || result != null) {

@@ -42,7 +42,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.craxiom.networksurvey.R
+import com.craxiom.networksurvey.model.CellularProtocol
+import com.craxiom.networksurvey.ui.cellular.Kpi
+import com.craxiom.networksurvey.ui.cellular.KpiBlock
+import com.craxiom.networksurvey.ui.cellular.ParameterGrid
+import com.craxiom.networksurvey.ui.cellular.SectionHeader
 import com.craxiom.networksurvey.ui.cellular.SignalMetricReading
+import com.craxiom.networksurvey.ui.cellular.SignalSummaryStrip
+import com.craxiom.networksurvey.ui.cellular.SummaryItem
+import com.craxiom.networksurvey.ui.common.StyledCard
+import com.craxiom.networksurvey.ui.rootdiag.DiagField
+import com.craxiom.networksurvey.ui.theme.InterfaceStyleScope
+import com.craxiom.networksurvey.ui.theme.SignalSection
 import com.craxiom.networksurvey.ui.common.AppBottomNavigation
 import com.craxiom.networksurvey.ui.common.AppFloatingNavigation
 import com.craxiom.networksurvey.ui.common.AppNavigationItem
@@ -95,7 +106,7 @@ fun ColorPaletteScreen(onBack: () -> Unit) {
         modifier = Modifier.fillMaxSize(),
         containerColor = colors.background,
         contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = { TitleBar("主题", compact = true, onBackClick = onBack) },
+        topBar = { TitleBar(stringResource(R.string.settings_appearance), compact = true, onBackClick = onBack) },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
@@ -109,7 +120,7 @@ fun ColorPaletteScreen(onBack: () -> Unit) {
                         Column(Modifier.selectableGroup()) {
                             InterfaceStyle.entries.forEachIndexed { index, style ->
                                 if (index > 0) ThemeDivider()
-                                ThemeRadio(stringResource(style.labelRes), interfaceStyle == style) {
+                                InterfaceStyleOption(style, interfaceStyle == style) {
                                     ThemePref.setInterfaceStyle(context, style.preferenceValue)
                                 }
                             }
@@ -421,8 +432,7 @@ private fun ThemePreviewReadings() {
     val readings = listOf(Triple("RSRP", "-86", "dBm"), Triple("RSRQ", "-10", "dB"), Triple("SINR", "23", "dB"))
     val progresses = listOf(0.68f, 0.6f, 0.82f)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = style == InterfaceStyle.CLASSIC && maxWidth >= 280.dp &&
-            LocalDensity.current.fontScale <= 1.15f
+        val columns = maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.15f
         if (columns) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 readings.forEachIndexed { index, (label, reading, unit) ->
@@ -439,6 +449,78 @@ private fun ThemePreviewReadings() {
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * One selectable style: name, what it changes, and a live preview drawn with the real signal-page
+ * components under that style's tokens, so the differences are visible before choosing.
+ */
+@Composable
+private fun InterfaceStyleOption(style: InterfaceStyle, selected: Boolean, onSelect: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(style.labelRes), style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium, color = colors.onSurface, letterSpacing = 0.sp)
+                Text(stringResource(style.descriptionRes), style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant, letterSpacing = 0.sp)
+            }
+            RadioButton(selected = selected, onClick = null)
+        }
+        InterfaceStylePreview(style, selected)
+    }
+}
+
+@Composable
+private fun InterfaceStylePreview(style: InterfaceStyle, selected: Boolean) {
+    val outline = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    InterfaceStyleScope(style) {
+        val colors = MaterialTheme.colorScheme
+        val tokens = style.tokens
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .border(if (selected) 2.dp else 1.dp, outline, RoundedCornerShape(12.dp))
+                .background(colors.background)
+                .padding(vertical = 6.dp),
+        ) {
+            val sample = stringResource(R.string.interface_style_preview)
+            SignalSummaryStrip(
+                operator = sample,
+                first = listOf(SummaryItem(null, "NR SA"), SummaryItem(null, "n78"), SummaryItem(null, "100 MHz"),
+                    SummaryItem("RRC", "CONNECTED"), SummaryItem(null, "SIM1")),
+                second = listOf(SummaryItem("PCI", "123"), SummaryItem("ARFCN", "627264"),
+                    SummaryItem(null, "3460.32 MHz"), SummaryItem("gNB", "1234-3"), SummaryItem("TAC", "6789")),
+            )
+            KpiBlock(CellularProtocol.NR, previewKpis)
+            if (!tokens.isHidden(SignalSection.SERVING_PARAMETERS)) {
+                CollapsiblePreview(tokens.startsCollapsed(SignalSection.DETAILS_CONFIG))
+            }
+        }
+    }
+}
+
+private val previewKpis = listOf(
+    Kpi.of("RSRP", "dBm", -88, 0), Kpi.of("RSRQ", "dB", -11, 1), Kpi.of("SINR", "dB", 18.5, 2), Kpi.of("TA", "", 12),
+    Kpi("CQI", "", "12.4"), Kpi("Rank", "", "3.8"), Kpi("DL MCS", "", "23.1"), Kpi("BLER", "", "4.2%"),
+)
+
+/** A parameter block under the style: folded styles show only the header, open ones a few rows. */
+@Composable
+private fun CollapsiblePreview(folded: Boolean) {
+    StyledCard {
+        SectionHeader(stringResource(R.string.diag_cell_details), "SCS 30 kHz · TDD", expanded = !folded) {}
+        if (!folded) {
+            ParameterGrid(listOf(DiagField("SCS", "30 kHz"), DiagField("SSB GSCN", "7880"),
+                DiagField("PRACH Root", "39"), DiagField("Max DL layers", "4")))
         }
     }
 }

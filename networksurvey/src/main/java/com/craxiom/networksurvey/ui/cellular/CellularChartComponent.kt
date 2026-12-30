@@ -43,16 +43,33 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.ui.common.collectAsStateWhenVisible
 import com.craxiom.networksurvey.ui.rootdiag.SIGNAL_UNAVAILABLE
-import com.craxiom.networksurvey.ui.theme.InterfaceStyle
-import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
+import com.craxiom.networksurvey.ui.theme.LocalUiTokens
+import com.craxiom.networksurvey.ui.theme.SignalSection
+import com.craxiom.networksurvey.ui.common.StyledCard
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.Icon
+import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.delay
 import kotlin.math.ceil
 import kotlin.math.floor
 
-private val signalPlotHeight = 144.dp
-
 @Composable
 internal fun CellularChartComponent(viewModel: CellularChartViewModel, active: Boolean = true) {
+    val tokens = LocalUiTokens.current
+    if (tokens.isHidden(SignalSection.TREND)) return
+    val (expanded, setExpanded) = rememberSectionExpanded(SignalSection.TREND)
+    // A folded trend never subscribes to the history flow, so it costs nothing at 400 ms publishes.
+    if (!expanded) {
+        StyledCard { SectionHeader(stringResource(R.string.cellular_trend), null, expanded = false) { setExpanded(true) } }
+        return
+    }
+    CellularTrendContent(viewModel, active) { setExpanded(false) }
+}
+
+@Composable
+private fun CellularTrendContent(viewModel: CellularChartViewModel, active: Boolean, onCollapse: () -> Unit) {
     val history by viewModel.history.collectAsStateWhenVisible(active)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var clock by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
@@ -68,18 +85,18 @@ internal fun CellularChartComponent(viewModel: CellularChartViewModel, active: B
         }
     }
     val end = maxOf(clock, lastTime ?: clock)
-    CellularTrendCard(history, end)
+    CellularTrendCard(history, end, onCollapse)
 }
 
 @Composable
-internal fun CellularTrendCard(history: CellularSignalHistory, end: Long) {
+internal fun CellularTrendCard(history: CellularSignalHistory, end: Long, onCollapse: (() -> Unit)? = null) {
     val samples = remember(history.samples, end) {
         history.samples.dropWhile { it.time < end - SIGNAL_WINDOW_MS }
     }
     val values = remember(samples) { samples.mapNotNull { it.dbm } }
     val latest = samples.lastOrNull()?.dbm?.takeIf { end - samples.last().time <= 30_000L }
     val colors = MaterialTheme.colorScheme
-    val style = LocalInterfaceStyle.current
+    val tokens = LocalUiTokens.current
     val title = stringResource(R.string.cellular_trend)
 
     SignalSectionCard {
@@ -89,7 +106,7 @@ internal fun CellularTrendCard(history: CellularSignalHistory, end: Long) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.sp),
+                Text(title, style = MaterialTheme.typography.titleSmall.copy(fontSize = tokens.titleSize, letterSpacing = 0.sp),
                     modifier = Modifier.semantics { heading() },
                     fontWeight = FontWeight.SemiBold)
                 Text(
@@ -101,18 +118,21 @@ internal fun CellularTrendCard(history: CellularSignalHistory, end: Long) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(latest?.toString() ?: SIGNAL_UNAVAILABLE,
                     style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum", letterSpacing = 0.sp),
-                    fontFamily = if (style == InterfaceStyle.COMPACT) FontFamily.Monospace else null,
                     fontWeight = FontWeight.SemiBold, color = colors.primary)
                 Text("dBm", style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
                     color = colors.onSurfaceVariant)
             }
+            if (onCollapse != null) {
+                Icon(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.section_expanded),
+                    Modifier.clickable(role = Role.Button, onClick = onCollapse), tint = colors.onSurfaceVariant)
+            }
         }
 
         if (values.size < 2) {
-            Box(Modifier.fillMaxWidth().height(signalPlotHeight), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(tokens.chartHeight), contentAlignment = Alignment.Center) {
                 Text(
                     stringResource(if (values.isEmpty()) R.string.cellular_trend_waiting else R.string.cellular_trend_waiting_next),
-                    Modifier.padding(style.cardPadding),
+                    Modifier.padding(tokens.cardPadding),
                     style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.sp),
                     color = colors.onSurfaceVariant,
                 )
@@ -144,7 +164,7 @@ private fun SignalPlot(
     val bottomDbm = floor((values.min() - 4) / 10f).toInt() * 10
     val topDbm = maxOf(bottomDbm + 20, ceil((values.max() + 4) / 10f).toInt() * 10)
     Canvas(
-        Modifier.fillMaxWidth().height(signalPlotHeight).semantics { contentDescription = title }
+        Modifier.fillMaxWidth().height(LocalUiTokens.current.chartHeight).semantics { contentDescription = title }
             .drawWithCache {
                 val axisStyle: TextStyle = textStyle.copy(fontSize = 10.sp)
                 val yLabels = listOf(topDbm, (topDbm + bottomDbm) / 2, bottomDbm)

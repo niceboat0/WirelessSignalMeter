@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.craxiom.networksurvey.R
+import com.craxiom.networksurvey.ui.theme.LocalUiTokens
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
 import com.craxiom.networksurvey.ui.rootdiag.capabilityLine
 import com.craxiom.networksurvey.ui.rootdiag.imsStatusLine
@@ -80,12 +81,14 @@ fun SettingsScreen(
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier.widthIn(max = 600.dp).fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomContentPadding),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
+            contentPadding = PaddingValues(start = LocalUiTokens.current.screenMargin, end = LocalUiTokens.current.screenMargin,
+                top = LocalUiTokens.current.cardSpacing, bottom = bottomContentPadding),
+            verticalArrangement = Arrangement.spacedBy(LocalUiTokens.current.cardSpacing * 2),
         ) {
             item("general") {
                 SettingsGroup(stringResource(R.string.settings_general_group)) {
-                    SettingsLink(Icons.Rounded.Palette, "外观", "深色模式、动态取色与主题色", onNavigateToTheme)
+                    SettingsLink(Icons.Rounded.Palette, stringResource(R.string.settings_appearance),
+                        stringResource(R.string.settings_appearance_summary), onNavigateToTheme)
                     SettingsDivider()
                     SettingsLink(Icons.Rounded.SignalCellularAlt, stringResource(R.string.signal_bar_colors),
                         stringResource(R.string.signal_bar_colors_subtitle)) { showBarColors = true }

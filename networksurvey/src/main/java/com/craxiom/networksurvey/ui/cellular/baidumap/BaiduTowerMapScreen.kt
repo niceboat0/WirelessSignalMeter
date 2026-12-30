@@ -104,6 +104,8 @@ import com.craxiom.networksurvey.model.CellularRecordWrapper
 import com.craxiom.networksurvey.model.EngineeringParam
 import com.craxiom.networksurvey.model.StationInfo
 import com.craxiom.networksurvey.ui.dashboard.DashboardCardDefaults
+import com.craxiom.networksurvey.ui.common.StyledCard
+import com.craxiom.networksurvey.ui.theme.LocalUiTokens
 import com.craxiom.networksurvey.ui.CqtFloorPlanPanel
 import com.craxiom.networksurvey.ui.main.appbar.AppBarAction
 import com.craxiom.networksurvey.ui.main.appbar.TitleBar
@@ -484,10 +486,9 @@ fun BaiduTowerMapScreen(
                         detail = param
                     }
                 },
-                modifier = Modifier.padding(horizontal = DashboardCardDefaults.margin, vertical = 4.dp),
             )
             FlowRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = DashboardCardDefaults.margin),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = LocalUiTokens.current.screenMargin),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.Center,
                 itemVerticalAlignment = Alignment.CenterVertically,
@@ -726,13 +727,11 @@ private fun MapSignalCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = DashboardCardDefaults.shape,
-        color = DashboardCardDefaults.cardContainerColor(),
-        border = BorderStroke(1.dp, DashboardCardDefaults.outlineVariant()),
-    ) {
-        Column(Modifier.padding(horizontal = 13.dp, vertical = 8.dp)) {
+    val tokens = LocalUiTokens.current
+    val label = MaterialTheme.typography.labelSmall.copy(fontSize = tokens.kpiLabelSize)
+    // Same card as the signal page: margins, radius, padding, border and colour follow the style.
+    StyledCard(modifier, contentPadding = tokens.cardPadding * 0.75f) {
+        Column {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -752,9 +751,9 @@ private fun MapSignalCard(
                     Text(
                         cell?.displayName ?: "当前服务小区",
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = tokens.titleSize),
                     )
-                    Text("$linkStatus · $pointCount 个打点", style = MaterialTheme.typography.labelSmall,
+                    Text("$linkStatus · $pointCount 个打点", style = label,
                         color = colors.onSurfaceVariant)
                 }
             }
@@ -777,12 +776,12 @@ private fun MapSignalCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     val channel = station.earfcn.takeIf { it >= 0 }
-                    if (channel != null) Text("频点 $channel", style = MaterialTheme.typography.labelSmall,
+                    if (channel != null) Text("频点 $channel", style = label,
                         color = colors.onSurfaceVariant)
                     if (station.mcc > 0) Text("PLMN ${station.mcc}/${station.mnc}",
-                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        style = label, color = colors.onSurfaceVariant)
                     if (station.tac > 0) Text("TAC ${station.tac}",
-                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        style = label, color = colors.onSurfaceVariant)
                 }
             }
         }
@@ -792,12 +791,14 @@ private fun MapSignalCard(
 @Composable
 private fun MapSignalValue(label: String, value: String?, modifier: Modifier, progress: Float? = null) {
     val colors = MaterialTheme.colorScheme
+    val tokens = LocalUiTokens.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(value ?: "—", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = tokens.kpiLabelSize),
+            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value ?: "—", style = MaterialTheme.typography.bodySmall.copy(fontSize = tokens.valueSize,
+            fontFeatureSettings = "tnum"), fontWeight = FontWeight.SemiBold)
         if (progress != null) LinearProgressIndicator(
-            progress = { progress }, modifier = Modifier.fillMaxWidth().height(3.dp),
+            progress = { progress }, modifier = Modifier.fillMaxWidth().height(tokens.signalBarHeight),
             color = colors.primary, trackColor = colors.surfaceContainerHighest,
             gapSize = 0.dp, drawStopIndicator = {},
         )

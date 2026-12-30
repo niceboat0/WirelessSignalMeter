@@ -59,6 +59,9 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class ColorPaletteFlowTest {
+    /** Settles the composition of the running test; used when a label has to be scrolled into view. */
+    private var settleCurrent: () -> Unit = {}
+
     @Test
     fun presetAndDisplayModeUpdateTheRunningThemeAndPersist() {
         val context = RuntimeEnvironment.getApplication()
@@ -78,6 +81,7 @@ class ColorPaletteFlowTest {
         val recomposition = CoroutineScope(Dispatchers.Main.immediate + frameClock)
             .launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
         fun settleTheme() = settle(activity, frameClock)
+        settleCurrent = { settleTheme() }
         var primary = Color.Unspecified
         var miuixPrimary = Color.Unspecified
         var background = Color.Unspecified
@@ -277,8 +281,12 @@ class ColorPaletteFlowTest {
         try {
             activity.setContentView(view)
             settle(activity, frameClock)
+            settleCurrent = { settle(activity, frameClock) }
             val label = activity.getString(R.string.liquid_glass)
+            reveal(view) { root(view).hasDisabledLabel(label) }
             assertTrue("Liquid glass must remain visible and disabled", root(view).hasDisabledLabel(label))
+            // The floating bar lives in the preview at the top of the page; scroll back to it.
+            reveal(view) { root(view).actionFor(activity.getString(R.string.home_tools)) != null }
             assertTrue("The floating bar must still render", root(view).actionFor(
                 activity.getString(R.string.home_tools),
             ) != null)
@@ -322,9 +330,28 @@ class ColorPaletteFlowTest {
         (view.getChildAt(0) as RootForTest).semanticsOwner.unmergedRootSemanticsNode
 
     private fun click(view: ComposeView, label: String) {
+        reveal(view) { root(view).actionFor(label) != null }
         val action = checkNotNull(root(view).actionFor(label)) { "No click action for $label" }
         assertTrue(action())
     }
+
+    /**
+     * The appearance page is a lazy list and the interface style previews push the palette and effect
+     * groups below the first screen. Scrolls item by item until [found] holds, or the list ends.
+     */
+    private fun reveal(view: ComposeView, found: () -> Boolean) {
+        var index = 0
+        while (!found()) {
+            val scrollTo = root(view).scrollToIndexAction() ?: return
+            // An index past the last item is refused (or throws); either way the list has ended.
+            if (index > 16 || !runCatching { scrollTo(index++) }.getOrDefault(false)) return
+            settleCurrent()
+        }
+    }
+
+    private fun SemanticsNode.scrollToIndexAction(): ((Int) -> Boolean)? =
+        config.getOrNull(SemanticsActions.ScrollToIndex)?.action
+            ?: children.firstNotNullOfOrNull { it.scrollToIndexAction() }
 
     private fun SemanticsNode.hasSelectedLabel(label: String, parentSelected: Boolean = false): Boolean {
         val selected = config.getOrNull(SemanticsProperties.Selected) ?: parentSelected

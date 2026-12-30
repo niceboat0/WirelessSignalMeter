@@ -89,7 +89,7 @@ internal fun rememberSignalBarColors(protocol: CellularProtocol): List<SignalBar
 
 @Composable
 internal fun ColoredSignalBar(value: Number?, colors: SignalBarColors, modifier: Modifier = Modifier) {
-    Box(modifier.height(5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
+    Box(modifier.height(com.craxiom.networksurvey.ui.theme.LocalUiTokens.current.signalBarHeight).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
         val reading = value?.toDouble()?.takeIf { it.isFinite() }
         if (reading != null) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(colors.fraction(reading)).background(colors.color(reading), CircleShape))

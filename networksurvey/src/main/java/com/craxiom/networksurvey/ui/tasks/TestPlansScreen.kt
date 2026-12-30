@@ -27,6 +27,9 @@ import com.craxiom.networksurvey.model.*
 import com.craxiom.networksurvey.services.*
 import com.craxiom.networksurvey.ui.common.AppDialog
 import com.craxiom.networksurvey.ui.main.appbar.TitleBar
+import com.craxiom.networksurvey.ui.main.appbar.AppBarAction
+import com.craxiom.networksurvey.ui.rootdiag.CompactSignalLine
+import com.craxiom.networksurvey.ui.rootdiag.rememberCompactServingSignal
 import androidx.compose.ui.res.stringResource
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.ui.rootdiag.RecordingOverlayPolicy
@@ -109,11 +112,35 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
         }
     }
 
+    val compactSignal = rememberCompactServingSignal()
+    fun openStart() {
+        selectedPlanIds = plans.take(1).map { it.id }.toSet()
+        recordingOnly = plans.isEmpty()
+        val first = plans.firstOrNull()
+        startName = first?.name ?: "采集 ${DateFormat.format("MM-dd HH:mm:ss", System.currentTimeMillis())}"
+        startLoops = first?.loops?.toString() ?: "1"
+        startInterval = first?.steps?.firstOrNull()?.intervalSeconds?.toString() ?: "5"
+        startRecording = TaskRecordingFormat.startDefault(first?.recording,
+            TaskRecordingFormat.diagAvailable(runCatching {
+                RootDiagViewModelStore.get(context as android.app.Application).signal.value.status
+            }.getOrNull()))
+        startLocation = first?.locationMode ?: SurveyLocationMode.DT
+        startCsv = first?.let { SignalCsvConfig(it.csvFields, it.csvIntervalMs) }
+            ?: RootDiagPrefs.signalCsvConfig(context)
+        starting = true
+    }
+
     val colors = MaterialTheme.colorScheme
     Scaffold(
         containerColor = colors.background,
         contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = { TitleBar("测试任务", compact = true, onBackClick = onBack) },
+        topBar = {
+            TitleBar("测试任务",
+                appBarActions = if (loaded && !execution.busy) {
+                    listOf(AppBarAction(R.drawable.ic_play_arrow, R.string.test_plan_start, ::openStart))
+                } else null,
+                compact = true, onBackClick = onBack)
+        },
     ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
@@ -124,6 +151,7 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                     Text(execution.planName, style = MaterialTheme.typography.titleMedium)
                     Text(if (execution.busy) execution.phase.label else
                         execution.recordingOutcome?.label ?: execution.outcome?.label.orEmpty())
+                    compactSignal?.let { CompactSignalLine(it) }
                     if (execution.total > 0) Text("${execution.ordinal} / ${execution.total} · ${execution.stepTitle}",
                         color = colors.onSurfaceVariant)
                     if (execution.phase == TestExecutionPhase.Waiting) Text("${execution.waitSeconds} 秒")
@@ -137,35 +165,6 @@ internal fun TestPlansScreen(onBack: () -> Unit, onOpenTaskMap: (SurveyLocationM
                         ) { Icon(Icons.Rounded.Stop, null); Spacer(Modifier.width(6.dp)); Text("停止测试") }
                     }
                     if (execution.detail.isNotBlank()) Text(execution.detail, color = colors.error)
-                }
-            }
-            item("start") {
-                PlanCard {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("开始测试", style = MaterialTheme.typography.titleMedium)
-                        }
-                        Button(enabled = loaded && !execution.busy, onClick = {
-                            selectedPlanIds = plans.take(1).map { it.id }.toSet()
-                            recordingOnly = plans.isEmpty()
-                            val first = plans.firstOrNull()
-                            startName = first?.name ?: "采集 ${DateFormat.format("MM-dd HH:mm:ss", System.currentTimeMillis())}"
-                            startLoops = first?.loops?.toString() ?: "1"
-                            startInterval = first?.steps?.firstOrNull()?.intervalSeconds?.toString() ?: "5"
-                            startRecording = TaskRecordingFormat.startDefault(first?.recording,
-                                TaskRecordingFormat.diagAvailable(runCatching {
-                                    RootDiagViewModelStore.get(context as android.app.Application).signal.value.status
-                                }.getOrNull()))
-                            startLocation = first?.locationMode ?: SurveyLocationMode.DT
-                            startCsv = first?.let { SignalCsvConfig(it.csvFields, it.csvIntervalMs) }
-                                ?: RootDiagPrefs.signalCsvConfig(context)
-                            starting = true
-                        }) {
-                            Icon(Icons.Rounded.PlayArrow, null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("开始测试")
-                        }
-                    }
                 }
             }
             item("new") {

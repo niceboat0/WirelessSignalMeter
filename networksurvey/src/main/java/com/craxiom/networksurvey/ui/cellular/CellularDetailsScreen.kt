@@ -79,8 +79,11 @@ import com.craxiom.networksurvey.ui.rootdiag.SimSelection
 import com.craxiom.networksurvey.ui.rootdiag.bandwidthMhzText
 import com.craxiom.networksurvey.ui.rootdiag.servingCellIdFields
 import com.craxiom.networksurvey.ui.rootdiag.signalDisplayValue
-import com.craxiom.networksurvey.ui.theme.InterfaceStyle
+import com.craxiom.networksurvey.ui.common.StyledCard
+import com.craxiom.networksurvey.ui.common.StyledDivider
 import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
+import com.craxiom.networksurvey.ui.theme.LocalUiTokens
+import com.craxiom.networksurvey.ui.theme.SignalSection
 import com.craxiom.networksurvey.util.ColorUtils
 import com.craxiom.networksurvey.util.CellularUtils.UplinkReference
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
@@ -156,6 +159,8 @@ fun CellularDetailsScreen(
     val spectrum = reported?.takeIf { !airplaneMode && it.cell.rat == protocol.name }?.let {
         viewModel.servingSpectrum.display(it.cell, SimSelection.target.value.epoch, null, it.raw)
     }
+    val band = spectrum?.androidBand(protocol == CellularProtocol.NR).orEmpty()
+    val bandwidth = spectrum?.let { bandwidthMhzText(it.widths) }.orEmpty()
     val ta by viewModel.getTa().observeAsState("")
     val cqi by viewModel.getCqi().observeAsState("")
 
@@ -189,11 +194,11 @@ fun CellularDetailsScreen(
     val matchedCell = cellMatch?.takeIf { it.key() == matchKey }?.parameter()
     val fields = cellIdentityFields(
         protocol, registeredPlmn, cellPlmns, areaCode, cellId, channelNumber, frequency,
-        spectrum?.androidBand(protocol == CellularProtocol.NR).orEmpty(), pci,
-        spectrum?.let { bandwidthMhzText(it.widths) }.orEmpty(), ta, cqi, matchedCell, uplink,
+        band, pci, bandwidth, ta, cqi, matchedCell, uplink,
     )
     val primaryFields = remember(fields.primary) { fields.primary }
     val secondaryFields = remember(fields.secondary) { fields.secondary }
+    val tokens = LocalUiTokens.current
     val navigationInset = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
     val bottomClearance = if (ThemePref.isFloatingNavigationEnabled(context)) {
         FloatingNavigationClearance + navigationInset
@@ -207,264 +212,147 @@ fun CellularDetailsScreen(
         if (airplaneMode) item("airplane", contentType = "warning") {
             WarningCard(text = "已开启飞行模式，无法获取蜂窝网络信息")
         }
-        item("network", contentType = "network") { ServingNetworkCard(viewModel) }
+        item("network", contentType = "network") {
+            AndroidServingSummary(viewModel, protocol, band, bandwidth, pci, channelNumber, frequency,
+                cellId, areaCode, airplaneMode)
+        }
         if (!isLive) return@LazyColumn
-        if (protocol != CellularProtocol.NR || nrCarriers.count { !it.lastObservation() } < 2) {
-            item("metrics", contentType = "metrics") {
-                ServingSignalMetrics(protocol, signalOne, signalTwo, signalThree)
+        item("kpi", contentType = "kpi") {
+            val kpis = remember(protocol, signalOne, signalTwo, signalThree, ta, cqi) {
+                androidKpis(protocol, signalOne, signalTwo, signalThree, ta, cqi)
+            }
+            KpiBlock(protocol, kpis)
+        }
+        if (!tokens.isHidden(SignalSection.CARRIERS)) {
+            if ((protocol == CellularProtocol.NR || protocol == CellularProtocol.LTE) && nrCarriers.size >= 2) {
+                item("nr-carriers", contentType = "carriers") { NrCarrierSection(nrCarriers, fromDiag = false) }
+            }
+            nrSecondary?.takeIf { protocol == CellularProtocol.LTE && !it.idle() &&
+                nrCarriers.count { carrier -> !carrier.lastObservation() } < 2 }?.let { secondary ->
+                item("nr-secondary", contentType = "secondary") {
+                    NrSecondaryCard(secondary, nrLastSeen, onNrInfoClick)
+                }
             }
         }
-        if ((protocol == CellularProtocol.NR || protocol == CellularProtocol.LTE) && nrCarriers.size >= 2) {
-            item("nr-carriers", contentType = "carriers") { NrCarrierSection(nrCarriers, fromDiag = false) }
+        if (!tokens.isHidden(SignalSection.SERVING_PARAMETERS)) item("identity", contentType = "parameters") {
+            SignalParameterCard(stringResource(R.string.serving_cell_parameters), primaryFields,
+                SignalSection.SERVING_PARAMETERS,
+                listOfNotNull(registeredPlmn.takeIf(String::isNotBlank)?.let { "PLMN $it" },
+                    cellId?.takeIf { it > 0 }?.let { "CI $it" }).joinToString(" · "))
         }
-        nrSecondary?.takeIf { protocol == CellularProtocol.LTE && !it.idle() &&
-            nrCarriers.count { carrier -> !carrier.lastObservation() } < 2 }?.let { secondary ->
-            item("nr-secondary", contentType = "secondary") {
-                NrSecondaryCard(secondary, nrLastSeen, onNrInfoClick)
+        if (!tokens.isHidden(SignalSection.NEIGHBORS)) {
+            if (protocol == CellularProtocol.NR || protocol == CellularProtocol.LTE) {
+                item("neighbors", contentType = "neighbors") {
+                    NeighborMeasurements(protocol.name, null, emptyList(), viewModel, isSignalTab = false)
+                }
+            }
+            val umtsN = umtsNeighbors
+            if (protocol == CellularProtocol.UMTS && !umtsN.isNullOrEmpty()) item("umts-neighbors", contentType = "neighbors") {
+                NeighborSectionCard(title = "UMTS 邻区", neighbors = umtsN.map {
+                    "UARFCN ${it.uarfcn}  ·  PSC ${it.psc}  ·  RSCP ${it.rscp} dBm"
+                })
+            }
+            val gsmN = gsmNeighbors
+            if (protocol == CellularProtocol.GSM && !gsmN.isNullOrEmpty()) item("gsm-neighbors", contentType = "neighbors") {
+                NeighborSectionCard(title = "GSM 邻区", neighbors = gsmN.map {
+                    "ARFCN ${it.arfcn}  ·  BSIC ${it.bsic}  ·  RSSI ${it.rssi} dBm"
+                })
             }
         }
-        item("identity", contentType = "parameters") {
-            SignalParameterCard(stringResource(R.string.serving_cell_parameters), primaryFields)
+        if (!tokens.isHidden(SignalSection.DETAILS_RADIO)) item("details", contentType = "parameters") {
+            SignalParameterCard(stringResource(R.string.diag_cell_details), secondaryFields,
+                SignalSection.DETAILS_RADIO, listOfNotNull(ta.takeIf(String::isNotBlank)?.let { "TA $it" },
+                    cqi.takeIf(String::isNotBlank)?.let { "CQI $it" }).joinToString(" · "))
         }
-        if (protocol == CellularProtocol.NR || protocol == CellularProtocol.LTE) {
-            item("neighbors", contentType = "neighbors") {
-                NeighborMeasurements(protocol.name, null, emptyList(), viewModel, isSignalTab = false)
-            }
+        if (!tokens.isHidden(SignalSection.TREND)) item("trend", contentType = "trend") {
+            CellularChartComponent(viewModel = chartViewModel)
         }
-        val umtsN = umtsNeighbors
-        if (protocol == CellularProtocol.UMTS && !umtsN.isNullOrEmpty()) item("umts-neighbors", contentType = "neighbors") {
-            NeighborSectionCard(title = "UMTS 邻区", neighbors = umtsN.map {
-                "UARFCN ${it.uarfcn}  ·  PSC ${it.psc}  ·  RSCP ${it.rscp} dBm"
-            })
-        }
-        val gsmN = gsmNeighbors
-        if (protocol == CellularProtocol.GSM && !gsmN.isNullOrEmpty()) item("gsm-neighbors", contentType = "neighbors") {
-            NeighborSectionCard(title = "GSM 邻区", neighbors = gsmN.map {
-                "ARFCN ${it.arfcn}  ·  BSIC ${it.bsic}  ·  RSSI ${it.rssi} dBm"
-            })
-        }
-        item("trend", contentType = "trend") { CellularChartComponent(viewModel = chartViewModel) }
-        item("details", contentType = "parameters") {
-            SignalParameterCard(stringResource(R.string.diag_cell_details), secondaryFields)
-        }
+        if (tokens.hiddenSections.isNotEmpty()) item("hidden-hint", contentType = "hint") { HiddenSectionsHint() }
     }
+}
+
+/** Headline readings from Android telephony; DIAG-only values (rank, MCS, BLER) stay "-". */
+internal fun androidKpis(
+    protocol: CellularProtocol, signalOne: Number?, signalTwo: Number?, signalThree: Number?, ta: String, cqi: String,
+): List<Kpi> = when (protocol) {
+    CellularProtocol.LTE, CellularProtocol.NR -> {
+        val nr = protocol == CellularProtocol.NR
+        listOf(
+            Kpi.of(if (nr) "SS-RSRP" else "RSRP", "dBm", signalOne, 0),
+            Kpi.of(if (nr) "SS-RSRQ" else "RSRQ", "dB", signalTwo, 1),
+            Kpi.of(if (nr) "SS-SINR" else "SINR", "dB", signalThree, 2),
+            Kpi.of("TA", "", ta.trim().toIntOrNull()),
+            Kpi.of("CQI", "", cqi.trim().toIntOrNull()),
+            Kpi("Rank", "", SIGNAL_UNAVAILABLE),
+            Kpi("DL MCS", "", SIGNAL_UNAVAILABLE),
+            Kpi("BLER", "", SIGNAL_UNAVAILABLE),
+        )
+    }
+    CellularProtocol.UMTS -> listOf(
+        Kpi.of("RSSI", "dBm", signalOne, 0),
+        Kpi.of("RSCP", "dBm", signalTwo?.takeUnless { it.toInt() == -120 || it.toInt() == -24 }),
+    )
+    CellularProtocol.GSM -> listOf(Kpi.of("RSSI", "dBm", signalOne, 0), Kpi.of("TA", "", ta.trim().toIntOrNull()))
+    else -> emptyList()
+}
+
+@Composable
+private fun AndroidServingSummary(
+    viewModel: CellularViewModel,
+    protocol: CellularProtocol,
+    band: String,
+    bandwidth: String,
+    pci: String,
+    channel: String,
+    frequency: String,
+    cellId: Long?,
+    areaCode: String,
+    airplaneMode: Boolean,
+) {
+    val carrier by viewModel.carrier.observeAsState("")
+    val registeredPlmn by viewModel.registeredPlmn.observeAsState()
+    val carrierAggregation by viewModel.carrierAggregation.observeAsState()
+    val matchedCell = viewModel.servingCellMatch.observeAsState().value?.parameter()
+    val cellName = matchedCell?.let { it.cellName.orEmpty().ifBlank { it.siteName.orEmpty() } }.orEmpty()
+    val hasLteOrNr = protocol == CellularProtocol.LTE || protocol == CellularProtocol.NR
+    val ids = servingCellIdFields(protocol, cellId).map { it.value }
+    val site = ids.takeIf { it.size == 2 && it.none { value -> value == SIGNAL_UNAVAILABLE } }?.joinToString("-")
+    val first = if (protocol == CellularProtocol.NONE) emptyList() else listOfNotNull(
+        SummaryItem(null, protocol.name),
+        band.takeIf { hasLteOrNr && it.isNotBlank() }
+            ?.let { SummaryItem(null, it) },
+        bandwidth.takeIf { hasLteOrNr && it.isNotBlank() }?.let { SummaryItem(null, it) },
+    )
+    val second = if (protocol == CellularProtocol.NONE) emptyList() else listOfNotNull(
+        pci.substringBefore(' ').takeIf(String::isNotBlank)?.let {
+            SummaryItem(when (protocol) { CellularProtocol.GSM -> "BSIC"; CellularProtocol.UMTS -> "PSC"; else -> "PCI" }, it)
+        },
+        channel.takeIf(String::isNotBlank)?.let {
+            SummaryItem(when (protocol) {
+                CellularProtocol.GSM -> "ARFCN"; CellularProtocol.UMTS -> "UARFCN"
+                CellularProtocol.NR -> "ARFCN"; else -> "EARFCN"
+            }, it)
+        },
+        frequency.takeIf { hasLteOrNr && it.isNotBlank() }?.let { SummaryItem(null, it) },
+        site?.let { SummaryItem(if (protocol == CellularProtocol.NR) "gNB" else if (protocol == CellularProtocol.LTE) "eNB" else null, it) },
+        areaCode.takeIf(String::isNotBlank)?.let {
+            SummaryItem(if (protocol == CellularProtocol.UMTS || protocol == CellularProtocol.GSM) "LAC" else "TAC", it)
+        },
+    )
+    SignalSummaryStrip(
+        operator = carrier.ifBlank { registeredPlmn.orEmpty() },
+        first = first,
+        second = second,
+        note = listOfNotNull(cellName.takeIf(String::isNotBlank),
+            carrierAggregation?.summary?.takeIf(String::isNotBlank)).joinToString(" · "),
+        status = if (protocol == CellularProtocol.NONE && !airplaneMode) stringResource(R.string.waiting_for_cellular_data)
+            else null,
+    )
 }
 
 @Composable
 internal fun SignalSectionCard(contentPadding: Dp? = null, content: @Composable () -> Unit) {
-    val style = LocalInterfaceStyle.current
-    val colors = MaterialTheme.colorScheme
-    val background = when {
-        colors.surfaceContainerLow == Color.Black -> colors.surfaceBright
-        style == InterfaceStyle.MINIMAL -> colors.surface
-        else -> colors.surfaceContainerLow
-    }
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(
-            horizontal = DashboardCardDefaults.margin,
-            vertical = style.sectionSpacing / 2f,
-        ),
-        cornerRadius = style.cardRadius,
-        insideMargin = PaddingValues(contentPadding ?: style.cardPadding),
-        colors = CardDefaults.defaultColors(color = background, contentColor = colors.onSurface),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(if (style == InterfaceStyle.COMPACT) 4.dp else 8.dp)) {
-            content()
-        }
-    }
-}
-
-@Composable
-internal fun ServingNetworkCard(viewModel: CellularViewModel) {
-    val carrier by viewModel.carrier.observeAsState("")
-    val registeredPlmn by viewModel.registeredPlmn.observeAsState()
-    val heroText by viewModel.heroText.observeAsState("")
-    val carrierAggregation by viewModel.carrierAggregation.observeAsState()
-    val matchedCell = viewModel.servingCellMatch.observeAsState().value?.parameter()
-    val protocol by viewModel.servingCellProtocol.observeAsState(CellularProtocol.NONE)
-    val airplaneMode by viewModel.airplaneModeActive.observeAsState(false)
-    val cellName = matchedCell?.let { it.cellName.orEmpty().ifBlank { it.siteName.orEmpty() } }.orEmpty()
-
-    val operator = carrier.ifBlank { registeredPlmn.orEmpty() }
-    val colors = MiuixTheme.colorScheme
-    val carrierIcon = when {
-        operator.contains("电信") || operator.contains("Telecom", ignoreCase = true) -> R.drawable.ic_carrier_telecom
-        operator.contains("移动") || operator.contains("China Mobile", ignoreCase = true) -> R.drawable.ic_carrier_mobile
-        operator.contains("联通") || operator.contains("Unicom", ignoreCase = true) -> R.drawable.ic_carrier_unicom
-        operator.contains("广电") || operator.contains("CBN", ignoreCase = true) -> R.drawable.ic_carrier_broadcast
-        else -> null
-    }
-
-    SignalSectionCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(colors.tertiaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (carrierIcon != null) {
-                    Icon(painterResource(carrierIcon), null, Modifier.size(25.dp), tint = colors.primary)
-                } else {
-                    Icon(Icons.Rounded.SignalCellularAlt, null, Modifier.size(25.dp), tint = colors.primary)
-                }
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                MiuixText(
-                    text = operator.ifBlank { stringResource(R.string.cellular_title) },
-                    modifier = Modifier.semantics { heading() },
-                    style = MiuixTheme.textStyles.title3,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (heroText.isNotBlank()) {
-                    MiuixText(heroText, style = MiuixTheme.textStyles.body2, color = colors.primary)
-                } else if (protocol == CellularProtocol.NONE && !airplaneMode) {
-                    MiuixText(
-                        stringResource(R.string.waiting_for_cellular_data),
-                        style = MiuixTheme.textStyles.body2,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-                }
-            }
-        }
-
-        if (cellName.isNotBlank()) {
-            MiuixText(cellName, style = MiuixTheme.textStyles.body2, color = colors.onSurfaceSecondary)
-        }
-        carrierAggregation?.let {
-            NetworkStatusPills(it.chipLabels.filter(String::isNotBlank).distinct())
-            if (it.summary.isNotBlank()) {
-                MiuixText(it.summary, style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun NetworkStatusPills(pills: List<String>) {
-    val colors = MaterialTheme.colorScheme
-    if (pills.isNotEmpty()) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            pills.forEach { label ->
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surfaceContainerHigh,
-                    contentColor = colors.onSurfaceVariant,
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-private data class SignalMetric(
-    val label: String,
-    val value: Number?,
-    val minValue: Int,
-    val maxNormalizedValue: Int,
-    val unit: String,
-) {
-    val readingText: String get() =
-        value?.let { if (it is Double) String.format(Locale.ROOT, "%.1f", it) else it.toString() }
-            ?: SIGNAL_UNAVAILABLE
-}
-
-@Composable
-internal fun ServingSignalMetrics(
-    protocol: CellularProtocol,
-    signalOne: Number?,
-    signalTwo: Number?,
-    signalThree: Number?,
-) {
-    val oneLabel = when (protocol) {
-        CellularProtocol.GSM, CellularProtocol.UMTS -> "RSSI"
-        CellularProtocol.LTE -> "RSRP"
-        CellularProtocol.NR -> "SS-RSRP"
-        else -> stringResource(R.string.serving_signal_strength)
-    }
-    val twoLabel = when (protocol) {
-        CellularProtocol.UMTS -> "RSCP"
-        CellularProtocol.LTE -> "RSRQ"
-        CellularProtocol.NR -> "SS-RSRQ"
-        else -> null
-    }
-    val threeLabel = when (protocol) {
-        CellularProtocol.LTE -> "SINR"
-        CellularProtocol.NR -> "SS-SINR"
-        else -> null
-    }
-    val two = signalTwo?.takeUnless { protocol == CellularProtocol.UMTS && (it.toInt() == -120 || it.toInt() == -24) }
-    val twoUnit = if (protocol == CellularProtocol.UMTS) "dBm" else "dB"
-    val metrics = listOfNotNull(
-        SignalMetric(oneLabel, signalOne, protocol.getMinSignalOne(), protocol.getMaxNormalizedSignalOne(), "dBm"),
-        twoLabel?.let { SignalMetric(it, two, protocol.getMinSignalTwo(), protocol.getMaxNormalizedSignalTwo(), twoUnit) },
-        threeLabel?.let {
-            SignalMetric(it, signalThree, protocol.getMinSignalThree(), protocol.getMaxNormalizedSignalThree(), "dB")
-        },
-    )
-    val barColors = rememberSignalBarColors(protocol)
-    val style = LocalInterfaceStyle.current
-
-    SignalSectionCard {
-        Text(
-            text = stringResource(R.string.serving_signal_strength),
-            style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.sp),
-            modifier = Modifier.semantics { heading() },
-        )
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val columns = style == InterfaceStyle.CLASSIC && metrics.size > 1 &&
-                maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.15f
-            if (columns) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    metrics.forEachIndexed { index, metric ->
-                        SignalMetricReading(
-                            label = metric.label,
-                            reading = metric.readingText,
-                            unit = metric.unit,
-                            available = metric.value != null,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            val palette = barColors.getOrNull(index)
-                            if (palette != null) ColoredSignalBar(metric.value, palette, Modifier.fillMaxWidth())
-                            else MetricProgress(metric.value?.toInt(), metric.minValue, metric.maxNormalizedValue,
-                                Modifier.fillMaxWidth())
-                        }
-                    }
-                }
-            } else {
-                Column(Modifier.fillMaxWidth()) {
-                    metrics.forEachIndexed { index, metric ->
-                        SignalMetricReading(
-                            label = metric.label,
-                            reading = metric.readingText,
-                            unit = metric.unit,
-                            available = metric.value != null,
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontal = true,
-                        ) {
-                            val palette = barColors.getOrNull(index)
-                            if (palette != null) ColoredSignalBar(metric.value, palette, Modifier.fillMaxWidth())
-                            else MetricProgress(metric.value?.toInt(), metric.minValue, metric.maxNormalizedValue,
-                                Modifier.fillMaxWidth())
-                        }
-                    }
-                }
-            }
-        }
-    }
+    StyledCard(contentPadding = contentPadding, content = content)
 }
 
 @Composable
@@ -477,20 +365,20 @@ internal fun SignalMetricReading(
     horizontal: Boolean = false,
     bar: @Composable () -> Unit,
 ) {
-    val style = LocalInterfaceStyle.current
+    val tokens = LocalUiTokens.current
     val colors = MaterialTheme.colorScheme
-    val compact = style == InterfaceStyle.COMPACT
+    val compact = tokens.rowPadding <= 3.dp
     val readingColor = if (available) colors.onSurface else colors.onSurfaceVariant
     val readingWithUnit = if (available) "$reading $unit" else reading
     if (!horizontal) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
-                color = colors.onSurfaceVariant)
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = tokens.kpiLabelSize,
+                letterSpacing = 0.sp), color = colors.onSurfaceVariant)
             Text(
                 readingWithUnit,
                 style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 15.sp,
-                    lineHeight = 19.sp,
+                    fontSize = tokens.kpiValueSize,
+                    lineHeight = tokens.kpiValueSize * 1.27f,
                     fontFeatureSettings = "tnum",
                     letterSpacing = 0.sp,
                 ),
@@ -504,7 +392,7 @@ internal fun SignalMetricReading(
         }
     } else {
         Column(
-            modifier.padding(vertical = style.parameterRowPadding),
+            modifier.padding(vertical = tokens.rowPadding),
             verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -523,7 +411,6 @@ internal fun SignalMetricReading(
                             fontFeatureSettings = "tnum",
                             letterSpacing = 0.sp,
                         ),
-                    fontFamily = if (compact) FontFamily.Monospace else null,
                     fontWeight = FontWeight.SemiBold,
                     color = readingColor,
                     textAlign = TextAlign.End,
@@ -782,25 +669,18 @@ private fun NrSecondaryCard(
 
 @Composable
 internal fun NeighborSectionCard(title: String, neighbors: List<String>) {
-    val style = LocalInterfaceStyle.current
+    val tokens = LocalUiTokens.current
     SignalSectionCard {
         Text(title, style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.sp),
             modifier = Modifier.semantics { heading() })
         Column(Modifier.fillMaxWidth()) {
             neighbors.forEachIndexed { index, line ->
-                if (index > 0) {
-                    androidx.compose.material3.HorizontalDivider(
-                        modifier = Modifier.fillMaxWidth(),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                    )
-                }
+                if (index > 0) StyledDivider()
                 Text(
                     text = line,
-                    style = MaterialTheme.typography.bodyMedium.copy(letterSpacing = 0.sp),
-                    fontFamily = if (style == InterfaceStyle.COMPACT) FontFamily.Monospace else null,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum", letterSpacing = 0.sp),
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = style.parameterRowPadding),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = tokens.rowPadding),
                 )
             }
         }
