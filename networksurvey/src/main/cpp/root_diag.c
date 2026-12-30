@@ -4516,6 +4516,23 @@ static const struct b825_l B825_L[] = {
     { 0x30008, 72, 536, 544, 552, 26, 1, 1 }, { 0x30009, 72, 536, 544, 552, 26, 1, 1 }, { 0x3000a, 72, 536, 544, 552, 29, 1, 1 },
 };
 enum { B825_MAX_CELLS = 16, B825_KEY_BYTES = 128 + B825_MAX_CELLS * 128 };
+/* A row is plausible when its identity, band and width are in range, its CC index is unique, and a band the
+   SSB NR-ARFCN alone decides (nr_band_guess) agrees with the reported band. Same-band CCs (n41 + n41) are fine. */
+static int b825_rows_plausible(const uint8_t *rows, int nc, const struct b825_l *L) {
+    uint32_t seen = 0;
+    for (int i = 0; i < nc; i++) {
+        const uint8_t *c = rows + i * L->cell_bytes;
+        int cc = c[0], pci = rd16(c + 1), band = rd16(c + 15), bwc = c[18];
+        long dl = rd32(c + 3), ssb = rd32(c + 11);
+        if (cc >= B825_MAX_CELLS || (seen & (1U << cc)) || pci > 1007) return 0;
+        if (ssb <= 0 || ssb > 3279165 || dl <= 0 || dl > 3279165) return 0;
+        if (band < 1 || band > 1024 || (L->bw35 ? bwc >= 17 : bwc >= 15)) return 0;
+        int guessed = nr_band_guess(ssb);
+        if (guessed && guessed != band) return 0;
+        seen |= 1U << cc;
+    }
+    return 1;
+}
 static char g_b825_last_by_sim[DIAG_SIM_STATES][B825_KEY_BYTES];
 static int64_t g_b825_emitted_by_sim[DIAG_SIM_STATES];
 #define g_b825_last (g_b825_last_by_sim[g_cur_sim])
@@ -4538,10 +4555,16 @@ static void parse_nr_b825(const uint8_t *b, int n) {
     static const int bw_a[] = { 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100, 200, 400 };              /* 3.0-3.2 */
     static const int bw_b[] = { 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 200, 400 };      /* 3.3+   */
     int state = b[12];
+    /* v3.8 matched run3/run4 hex. v3.6 (SM8650, #130) matched an independent anchor set: one 1-cell sample
+       decoded to PCI 18 / SSB 504990 / n41 / 100 MHz / 30 kHz / DL centre 513000, which agrees with that cell's
+       B97F layer, MIB (scs 30) and SIB1 (273 RB at 30 kHz, offsetToPointA 30 -> centre 513000). The multi-cell
+       stride (25 B, shared with v3.5) is not yet confirmed by a raw CA frame, so every v3.6 row must also pass
+       b825_row_plausible(); one implausible row keeps the whole packet tentative. */
+    int trusted = ver == 0x30008 || (ver == 0x30006 && nc > 0 && b825_rows_plausible(b + pos, nc, L));
     struct jb j; jb_init(&j, "nr_cfg");
     const int key_at = j.n;
     jb_add(&j, ",\"src\":\"B825\",\"ver\":\"%d.%d\",\"tentative\":%d,\"state\":\"%s\",\"ncells\":%d",
-           rel_maj, rel_min, ver == 0x30008 ? 0 : 1, state == 2 ? "connected" : state == 4 ? "idle" : "?", nc);
+           rel_maj, rel_min, trusted ? 0 : 1, state == 2 ? "connected" : state == 4 ? "idle" : "?", nc);
     if (nc > 0) jb_add(&j, ",\"pci\":%u,\"ssb_arfcn\":%lu", (unsigned)rd16(b + pos + 1), (unsigned long)rd32(b + pos + 11));
     if (ver == 0x30008 && nc > 0) jb_i(&j, "nrb", b[18]);
     jb_add(&j, ",\"cells\":[");
@@ -4567,7 +4590,9 @@ static void parse_nr_b825(const uint8_t *b, int n) {
 static void parse_nr_b9a7(const uint8_t *b, int n) {
     enum { HEADER = 24, STRIDE = 24, MAX_CC = 16 };
     static const struct { uint32_t version; int count_at; } layouts[] = {
-        { 0x20003, 5 }, { 0x20004, 9 }, { 0x30000, 9 }, { 0x30002, 9 },
+        /* 3.1 (SM8650, #130): 144 B = 5 slots, b[8] = slots, b[9] = active count; real rows decode to
+           CC0 PCI 28 / 152650 / n28 and CC1 PCI 412 / 524910 / n41, matching B97F and SIB1 of those cells. */
+        { 0x20003, 5 }, { 0x20004, 9 }, { 0x30000, 9 }, { 0x30001, 9 }, { 0x30002, 9 },
     };
     uint32_t ver = n >= 4 ? rd32(b) : 0;
     int count_at = -1;

@@ -167,7 +167,7 @@ $retry = [NrConfigTest]::Feed(16, 1, 0, 11200) | ConvertFrom-Json
 if ($retry.cells.Count -ne 16) { throw 'Identical configuration did not refresh after dedup window' }
 Write-Output 'PASS B825: 4/16 CC, full-record dedup, tail changes, refresh, truncated and oversized inputs'
 
-foreach ($version in 0x20003,0x20004,0x30000,0x30002) {
+foreach ($version in 0x20003,0x20004,0x30000,0x30001,0x30002) {
     $ca = [NrConfigTest]::Ca($version, 3, 0, 0) | ConvertFrom-Json
     if ($ca.ver -ne ('{0}.{1}' -f ($version -shr 16), ($version -band 0xffff)) -or
         $ca.src -ne 'B9A7' -or $ca.cc.Count -ne 3 -or $ca.cc[0].dl -ne 3 -or
@@ -184,16 +184,16 @@ if (([NrConfigTest]::Ca(0x30002, 0, 0, 0) | ConvertFrom-Json).cc.Count -ne 0 -or
 foreach ($lengthDelta in -95,-49,-24,-1,1) {
     if ([NrConfigTest]::Ca(0x30002, 3, $lengthDelta, 0)) { throw 'Bad B9A7 length accepted' }
 }
-if ([NrConfigTest]::Ca(0x30001, 3, 0, 0) -or [NrConfigTest]::Ca(0x30002, 17, 0, 0) -or
+if ([NrConfigTest]::Ca(0x30003, 3, 0, 0) -or [NrConfigTest]::Ca(0x30002, 17, 0, 0) -or
     [NrConfigTest]::Ca(0x30002, 17, -24, 0)) {
     throw 'Unsupported B9A7 version or count accepted'
 }
 foreach ($fault in 1..5) {
     if ([NrConfigTest]::Ca(0x30002, 3, 0, $fault)) { throw "Malformed B9A7 carrier accepted: $fault" }
 }
-Write-Output 'PASS B9A7: versions 2.3/2.4/3.0/3.2, DL/UL fields, SUL placeholder, malformed record rejection'
+Write-Output 'PASS B9A7: versions 2.3/2.4/3.0/3.1/3.2, DL/UL fields, SUL placeholder, malformed record rejection'
 
-foreach ($version in 0x20003,0x20004,0x30000,0x30002) {
+foreach ($version in 0x20003,0x20004,0x30000,0x30001,0x30002) {
     foreach ($fault in 6,7) {
         $variant = [NrConfigTest]::Ca($version, 3, 0, $fault) | ConvertFrom-Json
         if ($variant.cc.Count -ne 3 -or $variant.cc[1].pci -ne 101 -or $variant.cc[1].dl -ne 2) {

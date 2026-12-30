@@ -26,6 +26,7 @@ static void layout_variant(uint16_t code, uint32_t ver, int blen, int records) {
 
 static int g_cur_sim, g_sim_tags, g_in_rec;
 #include "../../main/cpp/diag_queue.h"
+#include "../../main/cpp/nr_band_guess.h"
 #include "nr_config_under_test.inc"
 #include "diag_serving_under_test.inc"
 static unsigned long g_sim_pkts[DIAG_SIM_STATES];

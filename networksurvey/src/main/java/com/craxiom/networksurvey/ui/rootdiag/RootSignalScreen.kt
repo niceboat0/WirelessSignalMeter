@@ -309,6 +309,9 @@ private fun RootSignalBody(
             timingAdvance, headlineScheduling)
     }
     val carrierRows = lteCarrierRows(identity, servingData, lteCaScells, lteSecondaries, lteMeasurementRecords)
+    val nrCa = remember(state.nrCarriers, identity) {
+        identity?.takeIf { it.isNr }?.let { nrCaSummary(state.nrCarriers, it.pci, it.arfcn) }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding),
@@ -323,7 +326,7 @@ private fun RootSignalBody(
                 )
             } else {
                 RootServingSummary(androidCells, identity, servingData, records, config, spectrum, radioSim,
-                    nsa = rat == "LTE" && androidNr != null)
+                    nsa = rat == "LTE" && androidNr != null, nrCa = nrCa)
             }
         }
         if (replayMode) records["csv_sample"]?.firstOrNull()?.data?.optJSONObject("values")?.let { values ->
@@ -347,7 +350,8 @@ private fun RootSignalBody(
                 if (broadcast == null) listOfNotNull(identity.plmn.validPlmn())
                 else (0 until broadcast.length()).mapNotNull { broadcast.optString(it).validPlmn() }.distinct()
             }
-            val fields = servingCellFields(identity, servingData, records, config, spectrum, registeredPlmn, cellPlmns)
+            val fields = servingCellFields(identity, servingData, records, config, spectrum, registeredPlmn, cellPlmns,
+                nrCa = nrCa)
             SignalParameterCard(
                 stringResource(R.string.serving_cell_parameters), fields,
                 section = SignalSection.SERVING_PARAMETERS,
@@ -464,6 +468,7 @@ private fun RootServingSummary(
     spectrum: ServingSpectrum?,
     sim: Int,
     nsa: Boolean,
+    nrCa: NrCaSummary? = null,
 ) {
     val carrier by androidCells.carrier.observeAsState("")
     val registeredPlmn by androidCells.registeredPlmn.observeAsState()
@@ -471,7 +476,7 @@ private fun RootServingSummary(
     val cellName = matchedCell?.let { it.cellName.orEmpty().ifBlank { it.siteName.orEmpty() } }
     val (first, second) = if (identity == null || config == null || spectrum == null)
         emptyList<SummaryItem>() to emptyList() else
-        servingSummaryItems(identity, data, records, config, spectrum, sim, nsa)
+        servingSummaryItems(identity, data, records, config, spectrum, sim, nsa, nrCa)
     SignalSummaryStrip(
         operator = carrier.ifBlank { registeredPlmn.orEmpty() },
         first = first,
@@ -1021,6 +1026,7 @@ private fun servingCellFields(
     cellPlmns: List<String> = emptyList(),
     details: Boolean = false,
     sinrChains: List<AntennaSinr>? = null,
+    nrCa: NrCaSummary? = null,
 ): List<DiagField> {
     val (lteCell, lteMib, nrConfig, nrCarrier) = config
     val frequencyBand = spectrum.band
@@ -1028,7 +1034,8 @@ private fun servingCellFields(
         val frequency = if (identity.isNr) data.signalValue("freq_mhz") else
             CellularUtils.downlinkEarfcnToFrequencyMhz(identity.arfcn).takeIf { it >= 0 }
                 ?.let { String.format(Locale.ROOT, "%.1f MHz", it) }.signalDisplayValue()
-        val band = spectrum.bands.joinToString(", ") { if (identity.isNr) "n$it" else "B$it" }.ifEmpty { "—" }
+        // NR CA: every component carrier's band, same-band CCs kept apart (#130).
+        val band = nrCa?.bands ?: spectrum.bands.joinToString(", ") { if (identity.isNr) "n$it" else "B$it" }.ifEmpty { "—" }
         val protocol = if (identity.isNr) CellularProtocol.NR else CellularProtocol.LTE
         return listOf(
             DiagField("PCI", identity.pci.takeIf { it >= 0 }?.toString() ?: "—"),
@@ -1040,7 +1047,8 @@ private fun servingCellFields(
             DiagField("TAC", data.signalValue("tac")),
             DiagField(if (identity.isNr) "NCI" else "ECI", identity.cid.takeIf { it > 0 }?.toString() ?: "—"),
             DiagField(if (identity.isNr) "SSB (MHz)" else stringResource(R.string.diag_frequency_label), frequency),
-            DiagField(stringResource(R.string.diag_bandwidth_label), bandwidthMhzText(spectrum.widths).signalDisplayValue()),
+            DiagField(stringResource(R.string.diag_bandwidth_label),
+                (nrCa?.bandwidthText ?: bandwidthMhzText(spectrum.widths)).signalDisplayValue()),
         )
     }
     val bandwidthMhz = spectrum.widths.firstOrNull()?.toInt()
@@ -1286,8 +1294,9 @@ private fun servingSummaryItems(
     spectrum: ServingSpectrum,
     sim: Int,
     nsa: Boolean,
+    nrCa: NrCaSummary? = null,
 ): Pair<List<SummaryItem>, List<SummaryItem>> {
-    val primary = servingCellFields(identity, data, records, config, spectrum)
+    val primary = servingCellFields(identity, data, records, config, spectrum, nrCa = nrCa)
     fun value(label: String) = primary.firstOrNull { it.label == label }?.value?.signalDisplayValue()
         ?.takeIf { it != SIGNAL_UNAVAILABLE && it != "—" }
     val bandLabel = stringResource(R.string.diag_band)
