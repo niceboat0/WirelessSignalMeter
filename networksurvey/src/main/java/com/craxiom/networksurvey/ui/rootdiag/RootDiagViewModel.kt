@@ -1994,6 +1994,7 @@ class RootDiagViewModel internal constructor(
         val pending = ArrayDeque<DiagRecord>()
         private var lastSignalingFlush = 0L
         private val dciGaps = DciGapTracker()
+        private val signalingQueueDiagnostics = SignalingQueueDiagnostics()
         private var maxSignalingBatch = 0
         private var maxSignalingWaitMs = 0L
         val startupLog = ArrayDeque<String>()
@@ -2133,6 +2134,9 @@ class RootDiagViewModel internal constructor(
             .put("signaling_rows", signalingState.value.size)
             .put("signaling_batch_max", maxSignalingBatch)
             .put("signaling_wait_max_ms", maxSignalingWaitMs)
+            .put("signaling_pending_overflow_count", signalingQueueDiagnostics.pendingOverflowCount)
+            .put("signaling_modem_time_backstep_count", signalingQueueDiagnostics.modemTimeBackstepCount)
+            .put("signaling_modem_time_backstep_max_ms", signalingQueueDiagnostics.modemTimeBackstepMaxMs)
             .put("publish_stages", JSONObject()
                 .put("signal", signalPublishTiming.snapshot())
                 .put("ancillary", ancillaryPublishTiming.snapshot())
@@ -2640,7 +2644,7 @@ class RootDiagViewModel internal constructor(
                         .put("end_basis", transition.endBasis)
                 }
                 recordDiagnostic(json)
-                queueSignaling(pending, DiagRecord(nextId++, now, json))
+                queueSignaling(pending, DiagRecord(nextId++, now, json), signalingQueueDiagnostics)
                 if (task != null) {
                     val title = rule.titleZh + if (transition.phase == "end") " 结束" else " 开始"
                     val detail = listOfNotNull(
@@ -2808,7 +2812,7 @@ class RootDiagViewModel internal constructor(
             )
             overlayImsCall = call ?: overlayImsCall
             publishCapability()
-            if (isStateChange) queueSignaling(pending, DiagRecord(nextId++, now, value))
+            if (isStateChange) queueSignaling(pending, DiagRecord(nextId++, now, value), signalingQueueDiagnostics)
         }
 
         private suspend fun receiveQmdl(value: JSONObject) {
@@ -2958,7 +2962,7 @@ class RootDiagViewModel internal constructor(
                 "nr_neighbor_sinr" -> receiveNrNeighborSinr(record)
                 "rrc" -> if ((rat == "NR" || rat == "LTE") && !record.isEstimated()) receiveRrc(record, rat)
             }
-            if (record.type in signalingTypes) queueSignaling(pending, record)
+            if (record.type in signalingTypes) queueSignaling(pending, record, signalingQueueDiagnostics)
             if (record.type in processObservationTypes) {
                 for (event in processLedger.accept(value, record.id, now)) {
                     if (contextEpoch != value.optLong("subscription_epoch")) break
@@ -2971,7 +2975,7 @@ class RootDiagViewModel internal constructor(
                         .put("timeline_event", true)
                         .put("t", value.optLong("t"))
                     recordDiagnostic(json)
-                    queueSignaling(pending, DiagRecord(nextId++, now, json))
+                    queueSignaling(pending, DiagRecord(nextId++, now, json), signalingQueueDiagnostics)
                     if (task != null) {
                         val linked = "family=${event.family} · phase=${event.phase} · evidence=${event.evidence}" +
                             " · non_claim=${event.nonClaim} · message_ids=${event.messageIds.joinToString(",")}"
@@ -3209,7 +3213,7 @@ class RootDiagViewModel internal constructor(
                         }
                     }
                     if (record.type in signalingTypes) {
-                        queueSignaling(pending, record)
+                        queueSignaling(pending, record, signalingQueueDiagnostics)
                     }
                     if (record.type in processObservationTypes) {
                         for (event in processLedger.accept(value, record.id, now)) {
@@ -3222,7 +3226,7 @@ class RootDiagViewModel internal constructor(
                                 .put("timeline_event", true)
                                 .put("t", value.optLong("t"))
                             recordDiagnostic(json)
-                            queueSignaling(pending, DiagRecord(nextId++, now, json))
+                            queueSignaling(pending, DiagRecord(nextId++, now, json), signalingQueueDiagnostics)
                             if (task != null) {
                                 val linked = "family=${event.family} · phase=${event.phase} · evidence=${event.evidence}" +
                                     " · non_claim=${event.nonClaim} · message_ids=${event.messageIds.joinToString(",")}"
@@ -4126,9 +4130,15 @@ class RootDiagViewModel internal constructor(
         return if (process.waitFor(500, TimeUnit.MILLISECONDS)) "forced" else "unconfirmed"
     }
 
-    private fun queueSignaling(pending: ArrayDeque<DiagRecord>, record: DiagRecord) {
-        if (pending.size == MAX_MESSAGES) pending.removeFirst()
+    private fun queueSignaling(
+        pending: ArrayDeque<DiagRecord>,
+        record: DiagRecord,
+        diagnostics: SignalingQueueDiagnostics,
+    ) {
+        val droppedOldest = pending.size >= MAX_MESSAGES
+        if (droppedOldest) pending.removeFirst()
         pending.addLast(record)
+        diagnostics.enqueued(record, droppedOldest)
     }
 
     private fun DiagRecord.sipIdentity() = SipRecordIdentity(

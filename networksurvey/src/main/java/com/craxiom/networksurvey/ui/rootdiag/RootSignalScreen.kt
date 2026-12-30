@@ -103,8 +103,28 @@ import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/* One 0xB184 secondary carrier: identity plus its per-slot activation state. */
-private data class LteCaSecondary(val pci: Int, val earfcn: Int, val band: Int, val activated: Boolean)
+/* One 0xB184 secondary carrier: identity, bandwidth and its per-slot activation state. */
+internal data class LteCaSecondary(
+    val pci: Int,
+    val earfcn: Int,
+    val band: Int,
+    val bandwidthMhz: Int?,
+    val activated: Boolean,
+)
+
+internal fun lteCaSecondary(cell: JSONObject): LteCaSecondary? {
+    if (cell.optString("role") != "scell") return null
+    val pci = cell.channel("pci") ?: return null
+    val earfcn = cell.channel("earfcn") ?: return null
+    val band = cell.optInt("band", 0).takeIf { it > 0 } ?: CellularUtils.downlinkEarfcnToBand(earfcn)
+    return LteCaSecondary(
+        pci = pci,
+        earfcn = earfcn,
+        band = band,
+        bandwidthMhz = cell.number("bw_mhz")?.toInt()?.takeIf { it > 0 },
+        activated = cell.optInt("state", -1) == 2,
+    )
+}
 
 internal data class ServingIdentity(
     val rat: String,
@@ -240,14 +260,7 @@ private fun RootSignalBody(
                         list.optInt("earfcn", -1) in listOf(-1, id.arfcn)
                 }
                 ?.objects("cells").orEmpty()
-                .mapNotNull { cell ->
-                    if (cell.optString("role") != "scell") return@mapNotNull null
-                    val pci = cell.channel("pci") ?: return@mapNotNull null
-                    val earfcn = cell.channel("earfcn") ?: return@mapNotNull null
-                    LteCaSecondary(pci, earfcn,
-                        cell.optInt("band", 0).takeIf { it > 0 } ?: CellularUtils.downlinkEarfcnToBand(earfcn),
-                        cell.optInt("state", -1) == 2)
-                }
+                .mapNotNull(::lteCaSecondary)
         }.orEmpty()
     }
     fun matchesServing(record: DiagRecord) = identity != null && record.data.optString("rat") == identity.rat &&
@@ -442,7 +455,7 @@ private fun lteCarrierRows(
             serving?.number("rsrp"), serving?.number("rsrq"), serving?.number("sinr"))
         val secondaries = if (b184.isNotEmpty()) b184.mapIndexed { index, cell ->
             val data = reading(cell.pci, cell.earfcn)
-            CarrierRow("SCC${index + 1}", if (cell.band > 0) "B${cell.band}" else "-", null, cell.earfcn, cell.pci,
+            CarrierRow("SCC${index + 1}", if (cell.band > 0) "B${cell.band}" else "-", cell.bandwidthMhz, cell.earfcn, cell.pci,
                 data?.number("rsrp"), data?.number("rsrq"), data?.number("sinr"), inactive = !cell.activated)
         } else b193.mapIndexed { index, cell ->
             val data = reading(cell.pci, cell.earfcn)
