@@ -1053,4 +1053,21 @@
     <string name="diag_export_unmapped">No messages could be matched to a SIM slot.</string>
     <string name="diag_export_both_saved">Exported %1$s. Skipped %2$d unassigned messages.</string>
     <string name="diag_export_partial">Only %1$s saved. Other write failed. Skipped %2$d unassigned messages.</string>
+    <!-- #138 返回时确认退出 -->
+    <string name="exit_confirm_press_again">Press back again to exit</string>
+    <string name="exit_confirm_title">Exit 无线无忧?</string>
+    <string name="exit_confirm_running">These tasks are running. Exit stops all of them; recorded data is kept:</string>
+    <string name="exit_confirm_no_tasks">No tasks are running.</string>
+    <string name="exit_confirm_task_item">• %1$s</string>
+    <string name="exit_confirm_stopping">Stopping tasks and exiting…</string>
+    <string name="exit_confirm_exit">Exit</string>
+    <string name="exit_confirm_background">Run in background</string>
+    <string name="exit_confirm_cancel">Cancel</string>
+    <string name="exit_task_diag">DIAG collection</string>
+    <string name="exit_task_recording">Recording</string>
+    <string name="exit_task_test_plan">Test plan</string>
+    <string name="exit_task_speed_test">Speed test</string>
+    <string name="exit_task_survey_logging">File logging</string>
+    <string name="exit_confirm_setting_title">Confirm exit on back</string>
+    <string name="exit_confirm_setting_summary">Pressing back twice on the home screen asks whether to exit or keep running in the background</string>
 </resources>

@@ -97,6 +97,8 @@ fun HomeScreen(
     sharedViewModel: SharedViewModel,
     rootDiag: RootDiagViewModel,
 ) {
+    // #138: registered before the tab content so sheets, dialogs and sub-pages keep back priority.
+    HomeExitBackHandler(mainNavController, rootDiag)
     val pagerState = rememberPagerState { HomeTab.entries.size }
     val pagerScope = rememberCoroutineScope()
     /* Reading the raw pager state here would re-execute this whole body (and
