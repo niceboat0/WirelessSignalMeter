@@ -22,6 +22,12 @@ internal class NrDeploymentController(
         private set
     var probeResult: QmiLockOutcome? = null
         private set
+    // Only a missing deployment field (or no QMI transport) permits the old RAT path.
+    // Unknown values, bind failures and timeouts must not trigger an NR-only write.
+    val legacyModeAllowed: Boolean get() = probeResult?.let { reply ->
+        !reply.simBindFailed && (reply.verdict == "unavailable" ||
+            (reply.accepted && !reply.output.contains("nr_mode=")))
+    } == true
     private val deploymentPattern = Regex("""(?m)^QMI bands nr_mode=(?:both|sa|nsa)\(([012])\)$""")
     private val ratPattern = Regex("""(?m)^QMI bands mode_pref=0x([0-9a-fA-F]{4})$""")
 
@@ -34,7 +40,7 @@ internal class NrDeploymentController(
             if (attempt > 0) pause(1000)
             val reply = run(QmiLockCommand.probe())
             probeResult = reply
-            report("probe attempt=$attempt verdict=${reply.verdict} bind_failed=${reply.simBindFailed}")
+            report("probe attempt=$attempt verdict=${reply.verdict} bind_failed=${reply.simBindFailed} legacy_allowed=$legacyModeAllowed")
             if (reply.accepted) {
                 val mode = reply.output.deployment()
                 if (preferSamsung || mode == null) {

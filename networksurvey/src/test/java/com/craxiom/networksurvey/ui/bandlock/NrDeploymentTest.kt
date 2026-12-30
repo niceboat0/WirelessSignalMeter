@@ -34,8 +34,22 @@ class NrDeploymentTest {
             else { writes++; QmiLockOutcome(1, "", "timeout", false) }
         }, { assertNull(it); null }, {}, {})
         assertNull(c.read())
+        assertFalse(c.legacyModeAllowed)
         assertFalse(c.apply(NrPreference(NrDeployment.Nsa), false).accepted)
         assertEquals(1, writes)
+    }
+
+    @Test fun legacyModeRequiresMissingFieldOrUnavailableTransport() = runBlocking {
+        suspend fun allowed(reply: QmiLockOutcome): Boolean {
+            val c = NrDeploymentController({ reply }, { null }, {}, {})
+            c.read()
+            return c.legacyModeAllowed
+        }
+        assertTrue(allowed(QmiLockOutcome.unavailable()))
+        assertTrue(allowed(QmiLockOutcome(0, "VERDICT ok", "ok", true)))
+        assertFalse(allowed(QmiLockOutcome(1, "", "timeout", false)))
+        assertFalse(allowed(QmiLockOutcome(1, "QMI bands fail=sim_bind", "unavailable", false)))
+        assertFalse(allowed(reply("nsa(1)", "0050")))
     }
 
     @Test fun samsungFallbackRequiresRejectionAndReadback() = runBlocking {
