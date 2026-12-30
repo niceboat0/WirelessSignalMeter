@@ -843,8 +843,8 @@
     <string name="diag_qmdl_exporting">Exporting raw logs · %1$d%%</string>
     <string name="diag_qmdl_export_failed">Could not export raw logs</string>
     <string name="diag_export_subtitle">Recent signaling and decoder status</string>
-    <string name="diag_export_explanation">Save the recent diagnostic records as a local JSONL file. The standard export omits subscriber and cell identifiers. Raw QMDL recordings are not redacted.</string>
-    <string name="diag_export_include_mr">Include raw RRC and DIAG neighbor samples (may contain cell identifiers)</string>
+    <string name="diag_export_explanation">Save the recent diagnostic records as a local JSONL file. The standard export omits subscriber and cell identifiers and IP addresses, and replaces task names with numbers. Raw QMDL recordings are not redacted.</string>
+    <string name="diag_export_include_mr">Include raw RRC and DIAG neighbor samples (raw bytes, not redacted, may contain cell identifiers; keep private)</string>
     <string name="diag_export_save">Choose save location</string>
     <string name="diag_export_saved">Diagnostic log saved</string>
     <string name="diag_export_failed">Could not save the diagnostic log</string>
