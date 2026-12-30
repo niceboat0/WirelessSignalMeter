@@ -39,21 +39,16 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.model.CellularProtocol
 import com.craxiom.networksurvey.ui.cellular.Kpi
 import com.craxiom.networksurvey.ui.cellular.KpiBlock
-import com.craxiom.networksurvey.ui.cellular.ParameterGrid
-import com.craxiom.networksurvey.ui.cellular.SectionHeader
-import com.craxiom.networksurvey.ui.cellular.SignalMetricReading
 import com.craxiom.networksurvey.ui.cellular.SignalSummaryStrip
 import com.craxiom.networksurvey.ui.cellular.SummaryItem
-import com.craxiom.networksurvey.ui.common.StyledCard
-import com.craxiom.networksurvey.ui.rootdiag.DiagField
 import com.craxiom.networksurvey.ui.theme.InterfaceStyleScope
-import com.craxiom.networksurvey.ui.theme.SignalSection
 import com.craxiom.networksurvey.ui.common.AppBottomNavigation
 import com.craxiom.networksurvey.ui.common.AppFloatingNavigation
 import com.craxiom.networksurvey.ui.common.AppNavigationItem
@@ -67,7 +62,6 @@ import com.craxiom.networksurvey.util.ThemePref
 import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
-import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -370,7 +364,8 @@ private fun ThemePreview(glass: Boolean, floatingNavigation: Boolean, dark: Bool
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("主题预览", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, letterSpacing = 0.sp)
+            Text("主题预览 · " + stringResource(style.labelRes), Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall, letterSpacing = 0.sp)
             Text(if (amoled) "纯黑" else if (dark) "深色" else "浅色",
                 style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, letterSpacing = 0.sp)
         }
@@ -390,7 +385,7 @@ private fun ThemePreview(glass: Boolean, floatingNavigation: Boolean, dark: Bool
                         Text(stringResource(labels[page]), style = MaterialTheme.typography.titleSmall,
                             color = colors.onSurface, letterSpacing = 0.sp)
                         if (page == 0) {
-                            ThemePreviewReadings()
+                            ThemePreviewReadings(style)
                         } else {
                             val titles = if (page == 1) listOf("基站地图", "测试任务", "锁网") else listOf("外观", "关于")
                             titles.forEachIndexed { index, title ->
@@ -426,101 +421,51 @@ private fun ThemePreview(glass: Boolean, floatingNavigation: Boolean, dark: Bool
     }
 }
 
-@Composable
-private fun ThemePreviewReadings() {
-    val style = LocalInterfaceStyle.current
-    val readings = listOf(Triple("RSRP", "-86", "dBm"), Triple("RSRQ", "-10", "dB"), Triple("SINR", "23", "dB"))
-    val progresses = listOf(0.68f, 0.6f, 0.82f)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.15f
-        if (columns) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                readings.forEachIndexed { index, (label, reading, unit) ->
-                    SignalMetricReading(label, reading, unit, true, Modifier.weight(1f)) {
-                        LinearProgressIndicator(progress = { progresses[index] }, modifier = Modifier.fillMaxWidth())
-                    }
-                }
-            }
-        } else {
-            Column {
-                readings.forEachIndexed { index, (label, reading, unit) ->
-                    SignalMetricReading(label, reading, unit, true, Modifier.fillMaxWidth(), horizontal = true) {
-                        LinearProgressIndicator(progress = { progresses[index] }, modifier = Modifier.fillMaxWidth())
-                    }
-                }
-            }
-        }
-    }
-}
-
 /**
- * One selectable style: name, what it changes, and a live preview drawn with the real signal-page
- * components under that style's tokens, so the differences are visible before choosing.
+ * The signal page under the selected interface style, drawn with the real components and sample
+ * data: the summary strip and the four headline readings, so each style's density and type show
+ * without a separate preview per option.
  */
 @Composable
-private fun InterfaceStyleOption(style: InterfaceStyle, selected: Boolean, onSelect: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        Modifier.fillMaxWidth()
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(stringResource(style.labelRes), style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium, color = colors.onSurface, letterSpacing = 0.sp)
-                Text(stringResource(style.descriptionRes), style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant, letterSpacing = 0.sp)
-            }
-            RadioButton(selected = selected, onClick = null)
-        }
-        InterfaceStylePreview(style, selected)
-    }
-}
-
-@Composable
-private fun InterfaceStylePreview(style: InterfaceStyle, selected: Boolean) {
-    val outline = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+private fun ThemePreviewReadings(style: InterfaceStyle) {
     InterfaceStyleScope(style) {
-        val colors = MaterialTheme.colorScheme
-        val tokens = style.tokens
         Column(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .border(if (selected) 2.dp else 1.dp, outline, RoundedCornerShape(12.dp))
-                .background(colors.background)
-                .padding(vertical = 6.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.background),
         ) {
-            val sample = stringResource(R.string.interface_style_preview)
             SignalSummaryStrip(
-                operator = sample,
+                operator = stringResource(R.string.interface_style_preview),
                 first = listOf(SummaryItem(null, "NR SA"), SummaryItem(null, "n78"), SummaryItem(null, "100 MHz"),
-                    SummaryItem("RRC", "CONNECTED"), SummaryItem(null, "SIM1")),
+                    SummaryItem("RRC", "CONNECTED")),
                 second = listOf(SummaryItem("PCI", "123"), SummaryItem("ARFCN", "627264"),
-                    SummaryItem(null, "3460.32 MHz"), SummaryItem("gNB", "1234-3"), SummaryItem("TAC", "6789")),
+                    SummaryItem("gNB", "1234-3"), SummaryItem("TAC", "6789")),
             )
             KpiBlock(CellularProtocol.NR, previewKpis)
-            if (!tokens.isHidden(SignalSection.SERVING_PARAMETERS)) {
-                CollapsiblePreview(tokens.startsCollapsed(SignalSection.DETAILS_CONFIG))
-            }
         }
     }
 }
 
 private val previewKpis = listOf(
-    Kpi.of("RSRP", "dBm", -88, 0), Kpi.of("RSRQ", "dB", -11, 1), Kpi.of("SINR", "dB", 18.5, 2), Kpi.of("TA", "", 12),
-    Kpi("CQI", "", "12.4"), Kpi("Rank", "", "3.8"), Kpi("DL MCS", "", "23.1"), Kpi("BLER", "", "4.2%"),
+    Kpi.of("RSRP", "dBm", -88, 0), Kpi.of("RSRQ", "dB", -11, 1), Kpi.of("SINR", "dB", 18.5, 2), Kpi("CQI", "", "12"),
 )
 
-/** A parameter block under the style: folded styles show only the header, open ones a few rows. */
+/** One selectable style on a single compact row: name, its one-line summary and a radio button. */
 @Composable
-private fun CollapsiblePreview(folded: Boolean) {
-    StyledCard {
-        SectionHeader(stringResource(R.string.diag_cell_details), "SCS 30 kHz · TDD", expanded = !folded) {}
-        if (!folded) {
-            ParameterGrid(listOf(DiagField("SCS", "30 kHz"), DiagField("SSB GSCN", "7880"),
-                DiagField("PRACH Root", "39"), DiagField("Max DL layers", "4")))
+private fun InterfaceStyleOption(style: InterfaceStyle, selected: Boolean, onSelect: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(stringResource(style.labelRes), style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium, color = colors.onSurface, letterSpacing = 0.sp)
+            Text(stringResource(style.descriptionRes), style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant, letterSpacing = 0.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        RadioButton(selected = selected, onClick = null)
     }
 }
