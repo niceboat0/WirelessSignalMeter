@@ -33,6 +33,7 @@ import com.craxiom.networksurvey.util.FramePerformanceDiagnostics
 import com.craxiom.networksurvey.util.LteSinrUtils
 import com.craxiom.networksurvey.services.CaptureServiceNotification
 import com.craxiom.networksurvey.services.RootDiagCollectorService
+import com.craxiom.networksurvey.services.TaskReplayController
 import com.craxiom.networksurvey.ui.bandlock.BandLockProfile
 import com.craxiom.networksurvey.ui.bandlock.LockSupportLevel
 import com.craxiom.networksurvey.ui.bandlock.QmiLockRunner
@@ -655,6 +656,13 @@ class RootDiagViewModel internal constructor(
                 if (requested) {
                     RootDiagCollectorService.stopRecordingRequested.value = false
                     stopQmdl()
+                }
+            }
+        }
+        viewModelScope.launch {
+            signalState.map { it.status }.distinctUntilChanged().collect { status ->
+                if (status == RootDiagStatus.Running && signalState.value.status == status) {
+                    syncCollectorService(status)
                 }
             }
         }
@@ -1823,28 +1831,25 @@ class RootDiagViewModel internal constructor(
     }
 
     private fun syncCollectorService(status: RootDiagStatus) {
-        // Do not launch the foreground service while root/DIAG is still being
-        // checked. A denied su request can leave a service start pending long
-        // enough for Android to kill the process with
-        // ForegroundServiceDidNotStartInTimeException. The foreground screen
-        // already owns the collector. Start the keep-alive service only after
-        // the collector has actually reached Running and the UI is no longer
-        // the owner (or a test execution explicitly holds it).
-        val active = status == RootDiagStatus.Running
+        // Never request an FGS during su approval. Promote while the app is still
+        // visible, then retain the existing host through background reconnects.
         val mode = currentMode()
         val hold = DiagRecordingPolicy.shouldHoldService(mode)
-        if (active && hold && (!foreground || taskExecutionHold > 0)) {
+        if (hold && status == RootDiagStatus.Running) {
             if (!RootDiagCollectorService.isMaintained) {
+                val canStart = foreground || taskExecutionHold > 0
                 DiagJournal.append(app, JSONObject()
                     .put("type", "collector_service_policy")
-                    .put("action", "start")
+                    .put("action", if (canStart) "start" else "defer_background")
                     .put("status", status.name)
                     .put("foreground", foreground)
                     .put("task_hold", taskExecutionHold)
                     .put("t", System.currentTimeMillis()))
-                RootDiagCollectorService.start(app)
+                if (canStart) RootDiagCollectorService.start(app)
             }
         } else {
+            if (hold && (status == RootDiagStatus.Checking || status == RootDiagStatus.Starting)) return
+            if (TaskReplayController.state.value.active) return
             if (RootDiagCollectorService.isMaintained) {
                 DiagJournal.append(app, JSONObject()
                     .put("type", "collector_service_policy")

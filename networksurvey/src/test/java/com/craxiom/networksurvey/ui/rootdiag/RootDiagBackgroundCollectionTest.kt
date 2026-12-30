@@ -518,9 +518,30 @@ class RootDiagBackgroundCollectionTest {
     }
 
     @Test
+    fun deniedRootNeverRequestsForegroundService() {
+        val model = RootDiagViewModel(app, dispatcher) {
+            FakeCollectorProcess(null).apply {
+                emit("""{"type":"status","state":"denied"}""")
+                exit()
+            }
+        }.also { models.put("diag", it) }
+        model.enterForeground()
+        assertFalse(RootDiagCollectorService.isMaintained)
+        advance()
+        assertEquals(RootDiagStatus.Denied, model.signal.value.status)
+        assertFalse(RootDiagCollectorService.isMaintained)
+        model.leaveForeground()
+        advance()
+        assertFalse(RootDiagCollectorService.isMaintained)
+    }
+
+    @Test
     fun legacyDisabledPreferenceDoesNotStopLiveListeningWhenActivityLeaves() {
         val model = model()
         model.enterForeground()
+        assertFalse(RootDiagCollectorService.isMaintained)
+        advance()
+        assertEquals(RootDiagStatus.Running, model.signal.value.status)
         assertTrue(RootDiagCollectorService.isMaintained)
 
         model.leaveForeground()
@@ -1063,7 +1084,7 @@ class RootDiagBackgroundCollectionTest {
     }
 }
 
-private class FakeCollectorProcess(initialPackets: Int, private val ignoreClose: Boolean = false) : Process() {
+private class FakeCollectorProcess(initialPackets: Int?, private val ignoreClose: Boolean = false) : Process() {
     var commands = StringBuilder()
         private set
     private var running = true
@@ -1102,7 +1123,7 @@ private class FakeCollectorProcess(initialPackets: Int, private val ignoreClose:
     }
 
     init {
-        heartbeat(initialPackets)
+        if (initialPackets != null) heartbeat(initialPackets)
     }
 
     fun heartbeat(packets: Int) = emit("""{"type":"status","state":"running","pkts":$packets}""")
