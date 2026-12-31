@@ -223,6 +223,11 @@ public class MapPointDbHelper extends SQLiteOpenHelper {
         return getWritableDatabase().delete(TABLE, "task_id=?", new String[]{taskId});
     }
 
+    /** Remove background map samples that are not owned by a saved test task. */
+    public int deleteUnassigned() {
+        return getWritableDatabase().delete(TABLE, "task_id IS NULL OR TRIM(task_id)=''", null);
+    }
+
     /**
      * 导出全部打点为 CSV（UTF-8 + BOM，Excel 直接打开不乱码）。
      * 字段对齐旧版 v3.90：经度,纬度,RSRP,SINR,RSRQ,基站ID,小区ID,PCI,频点,PLMN,TAC,网络制式,备注,时间。
