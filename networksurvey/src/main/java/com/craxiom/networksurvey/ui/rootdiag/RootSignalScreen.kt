@@ -126,6 +126,21 @@ internal fun lteCaSecondary(cell: JSONObject): LteCaSecondary? {
     )
 }
 
+internal fun latestLteCaReading(
+    measurements: List<DiagRecord>,
+    pci: Int,
+    earfcn: Int,
+    now: Long,
+    cachedMeasureIds: Set<Long>,
+): JSONObject? = measurements.asSequence()
+    .filter { it.source == "B193" && it.id !in cachedMeasureIds && !it.isEstimated() }
+    .filter { now - it.receivedAt in 0..LTE_CA_READING_MAX_AGE_MS }
+    .filter { it.data.channel("pci") == pci && it.data.channel("earfcn") == earfcn }
+    .maxByOrNull { it.receivedAt }
+    ?.data
+
+private const val LTE_CA_READING_MAX_AGE_MS = 5_000L
+
 internal data class ServingIdentity(
     val rat: String,
     val cid: Long,
@@ -321,7 +336,9 @@ private fun RootSignalBody(
         headlineKpis(nr, servingData?.number("rsrp"), servingData?.number("rsrq"), headlineSinrValue,
             timingAdvance, headlineScheduling)
     }
-    val carrierRows = lteCarrierRows(identity, servingData, lteCaScells, lteSecondaries, lteMeasurementRecords)
+    val carrierRows = lteCarrierRows(
+        identity, servingData, lteCaScells, lteSecondaries, lteMeasurementRecords, now, state.cachedMeasureIds,
+    )
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding),
@@ -441,14 +458,14 @@ private fun lteCarrierRows(
     b184: List<LteCaSecondary>,
     b193: List<CarrierAggregation.B193Sample>,
     measurements: List<DiagRecord>,
+    now: Long,
+    cachedMeasureIds: Set<Long>,
 ): LteCarrierRows? {
     if (identity == null || identity.isNr || (b184.isEmpty() && b193.isEmpty())) return null
     val title = if (b184.isNotEmpty()) stringResource(R.string.ca_lte_b184, b184.count { it.activated }, b184.size)
         else stringResource(R.string.ca_lte_b193, b193.size)
-    return remember(identity, serving, b184, b193, measurements) {
-        fun reading(pci: Int, earfcn: Int) = measurements.filter {
-            it.source == "B193" && !it.isEstimated() && it.data.channel("pci") == pci && it.data.channel("earfcn") == earfcn
-        }.maxByOrNull { it.id }?.data
+    return remember(identity, serving, b184, b193, measurements, now / 1_000, cachedMeasureIds) {
+        fun reading(pci: Int, earfcn: Int) = latestLteCaReading(measurements, pci, earfcn, now, cachedMeasureIds)
         val primaryBand = serving?.optInt("band", 0)?.takeIf { it > 0 } ?: CellularUtils.downlinkEarfcnToBand(identity.arfcn)
         val primary = CarrierRow("PCC", if (primaryBand > 0) "B$primaryBand" else "-",
             serving?.number("bw_mhz")?.toInt(), identity.arfcn.takeIf { it >= 0 }, identity.pci.takeIf { it >= 0 },
@@ -657,10 +674,6 @@ private fun NasConfiguration(rat: String, records: Map<String, List<DiagRecord>>
         5 -> "Ethernet"
         else -> null
     }
-    val slice = nrSession?.channel("sst")?.let { sst ->
-        listOfNotNull("SST $sst", nrSession.optString("sd").takeIf { it.isNotBlank() }?.let { "SD $it" })
-            .joinToString(" · ")
-    }
     val fields = listOf(
         DiagField("MM State", mm.signalValue("state")),
         DiagField(if (nr) "DNN" else "APN", if (nr) network else network.replace(lteApnOperatorSuffix, "")),
@@ -668,8 +681,9 @@ private fun NasConfiguration(rat: String, records: Map<String, List<DiagRecord>>
             sessionPurpose(session?.data ?: qosReports.maxByOrNull { it.id }?.data).signalDisplayValue()),
     ) + listOfNotNull(
         pduType?.let { DiagField(stringResource(R.string.diag_pdu_type), it) },
-        nrSession?.channel("ssc_mode")?.let { DiagField("SSC", it.toString()) },
-        slice?.let { DiagField("S-NSSAI", it) },
+        session?.data?.optString("ipv4")?.takeIf { it.isNotBlank() }?.let { DiagField("IPv4", it) },
+        session?.data?.optString("ipv6")?.takeIf { it.isNotBlank() }?.let { DiagField("IPv6", it) },
+        mm?.optString("tmsi")?.takeIf { it.isNotBlank() }?.let { DiagField("TMSI", it) },
     ) + nasAmbrFields(nr, session?.data)
     val qualityValues = remember(nr, session, qosReports) { nasQualityValues(nr, session, qosReports) }
     val qualityOptions = remember(qualityValues) { qualityValues.map(Int::toString) }

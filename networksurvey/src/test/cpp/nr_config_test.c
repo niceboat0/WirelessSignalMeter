@@ -133,6 +133,29 @@ __declspec(dllexport) const char *nr_config_feed(int count, int tail_pci_delta, 
     return output;
 }
 
+__declspec(dllexport) const char *nr_config_scg_feed(int main_count, int scg_count, int truncate, int64_t now) {
+    uint8_t b[72 + 16 * 25] = { 0 };
+    b[0] = 6;
+    b[2] = 3;
+    b[12] = 2;
+    b[69] = (uint8_t)main_count;
+    b[70] = (uint8_t)scg_count;
+    for (int i = 0; i < main_count + scg_count && i < 16; i++) {
+        uint8_t *c = b + 72 + i * 25;
+        c[0] = (uint8_t)i;
+        put_le(c + 1, 100 + i, 2);
+        put_le(c + 3, 635000 + 1000 * i, 4);
+        put_le(c + 11, 634990 + 1000 * i, 4);
+        put_le(c + 15, 78, 2);
+        c[18] = 14;
+        c[20] = 1;
+    }
+    output[0] = 0;
+    clock_ms = now;
+    parse_nr_b825(b, 72 + (main_count + scg_count) * 25 - truncate);
+    return output;
+}
+
 __declspec(dllexport) const char *nr_ca_feed(int version, int count, int length_delta, int fault) {
     uint8_t b[24 + 17 * 24 + 1] = { 0 };
     put_le(b, (uint32_t)version, 4);

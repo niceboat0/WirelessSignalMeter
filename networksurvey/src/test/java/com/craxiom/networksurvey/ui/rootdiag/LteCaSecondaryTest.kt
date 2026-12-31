@@ -32,4 +32,25 @@ class LteCaSecondaryTest {
         assertEquals(null, unknown?.bandwidthMhz)
         assertFalse(unknown?.activated == true)
     }
+
+    @Test
+    fun usesOnlyFreshLiveB193ReadingForMatchingSecondary() {
+        val fresh = DiagRecord(1, 9_000, JSONObject("""{"type":"lte_meas","src":"B193","pci":201,"earfcn":1650,"rsrp":-91}"""))
+        val stale = DiagRecord(2, 4_000, JSONObject("""{"type":"lte_meas","src":"B193","pci":201,"earfcn":1650,"rsrp":-75}"""))
+        val cached = DiagRecord(3, 9_500, JSONObject("""{"type":"lte_meas","src":"B193","pci":201,"earfcn":1650,"rsrp":-70}"""))
+        val otherCell = DiagRecord(4, 9_800, JSONObject("""{"type":"lte_meas","src":"B193","pci":202,"earfcn":1650,"rsrp":-80}"""))
+
+        val reading = latestLteCaReading(listOf(stale, fresh, cached, otherCell), 201, 1650, 10_000, setOf(cached.id))
+
+        assertEquals(-91, reading?.optInt("rsrp"))
+    }
+
+    @Test
+    fun dropsExpiredCachedAndEstimatedB193Readings() {
+        val stale = DiagRecord(1, 4_999, JSONObject("""{"type":"lte_meas","src":"B193","pci":201,"earfcn":1650}"""))
+        val cached = DiagRecord(2, 9_999, JSONObject("""{"type":"lte_meas","src":"B193","pci":201,"earfcn":1650}"""))
+        val estimated = DiagRecord(3, 9_999, JSONObject("""{"type":"lte_meas","src":"B193","pci":201,"earfcn":1650,"tentative":1}"""))
+
+        assertEquals(null, latestLteCaReading(listOf(stale, cached, estimated), 201, 1650, 10_000, setOf(cached.id)))
+    }
 }

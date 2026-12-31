@@ -3276,8 +3276,7 @@ class RootDiagViewModel internal constructor(
                 "lte_meas" -> "${value.optString("src")}:${value.optInt("earfcn", -1)}:" +
                     "${value.optInt("pci", -1)}:${value.optInt("cc", -1)}"
                 "nr_meas" -> "${value.optInt("arfcn", -1)}:${value.optInt("layer", -1)}"
-                "nr_snr" -> "${value.optString("rs")}:${record.source}:" +
-                    "${value.optInt("pci", -1)}:${value.optInt("arfcn", -1)}"
+                "nr_snr" -> nrSinrMeasurementKey(value, record.source)
                 "layer_throughput" -> "$rat:${value.optString("layer")}:${value.optString("dir")}"
                 "lte_phr", "lte_bsr" -> "${value.optInt("pci", -1)}:${value.optInt("arfcn", -1)}"
                 "lte_ca", "lte_rank" -> "${value.optInt("pci", -1)}:${value.optInt("earfcn", -1)}"
@@ -4290,7 +4289,7 @@ private fun AndroidLteSinrReader.Sample.toDiagnosticJson() = JSONObject().apply 
    every layout question unanswerable offline -- the dump was decoded and
    then discarded at export time. */
 private val excludedDiagnosticKeys = setOf(
-    "ncgi", "nci", "nci_hex", "cid", "ci", "tac", "call_id", "raw", "access",
+    "ncgi", "nci", "nci_hex", "cid", "ci", "tac", "call_id", "raw", "access", "ipv4", "ipv6",
     "reason_hdr", "reason", "dnn", "apn", "imsi", "imei", "tmsi", "ue_identity", "ue_identity_value",
     "uper_hex", "pdu_hex", "raw_text_private", "decoded_tree", "decoded_tree_private",
     "from", "to", "contact", "via", "uri", "ip", "impu", "impi", "msisdn", "phone", "user", "p_asserted",
