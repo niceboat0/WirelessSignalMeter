@@ -4597,13 +4597,12 @@ static void parse_nr_b825(const uint8_t *b, int n) {
     jb_emit(&j);
 }
 
-        /* 3.1 (SM8650, #130): 144 B = 5 slots, b[8] = slots, b[9] = active count; real rows decode to
-           CC0 PCI 28 / 152650 / n28 and CC1 PCI 412 / 524910 / n41, matching B97F and SIB1 of those cells. */
-        { 0x20003, 5 }, { 0x20004, 9 }, { 0x30000, 9 }, { 0x30001, 9 }, { 0x30002, 9 },
 static void parse_nr_b9a7(const uint8_t *b, int n) {
     enum { HEADER = 24, STRIDE = 24, MAX_CC = 16 };
     static const struct { uint32_t version; int count_at; } layouts[] = {
-        /* 3.1 (SM8650, #130): 144 B = 5 slots, b[8] = slots, b[9] = active count; real rows decode to`n           CC0 PCI 28 / 152650 / n28 and CC1 PCI 412 / 524910 / n41, matching B97F and SIB1 of those cells. */`n        { 0x20003, 5 }, { 0x20004, 9 }, { 0x30000, 9 }, { 0x30001, 9 }, { 0x30002, 9 },
+        /* 3.1 (SM8650, #130): 144 B = 5 slots, b[8] = slots, b[9] = active count; real rows decode to
+           CC0 PCI 28 / 152650 / n28 and CC1 PCI 412 / 524910 / n41, matching B97F and SIB1 of those cells. */
+        { 0x20003, 5 }, { 0x20004, 9 }, { 0x30000, 9 }, { 0x30001, 9 }, { 0x30002, 9 },
     };
     uint32_t ver = n >= 4 ? rd32(b) : 0;
     int count_at = -1;
