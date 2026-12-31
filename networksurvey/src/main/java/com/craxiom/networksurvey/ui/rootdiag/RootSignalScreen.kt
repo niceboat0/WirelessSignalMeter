@@ -338,7 +338,11 @@ private fun RootSignalBody(
     }
     val carrierRows = lteCarrierRows(
         identity, servingData, lteCaScells, lteSecondaries, lteMeasurementRecords, now, state.cachedMeasureIds,
-    )`n    val nrCa = remember(state.nrCarriers, identity) {`n        identity?.takeIf { it.isNr }?.let { nrCaSummary(state.nrCarriers, it.pci, it.arfcn) }`n    }`n    LazyColumn(
+    )
+    val nrCa = remember(state.nrCarriers, identity) {
+        identity?.takeIf { it.isNr }?.let { nrCaSummary(state.nrCarriers, it.pci, it.arfcn) }
+    }
+    LazyColumn(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding),
     ) {
