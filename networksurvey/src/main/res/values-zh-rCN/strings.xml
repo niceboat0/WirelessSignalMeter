@@ -633,8 +633,8 @@
     <string name="diag_qmdl_exporting">正在导出原始记录 · %1$d%%</string>
     <string name="diag_qmdl_export_failed">原始记录导出失败</string>
     <string name="diag_export_subtitle">近期信令和解析状态</string>
-    <string name="diag_export_explanation">将近期诊断记录保存为 JSONL 文件。常规导出已省略用户及小区标识。原始 QMDL 不会脱敏。</string>
-    <string name="diag_export_include_mr">包含少量测量原始样本（MR、DIAG 邻区包，可能含小区标识）</string>
+    <string name="diag_export_explanation">将近期诊断记录保存为 JSONL 文件。常规导出已省略用户及小区标识和 IP 地址，任务名改为编号。原始 QMDL 不会脱敏。</string>
+    <string name="diag_export_include_mr">包含少量测量原始样本（MR、DIAG 邻区包原始字节，未脱敏，可能含小区标识，仅自留）</string>
     <string name="diag_export_save">选择保存位置</string>
     <string name="diag_export_saved">诊断日志已保存</string>
     <string name="diag_export_failed">诊断日志保存失败</string>

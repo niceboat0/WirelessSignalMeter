@@ -1070,10 +1070,11 @@ class RootDiagViewModel internal constructor(
                 .put("schema", 4)
                 .put("clock_id", SurveyTaskStore.CLOCK_ID)
                 .put("active_task_id", tasks.active.value?.id ?: JSONObject.NULL)
-                .put("tasks", JSONArray(taskIds.map { id -> tasks.taskMetadata(id).apply {
+                .put("tasks", redactExportTaskNames(taskIds.map { id -> tasks.taskMetadata(id).apply {
                     put("mission_count", optJSONArray("mission_ids")?.length() ?: 0)
                     remove("mission_ids")
                 } }))
+                .put("task_names_redacted", true)
                 .put("task_association", "captured_at_sample; missing task_id remains unassigned")
                 .put("time_ms", System.currentTimeMillis())
                 .put("ims_status", JSONObject()
@@ -1149,7 +1150,7 @@ class RootDiagViewModel internal constructor(
                 /* The journal outlives this process and already contains every
                    record mirrored from recordDiagnostic (redacted). */
                 if (journal.isNotEmpty()) {
-                    for (line in journal) writer.appendLine(line)
+                    for (line in journal) writer.appendLine(redactJournalExportLine(line))
                 } else {
                     for (entry in recovery) writer.appendLine(entry.toString())
                     for (entry in records) writer.appendLine(redactDiagnostic(entry).toString())
@@ -4391,21 +4392,125 @@ private val excludedDiagnosticKeys = setOf(
     "from", "to", "contact", "via", "uri", "ip", "impu", "impi", "msisdn", "phone", "user", "p_asserted",
 )
 
+/* IP address fields are personal identifiers (the UE's IMS IPv6 address in
+   particular). Native SIP records name them src_ip / dst_ip; match the whole
+   naming family instead of one literal so a later src_addr / pdn_ipv6 does
+   not slip through. Counters such as pcap_ip4 / pcap_ip_pkts do not match. */
+private val ipDiagnosticKey = Regex(
+    "^(?:ip|ipv4|ipv6|ip_addr|ip_address|(?:[a-z0-9]+_)+(?:ip|ipv4|ipv6|ip_addr|ip_address|addr|address))$",
+)
+
+internal fun isIpDiagnosticKey(key: String): Boolean = ipDiagnosticKey.matches(key.lowercase())
+
+private val ipv4Literal = Regex(
+    "^(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$",
+)
+
+private fun isIpv6Literal(value: String): Boolean {
+    var text = value.substringBefore('%')
+    if (text.count { it == ':' } < 2) return false
+    /* An embedded IPv4 tail (::ffff:192.0.2.1) stands for the last two groups. */
+    val lastColon = text.lastIndexOf(':')
+    val tail = text.substring(lastColon + 1)
+    if (tail.contains('.')) {
+        if (!ipv4Literal.matches(tail)) return false
+        text = text.substring(0, lastColon + 1) + "0:0"
+    }
+    val compressed = text.indexOf("::")
+    if (compressed >= 0 && text.indexOf("::", compressed + 1) >= 0) return false
+    val groups = text.split(':')
+    val nonEmpty = groups.filter(String::isNotEmpty)
+    if (nonEmpty.any { it.length > 4 || it.any { ch -> Character.digit(ch, 16) < 0 } }) return false
+    return if (compressed >= 0) nonEmpty.size <= 7 else nonEmpty.size == 8 && groups.none(String::isEmpty)
+}
+
+/** True when the whole value is an IPv4 or IPv6 address, optionally as `[v6]:port` or `v4:port`. */
+internal fun isIpLiteral(raw: String): Boolean {
+    val value = raw.trim()
+    if (value.length < 2 || value.length > 64) return false
+    if (value.startsWith('[')) {
+        val end = value.indexOf(']')
+        if (end < 0) return false
+        val rest = value.substring(end + 1)
+        if (rest.isNotEmpty() && !(rest.startsWith(':') && rest.length > 1 && rest.drop(1).all(Char::isDigit))) return false
+        return isIpv6Literal(value.substring(1, end))
+    }
+    if (ipv4Literal.matches(value)) return true
+    val port = value.lastIndexOf(':')
+    if (port > 0 && value.indexOf(':') == port && value.substring(port + 1).let { it.isNotEmpty() && it.all(Char::isDigit) } &&
+        ipv4Literal.matches(value.substring(0, port))) return true
+    return isIpv6Literal(value)
+}
+
+private val ipCandidate = Regex("\\[?[0-9A-Fa-f:.%]{7,}\\]?(?::\\d{1,5})?")
+
+/** Replace every IPv4 / IPv6 literal embedded in free text with `[ip]`. */
+internal fun scrubIpLiterals(text: String): String =
+    ipCandidate.replace(text) { match ->
+        val trimmed = match.value.trimEnd('.', ':')
+        when {
+            isIpLiteral(match.value) -> "[ip]"
+            trimmed.length < match.value.length && isIpLiteral(trimmed) -> "[ip]" + match.value.substring(trimmed.length)
+            else -> match.value
+        }
+    }
+
 internal fun redactDiagnostic(data: JSONObject): JSONObject = JSONObject().apply {
     for (key in data.keys()) {
-        if (key in excludedDiagnosticKeys ||
+        if (key in excludedDiagnosticKeys || isIpDiagnosticKey(key) ||
             (key == "msg" && data.optString("type") == "event" && data.optString("rat") == "IMS")
         ) continue
         val item = data.get(key)
+        if (item is String && isIpLiteral(item)) continue
         put(key, when (item) {
             is JSONObject -> redactDiagnostic(item)
             is JSONArray -> JSONArray().apply {
                 for (i in 0 until item.length()) {
                     val part = item.get(i)
-                    put(if (part is JSONObject) redactDiagnostic(part) else part)
+                    when {
+                        part is JSONObject -> put(redactDiagnostic(part))
+                        part is String && isIpLiteral(part) -> Unit
+                        else -> put(part)
+                    }
                 }
             }
             else -> item
         })
+    }
+}
+
+/**
+ * Journal lines were redacted when they were appended, possibly by an older
+ * app version with a shorter key list. Re-apply the current rules at export
+ * so lines already on disk lose fields added to the list later (src_ip/dst_ip).
+ * A wrapped invalid source line is free text, so only its IP literals are masked.
+ */
+internal fun redactJournalExportLine(line: String): String {
+    val obj = runCatching { JSONObject(line) }.getOrNull()
+        ?: return JSONObject().put("type", "journal_invalid_json")
+            .put("reason", "export_line_not_valid_json")
+            .put("source_line", scrubIpLiterals(line.take(16_384))).toString()
+    if (obj.optString("type") == "journal_invalid_json") {
+        val source = obj.optString("source_line")
+        obj.remove("source_line")
+        return redactDiagnostic(obj).put("source_line", scrubIpLiterals(source)).toString()
+    }
+    return redactDiagnostic(obj).toString()
+}
+
+/**
+ * Task names (and test-plan names) are user free text such as a building and
+ * floor. The diagnostic export keeps the task ids for correlation but replaces
+ * the names with their position in the export: task-1, task-2, ... / plan-1, ...
+ */
+internal fun redactExportTaskNames(tasks: List<JSONObject>): JSONArray = JSONArray().apply {
+    tasks.forEachIndexed { index, task ->
+        val ordinal = index + 1
+        if (task.has("name")) task.put("name", "task-$ordinal")
+        task.optJSONObject("execution")?.let { execution ->
+            if (execution.has("name")) execution.put("name", "plan-$ordinal")
+            execution.optJSONObject("plan")?.let { plan -> if (plan.has("name")) plan.put("name", "plan-$ordinal") }
+        }
+        put(task)
     }
 }
