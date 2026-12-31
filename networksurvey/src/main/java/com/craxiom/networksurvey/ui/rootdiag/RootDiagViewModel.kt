@@ -2113,6 +2113,8 @@ class RootDiagViewModel internal constructor(
         var qmdlDeadline: Long? = null
         var previousCaPacket = ""
         var previousCaPacketAt = 0L
+        var previousNrConfig = ""
+        var previousNrConfigAt = 0L
         var previousCaCounts = 0 to 0
         private var previousSinrSim: Int? = null
         private var previousSinrRows = emptyMap<Int, NrCarrier>()
@@ -2927,6 +2929,31 @@ class RootDiagViewModel internal constructor(
             previousSinrSim = sim
         }
 
+        /** #130: which B825 versions reach the CA table, and the carrier list each one carried (no identifiers beyond PCI/ARFCN/band). */
+        private fun noteNrConfig(value: JSONObject, now: Long) {
+            val cells = JSONArray()
+            value.optJSONArray("cells")?.let { rows ->
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    cells.put(JSONObject().put("cc", row.optInt("cc")).put("pci", row.optInt("pci"))
+                        .put("ssb_arfcn", row.optInt("ssb_arfcn")).put("band", row.optInt("band"))
+                        .put("bw_mhz", row.optInt("bw_mhz")))
+                }
+            }
+            val version = value.optString("ver")
+            val tentative = value.optInt("tentative", -1)
+            val shown = nrCarriers.snapshot(now).count { !it.lastObservation() }
+            val signature = "$currentRecordSim:$version:$tentative:${value.optString("state")}:$cells:$shown"
+            if (signature == previousNrConfig && now - previousNrConfigAt < 5_000) return
+            recordNrCaObservation(JSONObject().put("type", "root_b825_config")
+                .put("t", value.optLong("t")).put("elapsed_ms", now).put("ver", version)
+                .put("tentative", tentative).put("state", value.optString("state"))
+                .put("collector_run", run.optLong("id")).put("task_id", value.opt("task_id"))
+                .put("clock_id", SurveyTaskStore.CLOCK_ID).put("cells", cells).put("live_rows", shown))
+            previousNrConfig = signature
+            previousNrConfigAt = now
+        }
+
         private fun receiveCaState(value: JSONObject, now: Long) {
             val result = nrCarriers.acceptCaState(value, now)
             val cc = value.optJSONArray("cc")
@@ -2958,6 +2985,7 @@ class RootDiagViewModel internal constructor(
             rawText: String? = null,
         ) {
             nrCarriers.accept(value, now)
+            if (value.optString("type") == "nr_cfg") noteNrConfig(value, now)
             val record = DiagRecord(nextId++, now, value, rawPdu = rawPdu, rawText = rawText)
             when (record.type) {
                 "nas_release", "nas_reject", "nas_pdu", "nas_qos", "nas_mm" -> receiveNas(record, rat)
