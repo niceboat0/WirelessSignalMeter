@@ -4572,7 +4572,11 @@ static void parse_nr_b825(const uint8_t *b, int n) {
     struct jb j; jb_init(&j, "nr_cfg");
     const int key_at = j.n;
     jb_add(&j, ",\"src\":\"B825\",\"ver\":\"%d.%d\",\"tentative\":%d,\"state\":\"%s\",\"ncells\":%d",
-           rel_maj, rel_min,`n           (ver == 0x30008 || (ver == 0x30006 && (nc + scg) > 0 &&`n                               b825_rows_plausible(b + pos, nc + scg, L))) ? 0 : 1,`n           state == 2 ? "connected" : state == 4 ? "idle" : "?", nc + scg);`n    if (nc > 0) jb_add(&j, ",\"pci\":%u,\"ssb_arfcn\":%lu", (unsigned)rd16(b + pos + 1), (unsigned long)rd32(b + pos + 11));
+           rel_maj, rel_min,
+           (ver == 0x30008 || (ver == 0x30006 && (nc + scg) > 0 &&
+                               b825_rows_plausible(b + pos, nc + scg, L))) ? 0 : 1,
+           state == 2 ? "connected" : state == 4 ? "idle" : "?", nc + scg);
+    if (nc > 0) jb_add(&j, ",\"pci\":%u,\"ssb_arfcn\":%lu", (unsigned)rd16(b + pos + 1), (unsigned long)rd32(b + pos + 11));
     if (ver == 0x30008 && nc > 0) jb_i(&j, "nrb", b[18]);
     jb_add(&j, ",\"cells\":[");
     for (int i = 0; i < nc + scg; i++) {
@@ -4593,7 +4597,9 @@ static void parse_nr_b825(const uint8_t *b, int n) {
     jb_emit(&j);
 }
 
-/* --- 0xB9A7 NR5G CA state: fixed-size, versioned carrier table --- */
+        /* 3.1 (SM8650, #130): 144 B = 5 slots, b[8] = slots, b[9] = active count; real rows decode to
+           CC0 PCI 28 / 152650 / n28 and CC1 PCI 412 / 524910 / n41, matching B97F and SIB1 of those cells. */
+        { 0x20003, 5 }, { 0x20004, 9 }, { 0x30000, 9 }, { 0x30001, 9 }, { 0x30002, 9 },
 static void parse_nr_b9a7(const uint8_t *b, int n) {
     enum { HEADER = 24, STRIDE = 24, MAX_CC = 16 };
     static const struct { uint32_t version; int count_at; } layouts[] = {
