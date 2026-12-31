@@ -231,6 +231,7 @@ private fun UsbDiagPortSetting(rootDiag: RootDiagViewModel) {
             UsbDiagOutcome.NotQualcomm -> R.string.usb_diag_not_qualcomm
             UsbDiagOutcome.CollectorBusy -> R.string.usb_diag_collector_busy
             UsbDiagOutcome.NotApplied -> R.string.usb_diag_not_applied
+            UsbDiagOutcome.RevertedBySystem -> R.string.usb_diag_reverted
             UsbDiagOutcome.DisableFailed -> R.string.usb_diag_disable_failed
             UsbDiagOutcome.Failed -> R.string.usb_diag_failed
             null -> null

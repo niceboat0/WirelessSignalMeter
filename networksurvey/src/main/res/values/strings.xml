@@ -1033,7 +1033,8 @@
     <string name="usb_diag_not_qualcomm">This does not look like a Qualcomm device; the USB DIAG port was not changed.</string>
     <string name="usb_diag_not_qualcomm_hint">This does not look like a Qualcomm device. The USB DIAG port is only available on Qualcomm phones.</string>
     <string name="usb_diag_collector_busy">The in-app DIAG collector did not stop in time; the USB configuration was not changed.</string>
-    <string name="usb_diag_not_applied">The device did not accept a DIAG USB configuration; the previous configuration was restored.</string>
+    <string name="usb_diag_not_applied">The device did not keep a DIAG USB configuration; the previous configuration was restored. The switch steps are in the diagnostic log.</string>
+    <string name="usb_diag_reverted">The DIAG port came up and was then switched back by the system (sys.usb.config was changed outside the app). The app left the system\'s setting in place. The switch steps are in the diagnostic log.</string>
     <string name="usb_diag_disable_failed">Could not close the USB DIAG port. In-app collection stays paused.</string>
     <string name="usb_diag_failed">USB DIAG port operation failed.</string>
     <string name="diag_router_restart_title">Restart baseband DIAG</string>
