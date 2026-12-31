@@ -336,8 +336,8 @@ class ColorPaletteFlowTest {
     }
 
     /**
-     * The appearance page is a lazy list and the interface style previews push the palette and effect
-     * groups below the first screen. Scrolls item by item until [found] holds, or the list ends.
+     * The appearance page is a lazy list, so groups below the first screen may not be composed yet.
+     * Scrolls item by item until [found] holds, or the list ends.
      */
     private fun reveal(view: ComposeView, found: () -> Boolean) {
         var index = 0
