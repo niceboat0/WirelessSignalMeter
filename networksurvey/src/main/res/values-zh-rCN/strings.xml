@@ -844,4 +844,21 @@
     <string name="diag_export_unmapped">没有可确认卡槽的信令，未生成文件</string>
     <string name="diag_export_both_saved">已导出 %1$s，跳过 %2$d 条归属不明的信令</string>
     <string name="diag_export_partial">仅导出 %1$s，另一份写入失败。跳过 %2$d 条归属不明的信令</string>
+    <!-- #138 返回时确认退出 -->
+    <string name="exit_confirm_press_again">再按一次返回键确认退出</string>
+    <string name="exit_confirm_title">退出无线无忧？</string>
+    <string name="exit_confirm_running">以下任务正在运行，选择「退出」会全部停止，已录数据会保留：</string>
+    <string name="exit_confirm_no_tasks">当前没有正在运行的任务。</string>
+    <string name="exit_confirm_task_item">• %1$s</string>
+    <string name="exit_confirm_stopping">正在停止任务并退出…</string>
+    <string name="exit_confirm_exit">退出</string>
+    <string name="exit_confirm_background">后台运行</string>
+    <string name="exit_confirm_cancel">取消</string>
+    <string name="exit_task_diag">DIAG 采集</string>
+    <string name="exit_task_recording">录制</string>
+    <string name="exit_task_test_plan">测试计划</string>
+    <string name="exit_task_speed_test">测速</string>
+    <string name="exit_task_survey_logging">文件记录</string>
+    <string name="exit_confirm_setting_title">返回时确认退出</string>
+    <string name="exit_confirm_setting_summary">在首页连续按两次返回键时询问退出或后台运行</string>
 </resources>

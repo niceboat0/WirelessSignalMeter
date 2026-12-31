@@ -65,6 +65,13 @@ import com.craxiom.networksurvey.ui.common.AppDialog
 import com.craxiom.networksurvey.ui.common.PreferenceGroup
 import com.craxiom.networksurvey.ui.common.PreferenceLink
 import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.preference.SwitchPreference
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material3.Icon
+import com.craxiom.networksurvey.ui.main.ExitConfirmPref
+import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
 
 @Composable
 fun SettingsScreen(
@@ -94,6 +101,8 @@ fun SettingsScreen(
                         stringResource(R.string.signal_bar_colors_subtitle)) { showBarColors = true }
                     SettingsDivider()
                     SettingsLink(Icons.Rounded.FileUpload, "基站工参", "导入和管理 CSV 工参", onNavigateToEngParams)
+                    SettingsDivider()
+                    ExitConfirmSetting()
                 }
             }
             if (rootDiag != null) item("diag") {
@@ -344,6 +353,26 @@ private fun DiagCollectionSettings() {
     if (showOverlayFields) {
         com.craxiom.networksurvey.ui.tasks.OverlayFieldsDialog { showOverlayFields = false }
     }
+}
+
+/** #138: double back on the home root asks before exiting. */
+@Composable
+private fun ExitConfirmSetting() {
+    val context = LocalContext.current
+    val enabled by ExitConfirmPref.state(context)
+    val style = LocalInterfaceStyle.current
+    SwitchPreference(
+        title = stringResource(R.string.exit_confirm_setting_title),
+        summary = stringResource(R.string.exit_confirm_setting_summary),
+        checked = enabled,
+        onCheckedChange = { ExitConfirmPref.setEnabled(context, it) },
+        modifier = Modifier.heightIn(min = 48.dp),
+        insideMargin = PaddingValues(horizontal = style.cardPadding, vertical = style.parameterRowPadding + 6.dp),
+        startAction = {
+            Icon(Icons.AutoMirrored.Rounded.ExitToApp, null, Modifier.padding(end = 8.dp).size(24.dp),
+                tint = MaterialTheme.colorScheme.primary)
+        },
+    )
 }
 
 @Composable

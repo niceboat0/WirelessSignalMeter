@@ -1719,6 +1719,42 @@ class RootDiagViewModel internal constructor(
         applyCollectionPolicy()
     }
 
+    /** #138 exit: close a manual recording through the normal stop path so its files are finalised. */
+    internal fun stopRecordingForAppExit() {
+        DiagJournal.append(app, JSONObject().put("type", "app_exit").put("stage", "stop_recording")
+            .put("phase", qmdlState.value.phase.name).put("t", System.currentTimeMillis()))
+        stopQmdl()
+    }
+
+    internal fun recordingIdleForAppExit(): Boolean =
+        qmdlState.value.phase == QmdlPhase.Idle && !qmdlState.value.recovering
+
+    /** #138 exit: stop the root collector the same way the notification's stop action does. */
+    internal fun pauseForAppExit() {
+        DiagJournal.append(app, JSONObject().put("type", "app_exit").put("stage", "pause_collector")
+            .put("collector_active", collectorSessionActive()).put("t", System.currentTimeMillis()))
+        pausedForAppExit = true
+        pause()
+    }
+
+    internal fun collectorStoppedForAppExit(): Boolean = !collectorSessionActive()
+
+    /**
+     * The process can outlive an exit as a cached process; the next launch must not inherit the
+     * exit's pause, or DIAG would stay off until the user pressed retry.
+     */
+    internal fun resumeAfterAppExit() {
+        if (!pausedForAppExit) return
+        pausedForAppExit = false
+        if (!pausedByUser) return
+        timber.log.Timber.i("app_exit resume_collector_after_relaunch")
+        pausedByUser = false
+        restartAttempt = 0
+        applyCollectionPolicy(explicitRetry = true)
+    }
+
+    private var pausedForAppExit = false
+
     private fun collectorProcessAlive(): Boolean =
         capture?.processAlive == true || lingeringProcess?.isAlive == true
 
