@@ -60,6 +60,7 @@
     <string name="professional_tools_title">专业工具</string>
     <string name="tower_map_search_action">搜索工参</string>
     <string name="tower_map_layers_action">地图图层与打点</string>
+    <string name="tower_map_locate_coordinate">经纬度定位</string>
     <string name="tool_tower_map_title">基站地图</string>
     <string name="tool_band_lock_title">锁网</string>
     <string name="lock_ready">Root 与 DIAG 通道可用</string>

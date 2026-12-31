@@ -91,6 +91,7 @@
     <string name="professional_tools_title">Professional tools</string>
     <string name="tower_map_search_action">Search cell sites</string>
     <string name="tower_map_layers_action">Map layers and survey points</string>
+    <string name="tower_map_locate_coordinate">Locate coordinates</string>
     <string name="tool_tower_map_title">Cell tower map</string>
     <string name="tool_band_lock_title">Network lock</string>
     <string name="lock_ready">Root and DIAG channel available</string>
