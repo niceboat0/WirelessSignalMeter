@@ -124,7 +124,21 @@ class CqtLegacyBehaviorTest {
             File(active, RecordingLocationSidecar.ACTIVE_CQT_JOURNAL).writeText(text)
             recoverCqtJournal(active)
             val snapshot = File(active, RecordingLocationSidecar.ACTIVE_CQT)
-            out.append("recover: ").append(if (snapshot.isFile) snapshot.readText() else "none").append('\n')
+            out.append("recover: ").append(if (snapshot.isFile) canonical(org.json.JSONObject(snapshot.readText())) else "none").append('\n')
+        }
+
+        /**
+         * JSON with sorted keys. Key order of org.json output differs between Android releases
+         * (and the JVM stand-in), so the golden compares content, not map iteration order.
+         */
+        private fun canonical(value: Any?): String = when (value) {
+            is org.json.JSONObject -> value.keys().asSequence().toList().sorted()
+                .joinToString(",", "{", "}") { org.json.JSONObject.quote(it) + ":" + canonical(value.opt(it)) }
+            is org.json.JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonical(value.opt(it)) }
+            is String -> org.json.JSONObject.quote(value)
+            is Number -> org.json.JSONObject.numberToString(value)
+            null, org.json.JSONObject.NULL -> "null"
+            else -> value.toString()
         }
 
         private fun stats(files: List<File>) = readCqtSamples(files, TASK).joinToString(" ") { "${it.netType}:${it.rsrp}/${it.rsrq}/${it.sinr}" }
