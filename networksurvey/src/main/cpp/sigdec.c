@@ -729,7 +729,7 @@ static void sd_val_impl(struct sd *d, struct sd_br *r, uint32_t ni, int depth, c
         long cnt; sd_size(r, n, &cnt);
         if (r->err || cnt > 100000) { r->err = 1; return; }
         if (!hide) { sd_ind(o, depth); sd_put(o, "%s (%ld)\n", label, cnt); }
-        char il[16];
+        char il[32];
         int onl = d->naslist;
         if (!strcmp(label, "dedicatedNAS-MessageList") || !strcmp(label, "dedicatedInfoNASList-r15") || !strcmp(label, "dedicatedInfoNASList")) d->naslist = 1;
         enum sd_meas_list list = d->in_meas_config && depth == d->meas_parent_depth
