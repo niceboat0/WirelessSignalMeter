@@ -65,7 +65,7 @@ class ServingSummaryUnitTest {
     }
 
     private fun lines(isNr: Boolean, nsa: Boolean = false, band: String?, bandwidth: String?, frequency: String?, arfcn: Int) =
-        servingSummaryLines(isNr = isNr, nsa = nsa, band = band, bandwidth = bandwidth, rrc = "CONNECTED", sim = 1,
+        servingSummaryLines(isNr = isNr, nsa = nsa, band = band, bandwidth = bandwidth, rrc = null, sim = 0,
             pci = 412, arfcn = arfcn, frequency = frequency, site = "1234-3", tac = "6789")
 
     private fun assertOneUnitPerItem(items: List<SummaryItem>) {
