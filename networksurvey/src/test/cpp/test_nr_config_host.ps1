@@ -197,7 +197,9 @@ if (([NrConfigTest]::Ca(0x30002, 0, 0, 0) | ConvertFrom-Json).cc.Count -ne 0 -or
 foreach ($lengthDelta in -95,-49,-24,-1,1) {
     if ([NrConfigTest]::Ca(0x30002, 3, $lengthDelta, 0)) { throw 'Bad B9A7 length accepted' }
 }
-if ([NrConfigTest]::Ca(0x30003, 3, 0, 0) -or [NrConfigTest]::Ca(0x30002, 17, 0, 0) -or`n    [NrConfigTest]::Ca(0x30002, 17, -24, 0)) {`n    throw 'Unsupported B9A7 version or count accepted'
+if ([NrConfigTest]::Ca(0x30003, 3, 0, 0) -or [NrConfigTest]::Ca(0x30002, 17, 0, 0) -or
+    [NrConfigTest]::Ca(0x30002, 17, -24, 0)) {
+    throw 'Unsupported B9A7 version or count accepted'
 }
 foreach ($fault in 1..5) {
     if ([NrConfigTest]::Ca(0x30002, 3, 0, $fault)) { throw "Malformed B9A7 carrier accepted: $fault" }
