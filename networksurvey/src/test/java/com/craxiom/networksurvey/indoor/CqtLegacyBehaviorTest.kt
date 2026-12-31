@@ -15,9 +15,10 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 
 /**
- * Characterization of every CQT journal consumer on the synthetic corpus, recorded at
- * origin/main 2dfc6e3 before the reader refactor. The golden text is the contract: the
- * refactor may not change a single line of it.
+ * Characterization of every CQT journal consumer on the synthetic corpus. The golden text was
+ * recorded at origin/main 2dfc6e3 before the CqtReader refactor (with the then-inline CU and
+ * replay folds frozen in [LegacyCqtReference]); it now runs against the production code, and
+ * the refactor may not change a single line of it.
  *
  * Robolectric is only here for Android's own org.json; nothing else touches the framework.
  * Run with -Dcqt.golden.dump=<file> to print the current output instead of asserting.
@@ -25,6 +26,32 @@ import kotlin.io.path.createTempDirectory
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], application = android.app.Application::class)
 class CqtLegacyBehaviorTest {
+
+    @Test fun cuAndReplayFoldsMatchTheFrozenPreRefactorCode() {
+        for ((name, text) in CqtJournalCorpus.cases) {
+            val dir = createTempDirectory("cqt-equal").toFile()
+            try {
+                val journal = CqtJournalCorpus.write(dir, "t.cqt.jsonl", text)
+                for (origin in listOf(null, 1.5 to -2.25)) {
+                    val path = "task-data/location/t.cqt.jsonl"
+                    val images = mapOf(PLAN_PATH to PNG)
+                    val old = runCatching { LegacyCqtReference.cuJournalFrames(journal, path, T0 - 1, origin, images) }
+                    val now = runCatching { cuFrames(journal, path, T0 - 1, origin, images) }
+                    assertEquals(name, old.getOrNull(), now.getOrNull())
+                    assertEquals(name, old.exceptionOrNull()?.javaClass, now.exceptionOrNull()?.javaClass)
+                    assertEquals(name, old.exceptionOrNull()?.message, now.exceptionOrNull()?.message)
+                }
+                val rows = LegacyCqtReference.replayRows(journal, TASK, T0)
+                val times = (rows.map { it.first } + listOf(T0 - 1, T0 + 2_250, Long.MAX_VALUE)).distinct()
+                for (at in times) {
+                    val old = LegacyCqtReference.replayIndoorAt(rows, at)
+                    val now = replayAt(rows, at)
+                    assertEquals("$name@$at", old?.first?.toString(), now?.first?.toString())
+                    assertEquals("$name@$at", old?.second?.map { it.toString() }, now?.second?.map { it.toString() })
+                }
+            } finally { dir.deleteRecursively() }
+        }
+    }
 
     @Test fun everyConsumerMatchesTheGoldenOutput() {
         val actual = report()
@@ -108,14 +135,47 @@ class CqtLegacyBehaviorTest {
                 ?.let { "${it.first},${it.second}" } ?: "null"
         } catch (error: IllegalStateException) { "ERR ${error.message.orEmpty().take(24)}" }
 
-        /** The frames the CU branch keeps for one journal (before the refactor: the frozen copy). */
-        private fun cuFrames(file: File, path: String, start: Long, origin: Pair<Double, Double>?,
-                             images: Map<String, ByteArray>): List<String> =
-            LegacyCqtReference.cuJournalFrames(file, path, start, origin, images)
+        /** The frames the production CU branch keeps for one journal, rendered like [CqtFrameText]. */
+        internal fun cuFrames(file: File, path: String, start: Long, origin: Pair<Double, Double>?,
+                              images: Map<String, ByteArray>): List<String> {
+            val frames = linkedMapOf<Long, String>()
+            var nextId = 1L
+            CuTaskExport.cqtJournalFrames(file, path, start, origin, TASK,
+                loadPlan = { images[it] }, ensureActive = {},
+                put = { time, kind, payload, _ -> val id = nextId++; frames[id] = decode(time, kind, payload); id },
+                delete = { frames.remove(it) })
+            return frames.values.toList()
+        }
 
-        /** The replay fold (before the refactor: the frozen copy). */
-        private fun replayAt(rows: List<Pair<Long, org.json.JSONObject>>, time: Long) =
-            LegacyCqtReference.replayIndoorAt(rows, time)
+        private fun decode(time: Long, kind: Int, payload: ByteArray): String {
+            val buffer = java.nio.ByteBuffer.wrap(payload).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            return when (kind) {
+                16 -> {
+                    val scale = buffer.float
+                    val type = buffer.get().toInt()
+                    val name = ByteArray(128).also { buffer.get(it) }.takeWhile { it != 0.toByte() }.toByteArray().toString(Charsets.UTF_8)
+                    CqtFrameText.plan(time, scale, type, name, buffer.int, buffer.int, buffer.int)
+                }
+                20 -> CqtFrameText.chunk(time, payload[0].toInt() and 255, payload[1].toInt(), payload.size - 2)
+                1 -> {
+                    val x = buffer.float; val y = buffer.float
+                    buffer.float; buffer.float; buffer.float
+                    CqtFrameText.mark(time, x, y, buffer.short.toInt() and 0xffff)
+                }
+                else -> "?$kind@$time"
+            }
+        }
+
+        /** Production replay: origin row picked like the replay index query, then the shared fold. */
+        internal fun replayAt(rows: List<Pair<Long, org.json.JSONObject>>, time: Long): Pair<org.json.JSONObject, List<org.json.JSONObject>>? {
+            val originIndex = rows.indices.lastOrNull { i ->
+                rows[i].first <= time && rows[i].second.optString("type") in setOf("session", "floor_plan")
+            } ?: return null
+            val floor = rows[originIndex].second.optJSONObject("floor_plan") ?: return null
+            val bounds = com.craxiom.networksurvey.services.cqtReplayFloor(floor) ?: return null
+            val after = (originIndex + 1 until rows.size).filter { rows[it].first <= time }.map { rows[it].second }
+            return floor to com.craxiom.networksurvey.services.cqtReplayMarks(bounds, after)
+        }
 
         private val snapshotCases: Map<String, List<Pair<String, String>>> = linkedMapOf(
             "snapshot-only" to listOf("s.cqt.json" to

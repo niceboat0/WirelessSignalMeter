@@ -741,23 +741,13 @@ private fun cqtPoint(point: CqtCanvasPoint): String = buildString {
 internal fun recoverCqtJournal(root: File) {
     val journal = File(root, RecordingLocationSidecar.ACTIVE_CQT_JOURNAL)
     if (!journal.isFile) return
-    var session: JSONObject? = null
-    var floor: JSONObject? = null
-    val points = mutableListOf<JSONObject>()
-    com.craxiom.networksurvey.services.scanDatasetLines(journal) { _, _, line ->
-        val value = runCatching { JSONObject(line) }.getOrNull() ?: return@scanDatasetLines
-        when (value.optString("type")) {
-            "session" -> { session = value; floor = value.optJSONObject("floor_plan"); points.clear() }
-            "floor_plan" -> { floor = value.optJSONObject("floor_plan"); points.clear() }
-            "mark" -> value.optJSONObject("point")?.let { points += it }
-            "undo" -> if (points.isNotEmpty()) points.removeAt(points.lastIndex)
-        }
-    }
-    val owner = session ?: return
+    val read = com.craxiom.networksurvey.indoor.CqtReader.read(journal)
+    val owner = read.session ?: return
+    val current = read.current
     writeAtomicText(File(root, RecordingLocationSidecar.ACTIVE_CQT), JSONObject()
-        .put("mode", "CQT").put("task_id", owner.optString("task_id"))
-        .put("clock_id", owner.optString("clock_id")).put("floor_plan", floor ?: JSONObject.NULL)
-        .put("points", org.json.JSONArray(points)).put("recovered", true).toString())
+        .put("mode", "CQT").put("task_id", owner.row.optString("task_id"))
+        .put("clock_id", owner.row.optString("clock_id")).put("floor_plan", current?.floor?.toJson() ?: JSONObject.NULL)
+        .put("points", org.json.JSONArray(current?.marks.orEmpty().map { it.toJson() })).put("recovered", true).toString())
 }
 
 private fun gnssJson(fix: RecordedFix?): String {
