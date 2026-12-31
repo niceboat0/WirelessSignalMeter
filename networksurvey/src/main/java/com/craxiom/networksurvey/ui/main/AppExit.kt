@@ -12,6 +12,7 @@ import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.services.RootDiagCollectorService
 import com.craxiom.networksurvey.services.SpeedTestService
 import com.craxiom.networksurvey.services.TestPlanService
+import com.craxiom.networksurvey.ui.cellular.baidumap.MapTrack
 import com.craxiom.networksurvey.ui.rootdiag.QmdlPhase
 import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
 import kotlinx.coroutines.delay
@@ -148,9 +149,14 @@ internal object AppExitCoordinator {
         RootDiagCollectorService.stop(context)
         forceStop(context, RootDiagCollectorService::class.java)
 
+        val mapPointsCleared = runCatching { MapTrack.clearTransient(context) }
+            .onFailure { Timber.w(it, "app_exit map_transient_clear_failed") }
+            .isSuccess
+
         Timber.i(
-            "app_exit finish traffic_stopped=%s recording_stopped=%s collector_stopped=%s elapsed_ms=%d",
-            trafficStopped, recordingStopped, collectorStopped, android.os.SystemClock.elapsedRealtime() - started,
+            "app_exit finish traffic_stopped=%s recording_stopped=%s collector_stopped=%s map_transient_cleared=%s elapsed_ms=%d",
+            trafficStopped, recordingStopped, collectorStopped, mapPointsCleared,
+            android.os.SystemClock.elapsedRealtime() - started,
         )
         exitedInProcess = true
         activity.finishAndRemoveTask()
