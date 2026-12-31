@@ -117,6 +117,9 @@ import com.craxiom.networksurvey.ui.rootdiag.RootDiagViewModel
 import com.craxiom.networksurvey.ui.rootdiag.SimSelection
 import com.craxiom.networksurvey.ui.rootdiag.mapDiagNeighbors
 import com.craxiom.networksurvey.ui.rootdiag.mapDiagServingStation
+import com.craxiom.networksurvey.ui.rootdiag.CqtSignalSample
+import com.craxiom.networksurvey.ui.rootdiag.RootDiagStatus
+import com.craxiom.networksurvey.ui.rootdiag.diagSim
 import com.craxiom.networksurvey.util.CoordConverter
 import com.craxiom.networksurvey.util.SignalGrade
 import kotlinx.coroutines.Dispatchers
@@ -159,12 +162,34 @@ fun BaiduTowerMapScreen(
             else {
                 val target by SimSelection.target.collectAsStateWithLifecycle()
                 val measurements = rememberMapMeasurements(servingCellInfo, target.subscriptionId ?: subscriptionId, target.count == 1)
+                val diagSignal = rootDiag?.signal?.collectAsStateWithLifecycle()?.value
+                    ?: com.craxiom.networksurvey.ui.rootdiag.DiagMapFeed.snapshot()
+                val diagRunning = diagSignal?.status == RootDiagStatus.Running ||
+                    com.craxiom.networksurvey.ui.rootdiag.DiagMapFeed.running
+                val diagStation = (diagSignal?.mapDiagServingStation()
+                    ?: com.craxiom.networksurvey.ui.rootdiag.DiagMapFeed.servingStation())
+                    ?.takeIf { it.rsrp in -160..-20 }
+                val diagSamples = remember(diagSignal) {
+                    diagSignal?.records.orEmpty().asSequence()
+                        .filter { it.type == "serving" &&
+                            (diagSignal?.selectedSim ?: 0).let { sim -> sim == 0 || it.data.diagSim() == sim } }
+                        .mapNotNull { record ->
+                            val rsrp = record.data.optDouble("rsrp", Double.NaN)
+                            if (rsrp !in -160.0..-20.0) null else CqtSignalSample(
+                                elapsedRealtimeMs = record.receivedAt,
+                                wallTimeMs = record.data.optLong("received_time_ms", 0),
+                                rsrpDbm = rsrp,
+                                rat = record.data.optString("rat").takeIf(String::isNotBlank),
+                            )
+                        }.distinctBy { it.elapsedRealtimeMs }.sortedBy { it.elapsedRealtimeMs }.toList()
+                }
                 CqtFloorPlanPanel(content, showReplayButton = false, station = {
-                    (rootDiag?.signal?.value?.mapDiagServingStation()
-                        ?: com.craxiom.networksurvey.ui.rootdiag.DiagMapFeed.servingStation())
-                        ?.takeIf { it.rsrp in -160..-20 }
-                        ?: measurements?.serving?.servingCell?.toStationInfo()
-                })
+                    when {
+                        diagStation != null -> diagStation to "diag"
+                        diagRunning -> null
+                        else -> measurements?.serving?.servingCell?.toStationInfo()?.let { it to "android" }
+                    }
+                }, signalSource = { if (diagRunning) "diag" else "android" }, signalSamples = { diagSamples })
             }
         }
         return

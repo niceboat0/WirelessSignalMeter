@@ -63,6 +63,7 @@ internal data class CqtCanvasPoint(
     val rat: String? = null,
     val rsrqDb: Int? = null,
     val sinrDb: Int? = null,
+    val signalSource: String? = null,
 ) {
     fun fits(plan: CqtFloorPlan): Boolean =
         canvasWidthPx == plan.widthPx && canvasHeightPx == plan.heightPx &&
@@ -74,6 +75,16 @@ internal data class CqtCanvasPoint(
         clockId == receivedClockId &&
             kotlin.math.abs(elapsedRealtimeMs - receivedElapsedMs) <= LOCATION_ALIGN_WINDOW_MS
 }
+
+internal data class CqtSignalSample(
+    val elapsedRealtimeMs: Long,
+    val wallTimeMs: Long,
+    val rsrpDbm: Double,
+    val rat: String? = null,
+    val source: String = "diag",
+)
+
+internal fun shouldUseAndroidCqtFallback(signalSource: String?): Boolean = signalSource != "diag"
 
 internal data class CanvasFit(val left: Float, val top: Float, val width: Float, val height: Float)
 

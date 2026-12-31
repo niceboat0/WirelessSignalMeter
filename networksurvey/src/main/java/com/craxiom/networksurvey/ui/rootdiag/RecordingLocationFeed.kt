@@ -191,7 +191,7 @@ internal class RecordingLocationCoordinator(
                 val target = SimSelection.target.value
                 val sample = target.subscriptionId?.let(androidSamples::get)
                     ?: androidSamples.values.singleOrNull()?.takeIf { target.count <= 1 }
-                val fallback = sample?.takeIf {
+                val fallback = sample?.takeIf { shouldUseAndroidCqtFallback(point.signalSource) &&
                     point.elapsedRealtimeMs - it.first in 0..5_000
                 }?.second?.takeIf { point.rsrpDbm == null }
                 val stored = point.copy(clockId = clock, taskId = taskId, gnss = feed.latestFix(),
@@ -201,6 +201,11 @@ internal class RecordingLocationCoordinator(
                     rat = point.rat ?: fallback?.networkType,
                     rsrqDb = point.rsrqDb ?: fallback?.rsrq?.takeIf { it in -45..10 },
                     sinrDb = point.sinrDb ?: fallback?.sinr?.takeIf { it in -40..50 })
+                if (stored.signalSource == "diag" && stored.rsrpDbm == null) {
+                    Timber.i("cqt_mark signal_source=diag_unavailable task=%s", taskId.take(16))
+                } else {
+                    Timber.i("cqt_mark signal_source=%s task=%s", stored.signalSource ?: "unknown", taskId.take(16))
+                }
                 stored.takeIf { sidecar.mark(it) }
             },
             onUndo = { sidecar.undo() },

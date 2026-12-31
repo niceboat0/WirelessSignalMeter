@@ -107,6 +107,7 @@ internal object CuTaskExport {
                 file.extension == "gpx" && (!hasTaskGpx || path.startsWith("task-data/"))
             }
             val hasTaskCqt = source.files.keys.any { it.startsWith("task-data/") && it.endsWith(".cqt.jsonl") }
+            val indoorOriginMeters = if (indoor) cqtOriginMeters(source.files, task.optString("task_id"), hasTaskCqt) else null
             val rawFiles = source.files.filter { (path, file) -> path.startsWith("raw/") && file.extension in setOf("qmdl", "dlf") }
             check(rawFiles.isNotEmpty()) { "没有 QMDL 原始记录，无法生成 CU" }
             /* TestInfo is emitted before the frame scan below. Resolve the first
@@ -292,9 +293,27 @@ internal object CuTaskExport {
                                         val height = plan.optDouble("height_px")
                                         val ids = mutableListOf<Long>()
 
+                                        check(scale.isFinite() && scale > 0) {
+                                            timber.log.Timber.w(
+                                                "CU CQT export blocked: missing floor scale task=%s",
+                                                task.optString("task_id"),
+                                            )
+                                            "CQT 楼层图未设置米/像素比例尺，无法导出室内相对坐标。请先设置比例尺再导出 CU。"
+                                        }
                                         if (scale.isFinite() && scale > 0 && x in 0.0..plan.optDouble("width_px") && y in 0.0..height) {
-                                            ids += put(point.optLong("wall_time_ms", time), 1, le(22).putFloat((x * scale).toFloat())
-                                                .putFloat(((height - y) * scale).toFloat()).putFloat(0f).putFloat(0f).putFloat(0f).putShort(satelliteCount(point).toShort()).array(), true)
+                                            val absoluteX = x * scale
+                                            val absoluteY = (height - y) * scale
+                                            val origin = indoorOriginMeters ?: (absoluteX to absoluteY)
+                                            ids += put(
+                                                point.optLong("wall_time_ms", time),
+                                                1,
+                                                le(22)
+                                                    .putFloat((absoluteX - origin.first).toFloat())
+                                                    .putFloat((absoluteY - origin.second).toFloat())
+                                                    .putFloat(0f).putFloat(0f).putFloat(0f)
+                                                    .putShort(satelliteCount(point).toShort()).array(),
+                                                true,
+                                            )
                                         }
                                         marks += ids
                                     }
@@ -576,6 +595,48 @@ internal object CuTaskExport {
     private fun gps(point: JSONObject): ByteArray = le(22).putFloat(point.getDouble("longitude").toFloat())
         .putFloat(point.getDouble("latitude").toFloat()).putFloat(point.optDouble("altitude", 0.0).toFloat())
         .putFloat(0f).putFloat((point.optDouble("speed_mps", 0.0) * 3.6).toFloat()).putShort(satelliteCount(point).toShort()).array()
+
+    private fun cqtOriginMeters(files: Map<String, File>, taskId: String, hasTaskCqt: Boolean): Pair<Double, Double>? {
+        data class Candidate(val time: Long, val xMeters: Double, val yMeters: Double)
+        val candidates = mutableListOf<Candidate>()
+        val journals = files.entries.filter { (path, file) ->
+            file.extension == "jsonl" && path.endsWith(".cqt.jsonl") && (!hasTaskCqt || path.startsWith("task-data/"))
+        }
+        for ((path, file) in journals) {
+            var floor: JSONObject? = null
+            var floorStart = candidates.size
+            scanDatasetLines(file) { _, _, text ->
+                val row = runCatching { JSONObject(text) }.getOrNull() ?: return@scanDatasetLines
+                if (row.optString("task_id").let { it.isNotBlank() && it != taskId }) return@scanDatasetLines
+                when (row.optString("type")) {
+                    "session", "floor_plan" -> {
+                        floor = row.optJSONObject("floor_plan")
+                        floorStart = candidates.size
+                    }
+                    "mark" -> {
+                        val point = row.optJSONObject("point") ?: return@scanDatasetLines
+                        val plan = floor ?: return@scanDatasetLines
+                        val x = point.optDouble("x_px", Double.NaN)
+                        val y = point.optDouble("y_px", Double.NaN)
+                        val width = plan.optDouble("width_px", Double.NaN)
+                        val height = plan.optDouble("height_px", Double.NaN)
+                        val scale = plan.optDouble("meters_per_pixel", Double.NaN)
+                        if (x !in 0.0..width || y !in 0.0..height || !x.isFinite() || !y.isFinite()) return@scanDatasetLines
+                        check(scale.isFinite() && scale > 0) {
+                            timber.log.Timber.w("CU CQT export blocked: missing floor scale task=%s", taskId)
+                            "CQT 楼层图未设置米/像素比例尺，无法导出室内相对坐标。请先设置比例尺再导出 CU。"
+                        }
+                        candidates += Candidate(point.optLong("wall_time_ms", row.optLong("wall_time_ms")),
+                            x * scale, (height - y) * scale)
+                    }
+                    "undo" -> if (candidates.size > floorStart) candidates.removeAt(candidates.lastIndex)
+                }
+            }
+        }
+        val first = candidates.minByOrNull { it.time } ?: return null
+        timber.log.Timber.i("CU CQT relative origin selected task=%s time_ms=%d", taskId, first.time)
+        return first.xMeters to first.yMeters
+    }
 
     private fun satelliteCount(point: JSONObject): Int {
         val count = point.optInt("satellite_count", -1).takeIf { it >= 0 }

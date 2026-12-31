@@ -291,7 +291,7 @@ class CuTaskExportTest {
         } finally { root.deleteRecursively() }
     }
 
-    @Test fun cqtUndoRetainsFirstMarkAndExportsImageChunksAndMeasuredScale() = runTest {
+    @Test fun cqtUsesRelativeStartCoordinatesAndExportsImageChunksAndMeasuredScale() = runTest {
         val root = createTempDirectory("cu-cqt").toFile()
         try {
             val files = linkedMapOf<String, File>()
@@ -301,23 +301,81 @@ class CuTaskExportTest {
             files["task-data/location/track.cqt.jsonl"] = File(root, "track.cqt.jsonl").apply { writeText(listOf(
                 """{"type":"session","wall_time_ms":$start,"floor_plan":{"file":"floor.cqt-plan","kind":"image","width_px":1000,"height_px":1000,"meters_per_pixel":0.1}}""",
                 """{"type":"mark","point":{"wall_time_ms":${start + 500},"x_px":100,"y_px":200,"rsrp_dbm":-90}}""",
-                """{"type":"mark","point":{"wall_time_ms":${start + 500},"x_px":300,"y_px":400}}""",
+                """{"type":"mark","point":{"wall_time_ms":${start + 550},"x_px":300,"y_px":400}}""",
+                """{"type":"mark","point":{"wall_time_ms":${start + 575},"x_px":500,"y_px":600}}""",
                 """{"type":"undo","wall_time_ms":${start + 600}}""",
             ).joinToString("\n", postfix = "\n")) }
             TaskDatasetSource(root, files, task("CQT")).use { source ->
                 val out = ByteArrayOutputStream()
                 CuTaskExport.write(source, 1, out)
-                val rows = frames(out.toByteArray())
-                assertEquals(1, rows.count { it.kind == 1 })
-                val xy = ByteBuffer.wrap(rows.single { it.kind == 1 }.payload).order(ByteOrder.LITTLE_ENDIAN)
-                assertEquals(10f, xy.float, 0.0f)
-                assertEquals(80f, xy.float, 0.0f)
+                val bytes = out.toByteArray()
+                assertEquals(1, bytes[34].toInt())
+                val rows = frames(bytes)
+                val gps = rows.filter { it.kind == 1 }
+                assertEquals(2, gps.size)
+                ByteBuffer.wrap(gps[0].payload).order(ByteOrder.LITTLE_ENDIAN).run {
+                    assertEquals(0f, float, 0.0f)
+                    assertEquals(0f, float, 0.0f)
+                }
+                ByteBuffer.wrap(gps[1].payload).order(ByteOrder.LITTLE_ENDIAN).run {
+                    assertEquals(20f, float, 0.0001f)
+                    assertEquals(-20f, float, 0.0001f)
+                }
                 val chunks = rows.filter { it.kind == 20 }
                 assertEquals(listOf(1, 2), chunks.map { it.payload[0].toInt() })
                 assertEquals(listOf(1, 0), chunks.map { it.payload[1].toInt() })
                 val merged = chunks.fold(byteArrayOf()) { bytes, frame -> bytes + frame.payload.drop(2) }
                 assertArrayEquals(image, merged)
                 assertEquals(145, rows.single { it.kind == 16 }.payload.size)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun cqtCuExportRejectsMarksWithoutMeterScale() = runTest {
+        val root = createTempDirectory("cu-cqt-no-scale").toFile()
+        try {
+            val files = linkedMapOf<String, File>()
+            addRaw(root, files)
+            files["task-data/location/track.cqt.jsonl"] = File(root, "track.cqt.jsonl").apply { writeText(listOf(
+                """{"type":"session","wall_time_ms":$start,"floor_plan":{"kind":"image","width_px":1000,"height_px":1000}}""",
+                """{"type":"mark","point":{"wall_time_ms":${start + 500},"x_px":100,"y_px":200}}""",
+            ).joinToString("\n", postfix = "\n")) }
+            TaskDatasetSource(root, files, task("CQT")).use { source ->
+                val out = ByteArrayOutputStream()
+                val failure = runCatching { CuTaskExport.write(source, 1, out) }.exceptionOrNull()
+                assertTrue(failure?.message.orEmpty().contains("米/像素比例尺"))
+                assertEquals(0, out.size())
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun cqtOriginUsesEarliestMarkNotArchiveIterationOrder() = runTest {
+        val root = createTempDirectory("cu-cqt-order").toFile()
+        try {
+            val files = linkedMapOf<String, File>()
+            addRaw(root, files)
+            val floor = "\"floor_plan\":{\"kind\":\"image\",\"width_px\":1000,\"height_px\":1000,\"meters_per_pixel\":0.1}"
+            files["task-data/location/later.cqt.jsonl"] = File(root, "later.cqt.jsonl").apply { writeText(listOf(
+                """{"type":"session","task_id":"task","wall_time_ms":${start + 200},$floor}""",
+                """{"type":"mark","task_id":"task","wall_time_ms":${start + 300},"point":{"wall_time_ms":${start + 300},"x_px":500,"y_px":500}}""",
+            ).joinToString("\n", postfix = "\n")) }
+            files["task-data/location/earlier.cqt.jsonl"] = File(root, "earlier.cqt.jsonl").apply { writeText(listOf(
+                """{"type":"session","task_id":"task","wall_time_ms":${start},$floor}""",
+                """{"type":"mark","task_id":"task","wall_time_ms":${start + 100},"point":{"wall_time_ms":${start + 100},"x_px":100,"y_px":200}}""",
+            ).joinToString("\n", postfix = "\n")) }
+            TaskDatasetSource(root, files, task("CQT")).use { source ->
+                val out = ByteArrayOutputStream()
+                CuTaskExport.write(source, 1, out)
+                val gps = frames(out.toByteArray()).filter { it.kind == 1 }
+                assertEquals(2, gps.size)
+                ByteBuffer.wrap(gps[0].payload).order(ByteOrder.LITTLE_ENDIAN).run {
+                    assertEquals(0f, float, 0.0001f)
+                    assertEquals(0f, float, 0.0001f)
+                }
+                ByteBuffer.wrap(gps[1].payload).order(ByteOrder.LITTLE_ENDIAN).run {
+                    assertEquals(40f, float, 0.0001f)
+                    assertEquals(-30f, float, 0.0001f)
+                }
             }
         } finally { root.deleteRecursively() }
     }

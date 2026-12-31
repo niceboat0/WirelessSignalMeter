@@ -200,6 +200,13 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
             ORDER BY r.time_ms DESC,r.id DESC LIMIT 512""", arrayOf(time.toString(), since.toString(), time.toString()),
     ).use { c -> buildList { while (c.moveToNext()) add(readRow(c)) } }
 
+    fun servingSamplesBetween(from: Long, to: Long, limit: Int = 10_000): List<TaskReplayRow> = db.rawQuery(
+        "SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay " +
+            "WHERE category='parameters' AND kind='serving' AND time_ms>=? AND time_ms<=? " +
+            "ORDER BY time_ms,id LIMIT ?",
+        arrayOf(from.toString(), to.toString(), limit.coerceIn(1, 50_000).toString()),
+    ).use { c -> buildList { while (c.moveToNext()) add(readRow(c)) } }
+
     fun nasStateAt(time: Long): List<TaskReplayRow> = db.rawQuery(
         """SELECT r.id,r.time_ms,r.category,r.path,r.offset,r.bytes,r.inline_data FROM replay r
             WHERE r.category='signaling' AND r.kind IN ('nas_pdu','nas_qos','nas_mm','nas_release','nas_reject')

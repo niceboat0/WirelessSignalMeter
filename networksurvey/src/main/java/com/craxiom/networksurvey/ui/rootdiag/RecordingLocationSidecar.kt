@@ -732,6 +732,7 @@ private fun cqtPoint(point: CqtCanvasPoint): String = buildString {
     append(",\"rat\":").append(point.rat?.let(::jsonString) ?: "null")
     append(",\"rsrq_db\":").append(point.rsrqDb ?: "null")
     append(",\"sinr_db\":").append(point.sinrDb ?: "null")
+    append(",\"signal_source\":").append(point.signalSource?.let(::jsonString) ?: "null")
     append(",\"gnss\":").append(gnssJson(point.gnss))
     append("}")
 }
