@@ -11,7 +11,6 @@ class UiTokensTest {
     private val engineering = InterfaceStyle.ENGINEERING.tokens
     private val dashboard = InterfaceStyle.DASHBOARD.tokens
     private val outdoor = InterfaceStyle.OUTDOOR.tokens
-    private val minimal = InterfaceStyle.MINIMAL.tokens
 
     @Test fun standardIsTheDefaultAndKeepsTheClassicCardGeometry() {
         assertEquals(InterfaceStyle.STANDARD, InterfaceStyle.DEFAULT)
@@ -58,11 +57,6 @@ class UiTokensTest {
         assertEquals(KpiLayout.LARGE_GRID, outdoor.kpiLayout)
         // Portrait phones keep one wide parameter column for the large type.
         assertEquals(1, 1 + outdoor.parameterColumnBreakpoints.count { 411 >= it })
-    }
-
-    @Test fun minimalShowsOnlySummaryAndHeadlineGrid() {
-        val visible = SignalSection.entries.filterNot(minimal::isHidden)
-        assertEquals(listOf(SignalSection.SUMMARY, SignalSection.KPI), visible)
     }
 
     @Test fun everyPairOfStylesDiffersInAtLeastTwoDimensions() {
