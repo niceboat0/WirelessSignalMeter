@@ -101,8 +101,10 @@ import com.craxiom.networksurvey.model.SurveyLocationMode
 import com.craxiom.networksurvey.services.TaskReplayController
 import com.craxiom.networksurvey.listeners.ICellularSurveyRecordListener
 import com.craxiom.networksurvey.model.CellularRecordWrapper
+import com.craxiom.networksurvey.model.CellularProtocol
 import com.craxiom.networksurvey.model.EngineeringParam
 import com.craxiom.networksurvey.model.StationInfo
+import com.craxiom.networksurvey.ui.cellular.rememberSignalBarColors
 import com.craxiom.networksurvey.ui.dashboard.DashboardCardDefaults
 import com.craxiom.networksurvey.ui.common.StyledCard
 import com.craxiom.networksurvey.ui.theme.LocalUiTokens
@@ -127,6 +129,7 @@ import kotlinx.coroutines.withContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import java.util.Locale
+import timber.log.Timber
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -211,6 +214,7 @@ fun BaiduTowerMapScreen(
     var detail by remember { mutableStateOf<EngineeringParam?>(null) }
     var detailOrigin by remember { mutableStateOf<EngineeringParam?>(null) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
+    var showCoordinateLocate by rememberSaveable { mutableStateOf(false) }
     var showLayers by rememberSaveable { mutableStateOf(false) }
     var showLocationInfo by rememberSaveable { mutableStateOf(false) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
@@ -468,6 +472,7 @@ fun BaiduTowerMapScreen(
                 onBackClick = onBackButtonPressed,
                 appBarActions = listOf(
                     AppBarAction(R.drawable.ic_search_24, R.string.tower_map_search_action, onClick = { showSearch = true }),
+                    AppBarAction(R.drawable.ic_my_location, R.string.tower_map_locate_coordinate, onClick = { showCoordinateLocate = true }),
                     AppBarAction(R.drawable.ic_layers, R.string.tower_map_layers_action, onClick = { showLayers = true }),
                 ),
             )
@@ -479,6 +484,7 @@ fun BaiduTowerMapScreen(
                 cell = servingParam,
                 linkStatus = linkStatus,
                 pointCount = pointCount,
+                signalProtocol = if (BaiduMapArea.is5G(servingStation?.networkType)) CellularProtocol.NR else CellularProtocol.LTE,
                 onOpenCell = {
                     servingParam?.let { param ->
                         selected = param
@@ -623,6 +629,19 @@ fun BaiduTowerMapScreen(
         )
     }
 
+    if (showCoordinateLocate) {
+        CoordinateLocateSheet(
+            onDismiss = { showCoordinateLocate = false },
+            onLocate = { latitude, longitude ->
+                showCoordinateLocate = false
+                follow = false
+                val bd = CoordConverter.wgs84ToBd09(latitude, longitude)
+                Timber.i("tower_map coordinate_locate lat=%.6f lon=%.6f", latitude, longitude)
+                map?.baiduMap?.animateMapStatus(MapStatusUpdateFactory.newLatLngZoom(LatLng(bd[0], bd[1]), 16f))
+            },
+        )
+    }
+
     val nearbySectors by produceState(emptyList<EngineeringParam>(), detailOrigin?.id, db) {
         val origin = detailOrigin
         value = if (origin == null) emptyList() else withContext(Dispatchers.IO) {
@@ -656,6 +675,24 @@ fun BaiduTowerMapScreen(
         EngineeringSectorSheet(
             param,
             onDismiss = { detail = null; detailOrigin = null },
+            onLocate = {
+                if (BaiduMapArea.isValid(param.lat, param.lon)) {
+                    follow = false
+                    val bd = CoordConverter.wgs84ToBd09(param.lat, param.lon)
+                    map?.baiduMap?.animateMapStatus(MapStatusUpdateFactory.newLatLngZoom(LatLng(bd[0], bd[1]), 16f))
+                    Timber.i("tower_map sector_locate id=%d lat=%.6f lon=%.6f", param.id, param.lat, param.lon)
+                } else Toast.makeText(context, "该扇区没有有效经纬度", Toast.LENGTH_SHORT).show()
+            },
+            onNavigate = {
+                if (BaiduMapArea.isValid(param.lat, param.lon)) {
+                    val uri = android.net.Uri.parse("geo:${param.lat},${param.lon}?q=${param.lat},${param.lon}(${android.net.Uri.encode(param.displayName)})")
+                    runCatching { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), "导航到小区")) }
+                        .onFailure {
+                            Timber.w(it, "tower_map navigation_unavailable sector_id=%d", param.id)
+                            Toast.makeText(context, "未找到可用的地图或导航应用", Toast.LENGTH_SHORT).show()
+                        }
+                } else Toast.makeText(context, "该扇区没有有效经纬度", Toast.LENGTH_SHORT).show()
+            },
             nearbyPosition = if (index >= 0 && nearbySectors.size > 1) (index + 1) to nearbySectors.size else null,
             onPreviousSector = { selectNearby(-1) },
             onNextSector = { selectNearby(1) },
@@ -723,11 +760,13 @@ private fun MapSignalCard(
     cell: EngineeringParam?,
     linkStatus: String,
     pointCount: Int,
+    signalProtocol: CellularProtocol,
     onOpenCell: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val tokens = LocalUiTokens.current
+    val signalPalettes = rememberSignalBarColors(signalProtocol)
     val label = MaterialTheme.typography.labelSmall.copy(fontSize = tokens.kpiLabelSize)
     // Same card as the signal page: margins, radius, padding, border and colour follow the style.
     StyledCard(modifier, contentPadding = tokens.cardPadding * 0.75f) {
@@ -764,11 +803,11 @@ private fun MapSignalCard(
                 val nr = BaiduMapArea.is5G(station.networkType)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MapSignalValue(if (nr) "SS-RSRP" else "RSRP", rsrp?.let { "$it dBm" },
-                        Modifier.weight(1.25f), rsrp?.let(SignalGrade::barRatioRsrp))
+                        Modifier.weight(1.25f), rsrp?.let(SignalGrade::barRatioRsrp), rsrp?.let { signalPalettes[0].color(it.toDouble()) })
                     MapSignalValue("RSRQ", rsrq?.let { "$it dB" },
-                        Modifier.weight(1f), rsrq?.let(SignalGrade::barRatioRsrq))
+                        Modifier.weight(1f), rsrq?.let(SignalGrade::barRatioRsrq), rsrq?.let { signalPalettes[1].color(it.toDouble()) })
                     MapSignalValue("SINR", sinr?.let { "$it dB" },
-                        Modifier.weight(1f), sinr?.let(SignalGrade::barRatioSinr))
+                        Modifier.weight(1f), sinr?.let(SignalGrade::barRatioSinr), sinr?.let { signalPalettes[2].color(it.toDouble()) })
                     MapSignalValue("PCI", station.pci.takeIf { it >= 0 }?.toString(), Modifier.weight(0.65f))
                 }
                 FlowRow(
@@ -789,7 +828,7 @@ private fun MapSignalCard(
 }
 
 @Composable
-private fun MapSignalValue(label: String, value: String?, modifier: Modifier, progress: Float? = null) {
+private fun MapSignalValue(label: String, value: String?, modifier: Modifier, progress: Float? = null, progressColor: Color? = null) {
     val colors = MaterialTheme.colorScheme
     val tokens = LocalUiTokens.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -799,7 +838,7 @@ private fun MapSignalValue(label: String, value: String?, modifier: Modifier, pr
             fontFeatureSettings = "tnum"), fontWeight = FontWeight.SemiBold)
         if (progress != null) LinearProgressIndicator(
             progress = { progress }, modifier = Modifier.fillMaxWidth().height(tokens.signalBarHeight),
-            color = colors.primary, trackColor = colors.surfaceContainerHighest,
+            color = progressColor ?: colors.primary, trackColor = colors.surfaceContainerHighest,
             gapSize = 0.dp, drawStopIndicator = {},
         )
     }
@@ -989,6 +1028,24 @@ private fun MapLegendEntry(label: String, color: Int) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).background(Color(color), CircleShape))
         Text(label, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CoordinateLocateSheet(onDismiss: () -> Unit, onLocate: (Double, Double) -> Unit) {
+    var latitude by rememberSaveable { mutableStateOf("") }
+    var longitude by rememberSaveable { mutableStateOf("") }
+    val lat = latitude.toDoubleOrNull()?.takeIf { it in -90.0..90.0 }
+    val lon = longitude.toDoubleOrNull()?.takeIf { it in -180.0..180.0 }
+    AppBottomSheet(show = true, title = "经纬度定位", onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(latitude, { latitude = it }, Modifier.fillMaxWidth(), label = { Text("纬度") }, singleLine = true)
+            OutlinedTextField(longitude, { longitude = it }, Modifier.fillMaxWidth(), label = { Text("经度") }, singleLine = true)
+            TextButton(onClick = { if (lat != null && lon != null) onLocate(lat, lon) }, enabled = lat != null && lon != null) {
+                Text("定位")
+            }
+        }
     }
 }
 
