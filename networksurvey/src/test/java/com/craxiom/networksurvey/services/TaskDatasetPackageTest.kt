@@ -156,4 +156,21 @@ class TaskDatasetPackageTest {
             }
         } finally { root.deleteRecursively() }
     }
+
+    @Test fun servingSamplesAreIndexedByReplayTimeForCqtRoute() {
+        val root = createTempDirectory("cqt-serving-samples").toFile()
+        try {
+            val diag = File(root, "diagnostics.jsonl").apply { writeText(listOf(
+                """{"type":"diag_record","record":{"type":"serving","received_time_ms":1500,"rsrp":-91,"rat":"LTE"}}""",
+                """{"type":"diag_record","record":{"type":"serving","received_time_ms":2000,"rsrp":-93,"rat":"LTE"}}""",
+            ).joinToString("\n", postfix = "\n")) }
+            val source = TaskDatasetSource(root, mapOf("task-data/diagnostics.jsonl" to diag),
+                JSONObject().put("task_id", "test").put("started_at", 1000))
+            TaskDatasetReplay(source).use { replay ->
+                val samples = replay.servingSamplesBetween(1000, 2500)
+                assertEquals(listOf(1500L, 2000L), samples.map { it.time })
+                assertEquals(listOf(-91, -93), samples.map { it.data.optInt("rsrp") })
+            }
+        } finally { root.deleteRecursively() }
+    }
 }

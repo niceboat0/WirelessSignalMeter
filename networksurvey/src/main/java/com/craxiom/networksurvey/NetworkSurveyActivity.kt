@@ -31,6 +31,7 @@ import com.craxiom.networksurvey.listeners.IGnssFailureListener
 import com.craxiom.networksurvey.services.NetworkSurveyService
 import com.craxiom.networksurvey.services.NetworkSurveyService.SurveyServiceBinder
 import com.craxiom.networksurvey.ui.cellular.baidumap.ForegroundMapTrack
+import com.craxiom.networksurvey.ui.main.AppExitHost
 import com.craxiom.networksurvey.ui.main.DeepLinkViewModel
 import com.craxiom.networksurvey.ui.main.MainCompose
 import com.craxiom.networksurvey.ui.main.SharedViewModel
@@ -51,7 +52,7 @@ import timber.log.Timber
  * details, display them to a user, and also (optionally) write them to a file.
  */
 @AndroidEntryPoint
-class NetworkSurveyActivity : AppCompatActivity(), StartupDialogActions {
+class NetworkSurveyActivity : AppCompatActivity(), StartupDialogActions, AppExitHost {
 
     private val deepLinkViewModel: DeepLinkViewModel by viewModels()
     private val sharedViewModel: SharedViewModel by viewModels()
@@ -442,6 +443,16 @@ class NetworkSurveyActivity : AppCompatActivity(), StartupDialogActions {
 
     override fun onBackgroundLocationDenied() {
         PreferenceUtils.denyBackgroundLocationPermission(this)
+    }
+
+    override fun isSurveyLoggingActive(): Boolean = networkSurveyService?.isAnySurveyActive == true
+
+    override fun stopSurveyServiceForExit() {
+        // Unbinding in onPause (after finishAndRemoveTask) lets the stopped service be destroyed;
+        // its onDestroy stops every file log and releases its wake lock.
+        Timber.i("app_exit stop_survey_service logging=%s", isSurveyLoggingActive())
+        mapTrack.detach()
+        stopService(Intent(applicationContext, NetworkSurveyService::class.java))
     }
 
     override fun onGnssFailureAcknowledged(rememberDecision: Boolean) {

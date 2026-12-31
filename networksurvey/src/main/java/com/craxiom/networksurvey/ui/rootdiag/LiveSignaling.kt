@@ -38,3 +38,26 @@ internal fun liveRowDelayMs(previous: DiagRecord?, next: DiagRecord, elapsedMs: 
     val spacing = if (interval > 0) interval else 55L
     return maxOf(hold, spacing - elapsedMs.coerceAtLeast(0L))
 }
+
+internal class SignalingQueueDiagnostics {
+    private val lastModemTimeByStream = mutableMapOf<String, Long>()
+
+    var pendingOverflowCount: Long = 0
+        private set
+    var modemTimeBackstepCount: Long = 0
+        private set
+    var modemTimeBackstepMaxMs: Long = 0
+        private set
+
+    fun enqueued(record: DiagRecord, droppedOldest: Boolean) {
+        if (droppedOldest) pendingOverflowCount++
+
+        val modemTime = record.data.optLong("modem_time_ms").takeIf { it > 0 } ?: return
+        val stream = "${record.clockId.orEmpty()}:${record.data.optLong("collector_run")}"
+        val previous = lastModemTimeByStream.put(stream, modemTime) ?: return
+        if (modemTime < previous) {
+            modemTimeBackstepCount++
+            modemTimeBackstepMaxMs = maxOf(modemTimeBackstepMaxMs, previous - modemTime)
+        }
+    }
+}

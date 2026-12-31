@@ -17,6 +17,9 @@ import com.craxiom.networksurvey.ui.decodeFloorImage
 import com.craxiom.networksurvey.ui.CqtTrackVertex
 import com.craxiom.networksurvey.ui.drawCqtTrack
 import com.craxiom.networksurvey.ui.rootdiag.CqtViewport
+import com.craxiom.networksurvey.ui.rootdiag.CqtCanvasPoint
+import com.craxiom.networksurvey.ui.rootdiag.CqtSignalSample
+import com.craxiom.networksurvey.ui.interpolateCqtTrack
 import com.craxiom.networksurvey.ui.cqtGestures
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,9 +35,28 @@ internal fun CqtReplayCanvas(state: TaskReplayState, modifier: Modifier = Modifi
     val viewport = remember(state.taskId, floor?.optString("floor_id"), floor?.optInt("revision")) {
         mutableStateOf(CqtViewport())
     }
-    val track = remember(marks) {
-        marks.map { CqtTrackVertex(it.optDouble("x_px"), it.optDouble("y_px"),
-            it.optDouble("rsrp_dbm").takeIf { rsrp -> rsrp in -160.0..-20.0 }) }
+    val track = remember(marks, state.indoorSamples) {
+        val anchors = marks.map { mark ->
+            val markTime = mark.optLong("wall_time_ms")
+            CqtCanvasPoint(
+                xPx = mark.optDouble("x_px"), yPx = mark.optDouble("y_px"),
+                canvasWidthPx = mark.optInt("canvas_width_px", floor?.optInt("width_px", 1000) ?: 1000),
+                canvasHeightPx = mark.optInt("canvas_height_px", floor?.optInt("height_px", 1000) ?: 1000),
+                elapsedRealtimeMs = markTime, wallTimeMs = markTime,
+                clockId = mark.optString("clock_id"), taskId = mark.optString("task_id"), gnss = null,
+                floorId = mark.optString("floor_id", floor?.optString("floor_id") ?: "floor-1"),
+                floorRevision = mark.optInt("floor_revision", floor?.optInt("revision", 1) ?: 1),
+                rsrpDbm = mark.optDouble("rsrp_dbm", Double.NaN).takeIf { it in -160.0..-20.0 },
+            )
+        }
+        val samples = state.indoorSamples.mapNotNull { sample ->
+            val rsrp = sample.optDouble("rsrp_dbm", Double.NaN)
+            if (rsrp !in -160.0..-20.0) null else CqtSignalSample(
+                elapsedRealtimeMs = sample.optLong("time_ms"), wallTimeMs = sample.optLong("time_ms"),
+                rsrpDbm = rsrp, rat = sample.optString("rat").takeIf(String::isNotBlank),
+            )
+        }
+        interpolateCqtTrack(anchors, samples)
     }
     val colors = MaterialTheme.colorScheme
     Column(modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

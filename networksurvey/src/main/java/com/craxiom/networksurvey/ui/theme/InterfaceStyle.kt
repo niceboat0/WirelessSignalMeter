@@ -22,9 +22,7 @@ enum class InterfaceStyle(
     DASHBOARD(InterfaceStylePreference.DASHBOARD, R.string.interface_style_dashboard,
         R.string.interface_style_dashboard_summary, UiTokens.Dashboard),
     OUTDOOR(InterfaceStylePreference.OUTDOOR, R.string.interface_style_outdoor,
-        R.string.interface_style_outdoor_summary, UiTokens.Outdoor),
-    MINIMAL(InterfaceStylePreference.MINIMAL, R.string.interface_style_minimal,
-        R.string.interface_style_minimal_summary, UiTokens.Minimal);
+        R.string.interface_style_outdoor_summary, UiTokens.Outdoor);
 
     val cardRadius: Dp get() = tokens.cardRadius
     val cardPadding: Dp get() = tokens.cardPadding

@@ -98,7 +98,7 @@ object ThemePref {
 
     /**
      * Stored interface style, migrated from the 1.2.x values on first read
-     * (classic -> standard, compact -> engineering, minimal stays minimal).
+     * (classic -> standard, compact -> engineering, removed minimal -> standard).
      */
     fun getInterfaceStyle(context: Context): String {
         val sp = prefs(context)

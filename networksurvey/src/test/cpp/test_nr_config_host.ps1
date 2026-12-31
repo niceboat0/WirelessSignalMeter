@@ -69,6 +69,11 @@ public static class NrConfigTest {
         return Marshal.PtrToStringAnsi(nr_config_feed(count, tailDelta, truncate, now));
     }
     [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr nr_config_scg_feed(int mainCount, int scgCount, int truncate, long now);
+    public static string ScgFeed(int mainCount, int scgCount, int truncate, long now) {
+        return Marshal.PtrToStringAnsi(nr_config_scg_feed(mainCount, scgCount, truncate, now));
+    }
+    [DllImport(@"$dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr nr_ca_feed(int version, int count, int lengthDelta, int fault);
     public static string Ca(int version, int count, int lengthDelta, int fault) {
         return Marshal.PtrToStringAnsi(nr_ca_feed(version, count, lengthDelta, fault));
@@ -166,8 +171,16 @@ if ([NrConfigTest]::Feed(17, 0, 0, 1400)) { throw 'Invalid count was accepted' }
 $retry = [NrConfigTest]::Feed(16, 1, 0, 11200) | ConvertFrom-Json
 if ($retry.cells.Count -ne 16) { throw 'Identical configuration did not refresh after dedup window' }
 Write-Output 'PASS B825: 4/16 CC, full-record dedup, tail changes, refresh, truncated and oversized inputs'
+$scg = [NrConfigTest]::ScgFeed(2, 2, 0, 12000) | ConvertFrom-Json
+if ($scg.ver -ne '3.6' -or $scg.tentative -ne 0 -or $scg.ncells -ne 4 -or
+    $scg.cells.Count -ne 4 -or $scg.cells[3].cc -ne 3 -or $scg.cells[3].pci -ne 103) {
+    throw 'B825 3.6 main/SCG carrier rows were not decoded'
+}
+if ([NrConfigTest]::ScgFeed(2, 2, 1, 13000)) { throw 'Truncated B825 3.6 SCG table was accepted' }
+if ([NrConfigTest]::ScgFeed(2, 15, 0, 14000)) { throw 'Oversized B825 3.6 SCG table was accepted' }
+Write-Output 'PASS B825 3.6: verified main + SCG rows, truncated and oversized SCG tables rejected'
 
-foreach ($version in 0x20003,0x20004,0x30000,0x30002) {
+foreach ($version in 0x20003,0x20004,0x30000,0x30001,0x30002) {
     $ca = [NrConfigTest]::Ca($version, 3, 0, 0) | ConvertFrom-Json
     if ($ca.ver -ne ('{0}.{1}' -f ($version -shr 16), ($version -band 0xffff)) -or
         $ca.src -ne 'B9A7' -or $ca.cc.Count -ne 3 -or $ca.cc[0].dl -ne 3 -or
@@ -184,16 +197,16 @@ if (([NrConfigTest]::Ca(0x30002, 0, 0, 0) | ConvertFrom-Json).cc.Count -ne 0 -or
 foreach ($lengthDelta in -95,-49,-24,-1,1) {
     if ([NrConfigTest]::Ca(0x30002, 3, $lengthDelta, 0)) { throw 'Bad B9A7 length accepted' }
 }
-if ([NrConfigTest]::Ca(0x30001, 3, 0, 0) -or [NrConfigTest]::Ca(0x30002, 17, 0, 0) -or
+if ([NrConfigTest]::Ca(0x30003, 3, 0, 0) -or [NrConfigTest]::Ca(0x30002, 17, 0, 0) -or
     [NrConfigTest]::Ca(0x30002, 17, -24, 0)) {
     throw 'Unsupported B9A7 version or count accepted'
 }
 foreach ($fault in 1..5) {
     if ([NrConfigTest]::Ca(0x30002, 3, 0, $fault)) { throw "Malformed B9A7 carrier accepted: $fault" }
 }
-Write-Output 'PASS B9A7: versions 2.3/2.4/3.0/3.2, DL/UL fields, SUL placeholder, malformed record rejection'
+Write-Output 'PASS B9A7: versions 2.3/2.4/3.0/3.1/3.2, DL/UL fields, SUL placeholder, malformed record rejection'
 
-foreach ($version in 0x20003,0x20004,0x30000,0x30002) {
+foreach ($version in 0x20003,0x20004,0x30000,0x30001,0x30002) {
     foreach ($fault in 6,7) {
         $variant = [NrConfigTest]::Ca($version, 3, 0, $fault) | ConvertFrom-Json
         if ($variant.cc.Count -ne 3 -or $variant.cc[1].pci -ne 101 -or $variant.cc[1].dl -ne 2) {
@@ -215,7 +228,9 @@ foreach ($active in 1,2) {
 if ([NrConfigTest]::Ca(0x30002, 1, 8 * 24, 10)) {
     throw 'B9A7 non-zero trailing slot beyond active count was not rejected'
 }
-Write-Output 'PASS B9A7 variant: all four versions, zero/smaller active counts, zero-padded 240B tables, full row validation, oversized and truncated counts rejected'
+$v31 = [NrConfigTest]::Ca(0x30001, 3, 48, 0) | ConvertFrom-Json
+if ($v31.ver -ne '3.1' -or $v31.cc.Count -ne 3) { throw 'B9A7 3.1 fixed-capacity packet was not decoded' }
+Write-Output 'PASS B9A7 variant: all five versions, zero/smaller active counts, zero-padded tables, full row validation, oversized and truncated counts rejected'
 
 foreach ($version in 0x20002,0x30000,0x30001) {
     foreach ($count in 0,1,2) {

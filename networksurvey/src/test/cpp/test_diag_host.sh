@@ -36,10 +36,17 @@ python3 "$root/networksurvey/src/test/cpp/extract_record_mask_test.py" /tmp/wsm-
 /tmp/lte_b179_serving_test
 "$cc" "${flags[@]}" -o /tmp/nr_band_guess_test "$root/networksurvey/src/test/cpp/nr_band_guess_test.c"
 /tmp/nr_band_guess_test
+# #130: production B825 v3.6 / B9A7 v3.1 decoders (NR CA n41 + n41 + n28).
+python3 "$root/networksurvey/src/test/cpp/extract_nr_ca_test.py" /tmp/wsm-nr-ca-test
+"$cc" "${flags[@]}" -Wno-unused-function -I /tmp/wsm-nr-ca-test -o /tmp/nr_ca_layout_test "$root/networksurvey/src/test/cpp/nr_ca_layout_test.c"
+/tmp/nr_ca_layout_test
 "$cc" "${flags[@]}" -o /tmp/nr_csf_window_test "$root/networksurvey/src/test/cpp/nr_csf_window_test.c"
 /tmp/nr_csf_window_test
 "$cc" "${flags[@]}" -o /tmp/signal_hex_test "$root/networksurvey/src/test/cpp/signal_hex_test.c"
 /tmp/signal_hex_test
 "$cc" "${flags[@]}" -o /tmp/sip_sniff_test "$root/networksurvey/src/test/cpp/sip_sniff_test.c"
 /tmp/sip_sniff_test
+# Capability containers over 8 KB and length-fragmented (>16 KB) OCTET STRINGs / open types.
+"$cc" "${flags[@]}" -o /tmp/sigdec_capacity_test "$root/networksurvey/src/test/cpp/sigdec_capacity_test.c"
+/tmp/sigdec_capacity_test
 echo "host C tests passed"

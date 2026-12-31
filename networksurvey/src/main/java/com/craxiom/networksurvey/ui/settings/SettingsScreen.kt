@@ -65,6 +65,11 @@ import com.craxiom.networksurvey.ui.common.AppDialog
 import com.craxiom.networksurvey.ui.common.PreferenceGroup
 import com.craxiom.networksurvey.ui.common.PreferenceLink
 import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.preference.SwitchPreference
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import com.craxiom.networksurvey.ui.theme.LocalInterfaceStyle
 
 @Composable
 fun SettingsScreen(
@@ -231,6 +236,7 @@ private fun UsbDiagPortSetting(rootDiag: RootDiagViewModel) {
             UsbDiagOutcome.NotQualcomm -> R.string.usb_diag_not_qualcomm
             UsbDiagOutcome.CollectorBusy -> R.string.usb_diag_collector_busy
             UsbDiagOutcome.NotApplied -> R.string.usb_diag_not_applied
+            UsbDiagOutcome.RevertedBySystem -> R.string.usb_diag_reverted
             UsbDiagOutcome.DisableFailed -> R.string.usb_diag_disable_failed
             UsbDiagOutcome.Failed -> R.string.usb_diag_failed
             null -> null

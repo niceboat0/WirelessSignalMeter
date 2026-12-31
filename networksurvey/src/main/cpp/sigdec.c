@@ -347,23 +347,97 @@ static void sd_size(struct sd_br *r, const struct rs_node *n, long *cnt) {
         else *cnt = lb + (long)sd_get(r, sd_bits_for((uint64_t)(n->ub - lb + 1)));
     } else *cnt = sd_len(r);
 }
+/* Capability containers (UE-NR / UE-MRDC / UE-EUTRA) on flagship phones are often 10-40 KB, more
+   than the old 8 KB stack buffer, and anything over 16383 bytes is length-fragmented (X.691 11.9.3.8).
+   Payloads up to SD_PAYLOAD_MAX (the 64 KB DIAG segment join limit) are copied to the heap; small ones
+   stay on the stack so deep CONTAINING recursion no longer burns 8 KB per level. */
+enum { SD_PAYLOAD_STACK = 1024, SD_PAYLOAD_MAX = 65536 };
+
+/* Copies nbits bits starting at r->pos into out (zeroed, MSB first) at bit offset at; advances r. */
+static void sd_copy_bits(struct sd_br *r, uint8_t *out, long at, long nbits) {
+    for (long i = 0; i < nbits; i++, r->pos++, at++)
+        if ((r->p[r->pos >> 3] >> (7 - (r->pos & 7))) & 1) out[at >> 3] |= (uint8_t)(0x80 >> (at & 7));
+}
+
+/* Reads one unconstrained length determinant, fragments included. Sets *more when a 16K-multiple
+   fragment follows (another determinant comes after its data). */
+static long sd_len_frag(struct sd_br *r, int *more) {
+    long v = (long)sd_get(r, 8);
+    *more = 0;
+    if (r->err) return 0;
+    if (!(v & 0x80)) return v;
+    if ((v & 0xc0) == 0x80) return ((v & 0x3f) << 8) | (long)sd_get(r, 8);
+    long m = v & 0x3f;
+    if (m < 1 || m > 4) { r->err = 1; return 0; }
+    *more = 1;
+    return m * 16384;
+}
+
+/* Length-prefixed payload of unit-bit items (1: BIT STRING, 8: OCTET STRING / open type).
+   constrained >= 0 means the count is already known (constrained size, no determinant).
+   Returns 0 with *out and *items set (free *out when != stack), 1 when it is larger than
+   SD_PAYLOAD_MAX bytes (skipped, *items set, r advanced past it), -1 on a malformed or short PDU. */
+static int sd_payload(struct sd_br *r, long unit, long constrained, uint8_t *stack, uint8_t **out, long *items) {
+    *out = stack; *items = 0;
+    if (r->err) return -1;
+    long total = 0;
+    struct sd_br scan = *r;
+    if (constrained >= 0) {
+        total = constrained;
+        if (total * unit > scan.nbits - scan.pos) { r->err = 1; return -1; }
+        scan.pos += total * unit;
+    } else {
+        /* First pass: walk the fragments to learn the total and check every one is present. */
+        for (int frags = 0;; frags++) {
+            int more;
+            long n = sd_len_frag(&scan, &more);
+            if (scan.err || frags > 64 || n * unit > scan.nbits - scan.pos) { r->pos = scan.pos; r->err = 1; return -1; }
+            scan.pos += n * unit;
+            total += n;
+            if (!more) break;
+        }
+    }
+    *items = total;
+    long nbytes = (total * unit + 7) / 8;
+    if (nbytes > SD_PAYLOAD_MAX) { r->pos = scan.pos; return 1; }
+    if (nbytes > SD_PAYLOAD_STACK) {
+        *out = malloc((size_t)nbytes);
+        if (!*out) { *out = stack; r->pos = scan.pos; return 1; }
+    }
+    memset(*out, 0, (size_t)(nbytes ? nbytes : 1));
+    if (constrained >= 0) {
+        sd_copy_bits(r, *out, 0, total * unit);
+        return 0;
+    }
+    long at = 0;
+    for (;;) {
+        int more;
+        long n = sd_len_frag(r, &more);
+        sd_copy_bits(r, *out, at, n * unit);
+        at += n * unit;
+        if (!more) break;
+    }
+    return 0;
+}
+
 static void sd_hex(struct sd_out *o, const uint8_t *b, long n, long max) {
     for (long i = 0; i < n && i < max; i++) sd_put(o, "%02X", b[i]);
     if (n > max) sd_put(o, "...");
 }
 static void sd_open(struct sd *d, struct sd_br *r, uint32_t ni, int depth, const char *label, int hide) {
-    long l = sd_len(r);
-    if (r->err || r->pos + l * 8 > r->nbits) { r->err = 1; return; }
-    struct sd_br s = { r->p + (r->pos >> 3), 0, 0, 0 };
-    uint8_t tmp[8192];
-    if (r->pos & 7) {   /* unaligned: copy */
-        if (l > (long)sizeof(tmp)) { r->err = 1; return; }
-        long p0 = r->pos;
-        for (long i = 0; i < l; i++) { uint8_t v = 0; for (int k = 0; k < 8; k++, p0++) v = (uint8_t)((v << 1) | ((r->p[p0 >> 3] >> (7 - (p0 & 7))) & 1)); tmp[i] = v; }
-        s.p = tmp;
+    uint8_t stack[SD_PAYLOAD_STACK], *buf;
+    long l;
+    int rc = sd_payload(r, 8, -1, stack, &buf, &l);
+    if (rc < 0) { r->err = 1; return; }
+    if (rc > 0) {   /* too large to copy: skip it and keep decoding the rest */
+        if (!hide && !d->canon) {
+            d->nested_error = 1;
+            sd_ind(d->o, depth);
+            sd_put(d->o, "%s: <扩展过大 %ld 字节>\n", label, l);
+        }
+        return;
     }
-    s.nbits = l * 8;
-    r->pos += l * 8;
+    struct sd_br s = { buf, l * 8, 0, 0 };
     if (ni) {
         sd_val(d, &s, ni, depth, label, hide);
         if (s.err && !hide) d->nested_error = 1;
@@ -371,6 +445,56 @@ static void sd_open(struct sd *d, struct sd_br *r, uint32_t ni, int depth, const
         d->nested_error = 1;
         sd_ind(d->o, depth);
         sd_put(d->o, "%s: <未知扩展 %ld 字节>\n", label, l);
+    }
+    if (buf != stack) free(buf);
+}
+
+/* Renders a copied BIT/OCTET STRING: CONTAINING, NAS, UE capability container or raw bytes. */
+static void sd_octets(struct sd *d, const struct rs_node *n, int depth, const char *label, int hide,
+                      const uint8_t *buf, long nb, long nbytes) {
+    struct sd_out *o = d->o;
+    if (n->flags & 8) {
+        struct sd_br s = { buf, nb, 0, 0 };
+        if (!hide) { sd_ind(o, depth); sd_put(o, "%s (containing)\n", label); }
+        sd_val(d, &s, n->sub, depth + 1, sd_s(k_rs_node[n->sub].tname)[0] ? sd_s(k_rs_node[n->sub].tname) : "value", hide);
+        if (s.err && !hide) d->nested_error = 1;
+        return;
+    }
+    /* NAS PDU inside RRC: rendered by nasdec (identities masked there) */
+    if (n->kind == 9 && (!strcmp(label, "dedicatedNAS-Message") || !strcmp(label, "dedicatedInfoNAS") || (d->naslist && label[0] == '['))) {
+        if (!hide) {
+            if (d->summary && !d->summary->nas[0])
+                nas_msg_name(buf, (int)nbytes, d->dl, d->summary->nas, sizeof(d->summary->nas));
+            sd_ind(o, depth);
+            sd_put(o, "%s (NAS, %ld 字节)\n", label, nbytes);
+            if (nas_render(o, buf, (int)nbytes, d->dl, depth + 1, 0, d->show_private)) d->nested_error = 1;
+        }
+        return;
+    }
+    /* UE capability container: decode by preceding rat-Type (display mode) */
+    if (!d->canon && n->kind == 9 && (!strcmp(label, "ue-CapabilityRAT-Container") || !strcmp(label, "ueCapabilityRAT-Container")) && d->rat_type >= 0) {
+        int32_t ri = -1;
+        if (!strcmp(d->rat_name, "nr")) ri = sd_root("NR", "UE-NR-Capability");
+        else if (!strcmp(d->rat_name, "eutra-nr")) ri = sd_root("NR", "UE-MRDC-Capability");
+        else if (!strcmp(d->rat_name, "eutra")) ri = sd_root("LTE", "UE-EUTRA-Capability");
+        if (ri > 0) {
+            struct sd_br s = { buf, nb, 0, 0 }; int onr = d->nr;
+            d->nr = strcmp(d->rat_name, "eutra") != 0;
+            if (!hide) { sd_ind(o, depth); sd_put(o, "%s (%ld 字节, %s)\n", label, nbytes, d->rat_name); }
+            sd_val(d, &s, (uint32_t)ri, depth + 1, sd_s(k_rs_node[ri].tname)[0] ? sd_s(k_rs_node[ri].tname) : d->rat_name, hide);
+            if (s.err && !hide) { d->nested_error = 1; sd_ind(o, depth + 1); sd_put(o, "<解码出错>\n"); }
+            d->nr = onr; return;
+        }
+    }
+    if (!hide) {
+        sd_ind(o, depth); sd_put(o, "%s: ", label);
+        if (n->kind == 8 && nb <= 32) { sd_put(o, "'"); for (long i = 0; i < nb; i++) sd_put(o, "%d", (buf[i >> 3] >> (7 - (i & 7))) & 1); sd_put(o, "'B"); if (!d->canon) sd_put(o, " (%ld bits)", nb); }
+        else if (d->canon || (d->show_private && sd_masked(label))) {
+            sd_put(o, "0x"); sd_hex(o, buf, nbytes, 100000);
+            if (n->kind == 8) sd_put(o, " (%ld bits)", nb);
+        } else if (n->kind == 8) sd_put(o, "<%ld bits>", nb);
+        else sd_put(o, "<%ld 字节>", nbytes);
+        sd_put(o, "\n");
     }
 }
 
@@ -605,7 +729,7 @@ static void sd_val_impl(struct sd *d, struct sd_br *r, uint32_t ni, int depth, c
         long cnt; sd_size(r, n, &cnt);
         if (r->err || cnt > 100000) { r->err = 1; return; }
         if (!hide) { sd_ind(o, depth); sd_put(o, "%s (%ld)\n", label, cnt); }
-        char il[16];
+        char il[32];
         int onl = d->naslist;
         if (!strcmp(label, "dedicatedNAS-MessageList") || !strcmp(label, "dedicatedInfoNASList-r15") || !strcmp(label, "dedicatedInfoNASList")) d->naslist = 1;
         enum sd_meas_list list = d->in_meas_config && depth == d->meas_parent_depth
@@ -832,56 +956,20 @@ static void sd_val_impl(struct sd *d, struct sd_br *r, uint32_t ni, int depth, c
     case 6: { int v = (int)sd_get(r, 1); if (!hide) { sd_ind(o, depth); sd_put(o, "%s: %s\n", label, v ? "true" : "false"); } break; }
     case 7: if (!hide) { sd_ind(o, depth); sd_put(o, "%s: NULL\n", label); } break;
     case 8: case 9: {
-        long cnt; sd_size(r, n, &cnt);
-        long nb = n->kind == 8 ? cnt : cnt * 8;
-        if (r->err || nb < 0 || r->pos + nb > r->nbits) { r->err = 1; return; }
-        uint8_t buf[8192]; long nbytes = (nb + 7) / 8;
-        if (nbytes > (long)sizeof(buf)) { r->pos += nb; if (!hide) { sd_ind(o, depth); sd_put(o, "%s: <%ld 字节>\n", label, nbytes); } break; }
-        memset(buf, 0, (size_t)nbytes);
-        for (long i = 0; i < nb; i++, r->pos++) if ((r->p[r->pos >> 3] >> (7 - (r->pos & 7))) & 1) buf[i >> 3] |= (uint8_t)(0x80 >> (i & 7));
-        if (n->flags & 8) {
-            struct sd_br s = { buf, nb, 0, 0 };
-            if (!hide) { sd_ind(o, depth); sd_put(o, "%s (containing)\n", label); }
-            sd_val(d, &s, n->sub, depth + 1, sd_s(k_rs_node[n->sub].tname)[0] ? sd_s(k_rs_node[n->sub].tname) : "value", hide);
-            if (s.err && !hide) d->nested_error = 1;
-            break;
-        }
-        /* NAS PDU inside RRC: rendered by nasdec (identities masked there) */
-        if (n->kind == 9 && (!strcmp(label, "dedicatedNAS-Message") || !strcmp(label, "dedicatedInfoNAS") || (d->naslist && label[0] == '['))) {
-            if (!hide) {
-                if (d->summary && !d->summary->nas[0])
-                    nas_msg_name(buf, (int)nbytes, d->dl, d->summary->nas, sizeof(d->summary->nas));
-                sd_ind(o, depth);
-                sd_put(o, "%s (NAS, %ld 字节)\n", label, nbytes);
-                if (nas_render(o, buf, (int)nbytes, d->dl, depth + 1, 0, d->show_private)) d->nested_error = 1;
-            }
-            break;
-        }
-        /* UE capability container: decode by preceding rat-Type (display mode) */
-        if (!d->canon && n->kind == 9 && (!strcmp(label, "ue-CapabilityRAT-Container") || !strcmp(label, "ueCapabilityRAT-Container")) && d->rat_type >= 0) {
-            int32_t ri = -1;
-            if (!strcmp(d->rat_name, "nr")) ri = sd_root("NR", "UE-NR-Capability");
-            else if (!strcmp(d->rat_name, "eutra-nr")) ri = sd_root("NR", "UE-MRDC-Capability");
-            else if (!strcmp(d->rat_name, "eutra")) ri = sd_root("LTE", "UE-EUTRA-Capability");
-            if (ri > 0) {
-                struct sd_br s = { buf, nb, 0, 0 }; int onr = d->nr;
-                d->nr = strcmp(d->rat_name, "eutra") != 0;
-                if (!hide) { sd_ind(o, depth); sd_put(o, "%s (%ld 字节, %s)\n", label, nbytes, d->rat_name); }
-                sd_val(d, &s, (uint32_t)ri, depth + 1, sd_s(k_rs_node[ri].tname)[0] ? sd_s(k_rs_node[ri].tname) : d->rat_name, hide);
-                if (s.err && !hide) { d->nested_error = 1; sd_ind(o, depth + 1); sd_put(o, "<解码出错>\n"); }
-                d->nr = onr; break;
-            }
-        }
-        if (!hide) {
-            sd_ind(o, depth); sd_put(o, "%s: ", label);
-            if (n->kind == 8 && nb <= 32) { sd_put(o, "'"); for (long i = 0; i < nb; i++) sd_put(o, "%d", (buf[i >> 3] >> (7 - (i & 7))) & 1); sd_put(o, "'B"); if (!d->canon) sd_put(o, " (%ld bits)", nb); }
-            else if (d->canon || (d->show_private && sd_masked(label))) {
-                sd_put(o, "0x"); sd_hex(o, buf, nbytes, 100000);
-                if (n->kind == 8) sd_put(o, " (%ld bits)", nb);
-            } else if (n->kind == 8) sd_put(o, "<%ld bits>", nb);
-            else sd_put(o, "<%ld 字节>", nbytes);
-            sd_put(o, "\n");
-        }
+        long unit = n->kind == 8 ? 1 : 8, cnt = -1;
+        /* Constrained sizes below 64K carry no determinant; everything else may be fragmented. */
+        int e = (n->flags & 1) ? (int)sd_get(r, 1) : 0;
+        long lb = (n->flags & 2) ? (long)n->lb : 0;
+        if (!e && (n->flags & 4) && n->ub < 65536)
+            cnt = n->ub == lb ? lb : lb + (long)sd_get(r, sd_bits_for((uint64_t)(n->ub - lb + 1)));
+        if (r->err) return;
+        uint8_t stack[SD_PAYLOAD_STACK], *buf;
+        int rc = sd_payload(r, unit, cnt, stack, &buf, &cnt);
+        if (rc < 0) { r->err = 1; return; }
+        long nb = cnt * unit, nbytes = (nb + 7) / 8;
+        if (rc > 0) { if (!hide) { sd_ind(o, depth); sd_put(o, "%s: <%ld 字节>\n", label, nbytes); } break; }
+        sd_octets(d, n, depth, label, hide, buf, nb, nbytes);
+        if (buf != stack) free(buf);
         break;
     }
     default: r->err = 1;

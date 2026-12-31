@@ -39,6 +39,7 @@ internal data class TaskReplayState(
     val position: JSONObject? = null,
     val route: List<MapPointRecord> = emptyList(),
     val indoor: Pair<JSONObject, List<JSONObject>>? = null,
+    val indoorSamples: List<JSONObject> = emptyList(),
     val floorImage: ByteArray? = null,
     val error: String? = null,
 )
@@ -301,6 +302,14 @@ internal object TaskReplayController {
             else carriers.accept(it.data, it.receivedAt)
         }
         val indoor = index.indoorAt(time)
+        val indoorSamples = indoor?.second?.firstOrNull()?.optLong("wall_time_ms", 0)?.takeIf { it > 0 }?.let { start ->
+            index.servingSamplesBetween(start, time).mapNotNull { row ->
+                val rsrp = row.data.optDouble("rsrp", Double.NaN)
+                if (rsrp !in -160.0..-20.0) null else JSONObject()
+                    .put("time_ms", row.time).put("rsrp_dbm", rsrp)
+                    .put("rat", row.data.optString("rat"))
+            }
+        }.orEmpty()
         return base.copy(
             loading = false, time = time, position = position,
             signal = RootSignalState(RootDiagStatus.Running, parameters.sortedBy { it.id },
@@ -309,6 +318,7 @@ internal object TaskReplayController {
                 simTagged = radioSim > 0, replayElapsedMs = now),
             route = index.routeRows(time).mapNotNull { it.data.toReplayMapPoint(it.id) },
             indoor = indoor,
+            indoorSamples = indoorSamples,
             floorImage = indoor?.first?.let(index::indoorImage), error = null,
         )
     }

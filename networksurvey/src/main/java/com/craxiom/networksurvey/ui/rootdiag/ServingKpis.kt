@@ -1,5 +1,6 @@
 package com.craxiom.networksurvey.ui.rootdiag
 
+import com.craxiom.networksurvey.model.NrCarrier
 import org.json.JSONObject
 import java.util.Locale
 
@@ -81,5 +82,34 @@ internal fun schedulingKpis(nr: Boolean, carrier: CarrierSchedule, lteServingCqi
         dlMcs = carrier.down.signalValue("mcs_avg"),
         bler = blerPct?.let { "$it%" }.signalDisplayValue(),
         blerPct = blerPct,
+    )
+}
+
+/**
+ * Band and bandwidth of every live NR component carrier, for the summary strip and the serving-cell card (#130).
+ * Carriers stay one entry each, so two CCs in one band read "n41+n41+n28" rather than collapsing to "n41".
+ */
+internal data class NrCaSummary(val bands: String, val totalBandwidthMhz: Int?, val primaryBandwidthMhz: Int?, val count: Int) {
+    /** The aggregate width only when every carrier reported one; otherwise the primary's, labelled as such. */
+    val bandwidthText: String?
+        get() = totalBandwidthMhz?.let { "$it MHz" } ?: primaryBandwidthMhz?.let { "PCC $it MHz" }
+}
+
+/**
+ * Null unless at least two carriers are current and the primary is the serving cell [servingPci] / [servingArfcn],
+ * so a held or stale carrier group never relabels another cell.
+ */
+internal fun nrCaSummary(carriers: List<NrCarrier>, servingPci: Int, servingArfcn: Int): NrCaSummary? {
+    val live = carriers.filterNot { it.lastObservation() }
+    if (live.size < 2) return null
+    val primary = live.singleOrNull { it.role() == NrCarrier.Role.PRIMARY } ?: return null
+    if (primary.identity().pci() != servingPci || primary.identity().arfcn() != servingArfcn) return null
+    val ordered = listOf(primary) + live.filter { it !== primary }
+        .sortedWith(compareBy({ if (it.index() >= 0) it.index() else Int.MAX_VALUE }, { it.identity().arfcn() }))
+    return NrCaSummary(
+        bands = ordered.joinToString("+") { it.band().ifBlank { "?" } },
+        totalBandwidthMhz = NrCarrier.totalBandwidthMhz(ordered).takeIf { it > 0 },
+        primaryBandwidthMhz = primary.bandwidthMhz().takeIf { it > 0 },
+        count = ordered.size,
     )
 }

@@ -80,6 +80,11 @@ internal sealed interface UsbDiagSwitch {
     data class Applied(val config: String, val probe: UsbDiagProbe) : UsbDiagSwitch
     /** The device kept its previous functions (or the script timed out). */
     data class NotApplied(val probe: UsbDiagProbe?) : UsbDiagSwitch
+    /**
+     * Diag was bound, then `sys.usb.config` was changed by something outside
+     * the app (#124). The app leaves the system's value in place.
+     */
+    data class Reverted(val rewrittenTo: String, val probe: UsbDiagProbe) : UsbDiagSwitch
 }
 
 /**
@@ -91,48 +96,58 @@ internal class UsbDiagPortController(
     private val executor: RootScriptExecutor = ProcessRootScriptExecutor(),
     private val xiaomi14: Boolean = false,
 ) {
+    /** Trace of the last enable/disable script, for the diagnostic journal. */
+    @Volatile
+    var lastTrace: UsbDiagTrace? = null
+        private set
+
     /** Null when `su` could not be started at all. */
     suspend fun probe(): UsbDiagProbe? =
         executor.run(UsbDiagPort.probeScript(), UsbDiagPort.PROBE_TIMEOUT_MS)?.let { UsbDiagPort.parse(it.text) }
 
     /**
-     * Tries the full QXDM combination first, then `diag,adb`. When neither
-     * binds diag, the configuration read before opening ([restoreConfig]) is
-     * put back so a half-applied gadget does not leave the phone without adb.
+     * Opens the port in a single root session (one Magisk notice): every
+     * candidate composition, the watch that makes sure diag stays bound, the
+     * restore and the configfs fallback run in [UsbDiagPort.enableScript].
+     * Only a script that timed out costs a second session, to put the
+     * previous configuration back.
      */
     suspend fun enable(restoreConfig: String, restorePersistConfig: String? = null): UsbDiagSwitch {
-        if (xiaomi14) {
-            val restore = UsbDiagPort.restoreTarget(restoreConfig, restorePersistConfig)
-            val output = executor.run(UsbDiagPort.xiaomiSwitch(restore), 55_000L) ?: return UsbDiagSwitch.NoRoot
-            val probe = UsbDiagPort.parse(output.text)
-            if (deniedRoot(output, probe)) return UsbDiagSwitch.NoRoot
-            if (output.exitCode == 0 && UsbDiagPort.enableApplied(probe)) {
-                return UsbDiagSwitch.Applied(probe.state, probe)
+        lastTrace = null
+        val restore = UsbDiagPort.restoreTarget(restoreConfig, restorePersistConfig)
+        val candidates = if (xiaomi14) UsbDiagPort.xiaomiCandidates else UsbDiagPort.enableCandidates
+        val script = UsbDiagPort.enableScript(
+            candidates, restore,
+            // Xiaomi 14: leave persistent USB settings alone (#124).
+            persist = !xiaomi14,
+            persistRestore = restorePersistConfig?.takeIf { UsbDiagPort.isSafeConfig(it) } ?: restore,
+        )
+        val output = executor.run(script, UsbDiagPort.enableTimeoutMs(candidates.size)) ?: return UsbDiagSwitch.NoRoot
+        lastTrace = UsbDiagPort.trace(output.text, output.exitCode)
+        val probe = UsbDiagPort.parse(output.text)
+        if (deniedRoot(output, probe)) return UsbDiagSwitch.NoRoot
+        return when (output.exitCode) {
+            UsbDiagPort.EXIT_APPLIED, UsbDiagPort.EXIT_APPLIED_CONFIGFS ->
+                if (UsbDiagPort.enableApplied(probe)) {
+                    val applied = lastTrace?.events?.lastOrNull { it.startsWith("applied=") }?.substringAfter('=')
+                    UsbDiagSwitch.Applied(applied ?: if (probe.gadgetDiagBound) probe.gadgetFunctions else probe.state, probe)
+                } else UsbDiagSwitch.NotApplied(probe)
+            UsbDiagPort.EXIT_REVERTED -> UsbDiagSwitch.Reverted(lastTrace?.rewrittenTo.orEmpty(), probe)
+            null -> {
+                val restored = executor.run(UsbDiagPort.disableScript(restore), UsbDiagPort.SWITCH_TIMEOUT_MS)
+                UsbDiagSwitch.NotApplied(restored?.let { UsbDiagPort.parse(it.text) })
             }
-            if (output.exitCode != 2) {
-                val restored = executor.run(UsbDiagPort.switchScript(restore, false), UsbDiagPort.SWITCH_TIMEOUT_MS)
-                return UsbDiagSwitch.NotApplied(restored?.let { UsbDiagPort.parse(it.text) })
-            }
-            return UsbDiagSwitch.NotApplied(probe)
+            else -> UsbDiagSwitch.NotApplied(probe)
         }
-        var last: UsbDiagProbe? = null
-        for (candidate in UsbDiagPort.enableCandidates) {
-            val output = executor.run(UsbDiagPort.switchScript(candidate, enable = true, persistTarget = candidate), UsbDiagPort.SWITCH_TIMEOUT_MS)
-                ?: return UsbDiagSwitch.NoRoot
-            val probe = UsbDiagPort.parse(output.text)
-            if (deniedRoot(output, probe)) return UsbDiagSwitch.NoRoot
-            last = probe
-            if (UsbDiagPort.enableApplied(probe)) return UsbDiagSwitch.Applied(candidate, probe)
-        }
-        val restore = UsbDiagPort.restoreTarget(restoreConfig, last?.persistConfig)
-        executor.run(UsbDiagPort.switchScript(restore, enable = false, persistTarget = restorePersistConfig ?: restore), UsbDiagPort.SWITCH_TIMEOUT_MS)
-        return UsbDiagSwitch.NotApplied(last)
     }
 
     suspend fun disable(restoreConfig: String, restorePersistConfig: String? = null): UsbDiagSwitch {
+        lastTrace = null
         val target = UsbDiagPort.restoreTarget(restoreConfig, null)
-        val output = executor.run(UsbDiagPort.switchScript(target, enable = false, persistTarget = if (xiaomi14) null else restorePersistConfig ?: target), UsbDiagPort.SWITCH_TIMEOUT_MS)
+        val persist = if (xiaomi14) null else restorePersistConfig?.takeIf { UsbDiagPort.isSafeConfig(it) } ?: target
+        val output = executor.run(UsbDiagPort.disableScript(target, persist), UsbDiagPort.SWITCH_TIMEOUT_MS)
             ?: return UsbDiagSwitch.NoRoot
+        lastTrace = UsbDiagPort.trace(output.text, output.exitCode)
         val probe = UsbDiagPort.parse(output.text)
         if (deniedRoot(output, probe)) return UsbDiagSwitch.NoRoot
         return if (UsbDiagPort.disableApplied(probe)) UsbDiagSwitch.Applied(target, probe)
@@ -144,7 +159,7 @@ internal class UsbDiagPortController(
         (probe.uid != null && probe.uid != 0) || (probe.uid == null && output.exitCode != null)
 }
 
-internal enum class UsbDiagOutcome { Enabled, Disabled, NoRoot, NotQualcomm, CollectorBusy, NotApplied, DisableFailed, Failed }
+internal enum class UsbDiagOutcome { Enabled, Disabled, NoRoot, NotQualcomm, CollectorBusy, NotApplied, RevertedBySystem, DisableFailed, Failed }
 
 internal data class UsbDiagUiState(
     val busy: Boolean = false,

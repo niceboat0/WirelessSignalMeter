@@ -58,6 +58,15 @@ internal object MapTrack {
         }
     }
 
+    suspend fun clearTransient(context: Context) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val deleted = MapPointDbHelper.getInstance(context).deleteUnassigned()
+            generation.incrementAndGet()
+            revisionState.update { it + 1 }
+            Timber.i("map_track transient_points_cleared count=%d", deleted)
+        }
+    }
+
     suspend fun save(context: Context, point: MapPointRecord, sampleGeneration: Long): Boolean =
         withContext(Dispatchers.IO) {
             lock.withLock {

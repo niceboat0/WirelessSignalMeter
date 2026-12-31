@@ -56,6 +56,7 @@ import com.craxiom.networksurvey.ui.rootdiag.CqtFloorPlan
 import com.craxiom.networksurvey.ui.rootdiag.CqtFloorPlanLibrary
 import com.craxiom.networksurvey.ui.rootdiag.StoredCqtFloor
 import com.craxiom.networksurvey.ui.rootdiag.CqtViewport
+import com.craxiom.networksurvey.ui.rootdiag.CqtSignalSample
 import com.craxiom.networksurvey.ui.rootdiag.floorSourceName
 import com.craxiom.networksurvey.ui.rootdiag.mapTapToCanvas
 import com.craxiom.networksurvey.ui.common.AppDialog
@@ -69,7 +70,9 @@ internal fun CqtFloorPlanPanel(
     modifier: Modifier = Modifier,
     onShowReplay: () -> Unit = {},
     showReplayButton: Boolean = true,
-    station: () -> com.craxiom.networksurvey.model.StationInfo? = { null },
+    station: () -> Pair<com.craxiom.networksurvey.model.StationInfo, String>? = { null },
+    signalSource: () -> String? = { null },
+    signalSamples: () -> List<CqtSignalSample> = { emptyList() },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -87,10 +90,15 @@ internal fun CqtFloorPlanPanel(
     val floor = if (sessionActive) sessionFloor else libraryFloor
     val library = remember(context) { CqtFloorPlanLibrary(cqtFloorDirectory(context)) }
     val currentStation by androidx.compose.runtime.rememberUpdatedState(station)
+    val currentSignalSource by androidx.compose.runtime.rememberUpdatedState(signalSource)
+    val currentSamples by androidx.compose.runtime.rememberUpdatedState(signalSamples)
     val viewport = remember(taskId, floor) { mutableStateOf(CqtViewport()) }
-    val track = remember(points, floor) {
-        points.filter { it.fits(floor) && it.floorId == floor.floorId && it.floorRevision == floor.revision }
-            .map { CqtTrackVertex(it.xPx, it.yPx, it.rsrpDbm) }
+    val samples = currentSamples()
+    val track = remember(points, floor, samples) {
+        interpolateCqtTrack(
+            points.filter { it.fits(floor) && it.floorId == floor.floorId && it.floorRevision == floor.revision },
+            samples,
+        )
     }
 
     LaunchedEffect(context) {
@@ -204,7 +212,8 @@ internal fun CqtFloorPlanPanel(
                             floor.widthPx, floor.heightPx, viewport.value,
                         ) ?: return@detectTapGestures
                         val id = taskId ?: return@detectTapGestures
-                        val sample = currentStation()?.takeIf { it.rsrp in -160..-20 }
+                        val sample = currentStation()?.takeIf { it.first.rsrp in -160..-20 }
+                        val station = sample?.first
                         val point = CqtCanvasPoint(
                                 xPx = mapped.first,
                                 yPx = mapped.second,
@@ -215,9 +224,10 @@ internal fun CqtFloorPlanPanel(
                                 clockId = "",
                                 taskId = id,
                                 gnss = null,
-                                rsrpDbm = sample?.rsrp?.toDouble(), rat = sample?.networkType,
-                                rsrqDb = sample?.rsrq?.takeIf { it in -45..10 },
-                                sinrDb = sample?.sinr?.takeIf { it in -40..50 },
+                                rsrpDbm = station?.rsrp?.toDouble(), rat = station?.networkType,
+                                rsrqDb = station?.rsrq?.takeIf { it in -45..10 },
+                                sinrDb = station?.sinr?.takeIf { it in -40..50 },
+                                signalSource = sample?.second ?: currentSignalSource(),
                             )
                         writeBusy = true
                         scope.launch {

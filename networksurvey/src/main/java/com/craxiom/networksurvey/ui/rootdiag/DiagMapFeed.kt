@@ -17,5 +17,7 @@ internal object DiagMapFeed {
 
     val running: Boolean get() = state?.status == RootDiagStatus.Running
 
+    fun snapshot(): RootSignalState? = state
+
     fun servingStation(): StationInfo? = state?.mapDiagServingStation()
 }
