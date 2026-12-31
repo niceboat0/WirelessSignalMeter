@@ -1336,23 +1336,48 @@ private fun servingSummaryItems(
     val ids = servingCellIdFields(if (identity.isNr) CellularProtocol.NR else CellularProtocol.LTE, identity.cid)
         .map { it.value.signalDisplayValue() }
     val site = ids.takeIf { it.size == 2 && it.none { value -> value == SIGNAL_UNAVAILABLE } }?.joinToString("-")
+    return servingSummaryLines(
+        isNr = identity.isNr, nsa = nsa, band = value(bandLabel), bandwidth = value(bandwidthLabel), rrc = rrc,
+        sim = sim, pci = identity.pci, arfcn = identity.arfcn, frequency = value(frequencyLabel), site = site,
+        tac = value("TAC"),
+    )
+}
+
+/**
+ * The summary strip's two lines from the serving-cell field values. [frequency] and [bandwidth] are the
+ * serving-cell card's own display values, which already carry their unit ("2524.95 MHz", "100 MHz"); the
+ * NR frequency used to get a second " MHz" appended here ("2524.95 MHz MHz").
+ */
+internal fun servingSummaryLines(
+    isNr: Boolean,
+    nsa: Boolean,
+    band: String?,
+    bandwidth: String?,
+    rrc: String?,
+    sim: Int,
+    pci: Int,
+    arfcn: Int,
+    frequency: String?,
+    site: String?,
+    tac: String?,
+): Pair<List<SummaryItem>, List<SummaryItem>> {
     val first = listOfNotNull(
         SummaryItem(null, when {
-            identity.isNr -> "NR"
+            isNr -> "NR"
             nsa -> "LTE + NR"
             else -> "LTE"
         }),
-        value(bandLabel)?.let { SummaryItem(null, it) },
-        value(bandwidthLabel)?.let { SummaryItem(null, it) },
+        band?.let { SummaryItem(null, it) },
+        bandwidth?.let { SummaryItem(null, it) },
         rrc?.let { SummaryItem("RRC", it) },
         sim.takeIf { it > 0 }?.let { SummaryItem(null, "SIM$it") },
     )
     val second = listOfNotNull(
-        identity.pci.takeIf { it >= 0 }?.let { SummaryItem("PCI", it.toString()) },
-        identity.arfcn.takeIf { it >= 0 }?.let { SummaryItem(if (identity.isNr) "ARFCN" else "EARFCN", it.toString()) },
-        value(frequencyLabel)?.let { SummaryItem(null, if (identity.isNr) "$it MHz" else it) },
-        site?.let { SummaryItem(if (identity.isNr) "gNB" else "eNB", it) },
-        value("TAC")?.let { SummaryItem("TAC", it) },
+        pci.takeIf { it >= 0 }?.let { SummaryItem("PCI", it.toString()) },
+        arfcn.takeIf { it >= 0 }?.let { SummaryItem(if (isNr) "ARFCN" else "EARFCN", it.toString()) },
+        mhzDisplayText(frequency)?.let { SummaryItem(null, it) },
+        site?.let { SummaryItem(if (isNr) "gNB" else "eNB", it) },
+        tac?.let { SummaryItem("TAC", it) },
     )
     return first to second
 }
