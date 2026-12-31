@@ -46,4 +46,7 @@ python3 "$root/networksurvey/src/test/cpp/extract_nr_ca_test.py" /tmp/wsm-nr-ca-
 /tmp/signal_hex_test
 "$cc" "${flags[@]}" -o /tmp/sip_sniff_test "$root/networksurvey/src/test/cpp/sip_sniff_test.c"
 /tmp/sip_sniff_test
+# Capability containers over 8 KB and length-fragmented (>16 KB) OCTET STRINGs / open types.
+"$cc" "${flags[@]}" -o /tmp/sigdec_capacity_test "$root/networksurvey/src/test/cpp/sigdec_capacity_test.c"
+/tmp/sigdec_capacity_test
 echo "host C tests passed"
