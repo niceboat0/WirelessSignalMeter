@@ -1,0 +1,200 @@
+== empty
+stats: -
+origin: null
+replay@2250: null
+replay@end: null
+recover: none
+== session-only
+stats: -
+origin: null
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+replay@2250: f1 
+replay@end: f1 
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[]}
+== basic-undo
+stats: LTE:-80/-11/7 LTE:-90/-11/7 LTE:-110/-11/7
+origin: 10.0,80.0
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000001000 x=0.0 y=0.0 sats=0
+cu: 1@1700000002000 x=20.0 y=-20.0 sats=0
+cu: 1@1700000004000 x=60.0 y=-60.0 sats=0
+replay@2250: f1 100.0/200.0 300.0/400.0
+replay@end: f1 100.0/200.0 300.0/400.0 700.0/800.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":200,"canvas_height_px":1000,"wall_time_ms":1700000001000,"gnss":null,"x_px":100,"floor_id":"f1","elapsed_realtime_ms":6000,"rsrp_dbm":-80,"sinr_db":7},{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":400,"canvas_height_px":1000,"wall_time_ms":1700000002000,"gnss":null,"x_px":300,"floor_id":"f1","elapsed_realtime_ms":7000,"rsrp_dbm":-90,"sinr_db":7},{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":800,"canvas_height_px":1000,"wall_time_ms":1700000004000,"gnss":null,"x_px":700,"floor_id":"f1","elapsed_realtime_ms":9000,"rsrp_dbm":-110,"sinr_db":7}]}
+== undo-all-then-extra-undo
+stats: LTE:-70/-11/7
+origin: 3.0,97.0
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000003000 x=0.0 y=0.0 sats=0
+replay@2250: f1 
+replay@end: f1 30.0/30.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":30,"canvas_height_px":1000,"wall_time_ms":1700000003000,"gnss":null,"x_px":30,"floor_id":"f1","elapsed_realtime_ms":8000,"rsrp_dbm":-70,"sinr_db":7}]}
+== undo-does-not-cross-floor-change
+stats: LTE:-81/-11/7 LTE:-82/-11/7 LTE:-83/-11/7
+origin: 10.0,90.0
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000001000 x=0.0 y=0.0 sats=0
+cu: 1@1700000002000 x=10.0 y=-10.0 sats=0
+cu: 16@1700000003000 scale=0.05 type=2 name=plan-f2.jpg w=800 h=600 bytes=130004
+cu: 20@1700000003000 #1 more=1 size=60000
+cu: 20@1700000003000 #2 more=1 size=60000
+cu: 20@1700000003000 #3 more=0 size=10004
+cu: 1@1700000004000 x=-7.5 y=-63.0 sats=0
+replay@2250: f1 100.0/100.0 200.0/200.0
+replay@end: f2 50.0/60.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f2","width_px":800,"meters_per_pixel":0.05,"file":"active.cqt-plan","height_px":600,"kind":"IMAGE","floor_id":"f2","source_name":"plan-f2.jpg","building":"A","revision":2},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":60,"canvas_height_px":1000,"wall_time_ms":1700000004000,"gnss":null,"x_px":50,"floor_id":"f2","elapsed_realtime_ms":9000,"rsrp_dbm":-83,"sinr_db":7}]}
+== three-floors
+stats: LTE:-71/-11/7 LTE:-72/-11/7 LTE:-73/-11/7 LTE:-75/-11/7
+origin: 10.0,10.0
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000001000 x=0.0 y=0.0 sats=0
+cu: 16@1700000002000 scale=0.05 type=2 name=plan-f2.jpg w=800 h=600 bytes=130004
+cu: 20@1700000002000 #1 more=1 size=60000
+cu: 20@1700000002000 #2 more=1 size=60000
+cu: 20@1700000002000 #3 more=0 size=10004
+cu: 1@1700000003000 x=10.0 y=5.0 sats=0
+cu: 1@1700000004000 x=30.0 y=-10.0 sats=0
+cu: 16@1700000005000 scale=0.2 type=1 name= w=500 h=400 bytes=0
+cu: 1@1700000007000 x=-10.0 y=-10.0 sats=65535
+replay@2250: f2 
+replay@end: f3 0.0/400.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f3","width_px":500,"meters_per_pixel":0.2,"height_px":400,"kind":"BLANK","floor_id":"f3","source_name":null,"building":"A","revision":3},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":400,"canvas_height_px":1000,"wall_time_ms":1700000007000,"gnss":{"satellite_count":70000},"x_px":0,"floor_id":"f3","elapsed_realtime_ms":12000,"rsrp_dbm":-75,"sinr_db":7}]}
+== torn-tail
+stats: LTE:-91/-11/7 LTE:-92/-11/7
+origin: 10.0,90.0
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000001000 x=0.0 y=0.0 sats=0
+cu: 1@1700000002000 x=5.0 y=-5.0 sats=0
+replay@2250: f1 100.0/100.0 150.0/150.0
+replay@end: f1 100.0/100.0 150.0/150.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":100,"canvas_height_px":1000,"wall_time_ms":1700000001000,"gnss":null,"x_px":100,"floor_id":"f1","elapsed_realtime_ms":6000,"rsrp_dbm":-91,"sinr_db":7},{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":150,"canvas_height_px":1000,"wall_time_ms":1700000002000,"gnss":null,"x_px":150,"floor_id":"f1","elapsed_realtime_ms":7000,"rsrp_dbm":-92,"sinr_db":7}]}
+== torn-tail-complete-json-without-newline
+stats: LTE:-91/-11/7
+origin: 10.0,90.0
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000001000 x=0.0 y=0.0 sats=0
+cu: 1@1700000002000 x=5.0 y=-5.0 sats=0
+replay@2250: f1 100.0/100.0 150.0/150.0
+replay@end: f1 100.0/100.0 150.0/150.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":100,"canvas_height_px":1000,"wall_time_ms":1700000001000,"gnss":null,"x_px":100,"floor_id":"f1","elapsed_realtime_ms":6000,"rsrp_dbm":-91,"sinr_db":7},{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":150,"canvas_height_px":1000,"wall_time_ms":1700000002000,"gnss":null,"x_px":150,"floor_id":"f1","elapsed_realtime_ms":7000,"rsrp_dbm":-92,"sinr_db":7}]}
+== bad-lines-in-middle
+stats: LTE:-95/-11/7
+origin: 10.0,90.0
+cu: ERR JSONException Value this of type java.
+replay@2250: f1 100.0/100.0 200.0/200.0
+replay@end: f1 100.0/100.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":100,"canvas_height_px":1000,"wall_time_ms":1700000001000,"gnss":null,"x_px":100,"floor_id":"f1","elapsed_realtime_ms":6000,"rsrp_dbm":-95,"sinr_db":7}]}
+== unknown-types-and-missing-point
+stats: -
+origin: null
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+replay@2250: f1 
+replay@end: f1 
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[]}
+== out-of-bounds-mark-then-undo
+stats: LTE:-61/-11/7 LTE:-62/-11/7
+origin: 10.0,90.0
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000001000 x=0.0 y=0.0 sats=0
+cu: 1@1700000002000 x=10.0 y=-10.0 sats=0
+replay@2250: f1 100.0/100.0 200.0/200.0
+replay@end: f1 100.0/100.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":100,"canvas_height_px":1000,"wall_time_ms":1700000001000,"gnss":null,"x_px":100,"floor_id":"f1","elapsed_realtime_ms":6000,"rsrp_dbm":-61,"sinr_db":7},{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":200,"canvas_height_px":1000,"wall_time_ms":1700000002000,"gnss":null,"x_px":200,"floor_id":"f1","elapsed_realtime_ms":7000,"rsrp_dbm":-62,"sinr_db":7}]}
+== nan-mark-then-undo
+stats: -
+origin: null
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000001000 x=0.0 y=0.0 sats=0
+replay@2250: f1 100.0/100.0
+replay@end: f1 
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":100,"canvas_height_px":1000,"wall_time_ms":1700000001000,"gnss":null,"x_px":100,"floor_id":"f1","elapsed_realtime_ms":6000,"rsrp_dbm":-61,"sinr_db":7}]}
+== foreign-task-rows
+stats: LTE:-53/-11/7
+origin: 10.0,90.0
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000001000 x=0.0 y=0.0 sats=0
+cu: 1@1700000002000 x=10.0 y=-10.0 sats=0
+cu: 16@1700000003000 scale=0.05 type=2 name=plan-f2.jpg w=800 h=600 bytes=130004
+cu: 20@1700000003000 #1 more=1 size=60000
+cu: 20@1700000003000 #2 more=1 size=60000
+cu: 20@1700000003000 #3 more=0 size=10004
+cu: 1@1700000004000 x=5.0 y=-75.0 sats=0
+replay@2250: f1 100.0/100.0 250.0/250.0
+replay@end: f1 100.0/100.0 300.0/300.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f2","width_px":800,"meters_per_pixel":0.05,"file":"active.cqt-plan","height_px":600,"kind":"IMAGE","floor_id":"f2","source_name":"plan-f2.jpg","building":"A","revision":2},"clock_id":"clock-a","task_id":"other","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":300,"canvas_height_px":1000,"wall_time_ms":1700000004000,"gnss":null,"x_px":300,"floor_id":"f1","elapsed_realtime_ms":9000,"rsrp_dbm":-53,"sinr_db":7}]}
+== marks-before-session
+stats: LTE:-42/-11/7 LTE:-43/-11/7
+origin: 3.0,97.0
+cu: 16@1700000001000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000002000 x=0.0 y=0.0 sats=0
+replay@2250: f1 30.0/30.0
+replay@end: f1 30.0/30.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":30,"canvas_height_px":1000,"wall_time_ms":1700000002000,"gnss":null,"x_px":30,"floor_id":"f1","elapsed_realtime_ms":7000,"rsrp_dbm":-43,"sinr_db":7}]}
+== no-scale-floor
+stats: LTE:-66/-11/7
+origin: ERR CQT 楼层图未设置米/像素比例尺，无法导出室内
+replay@2250: f1 100.0/100.0
+replay@end: f1 100.0/100.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":null,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":100,"canvas_height_px":1000,"wall_time_ms":1700000001000,"gnss":null,"x_px":100,"floor_id":"f1","elapsed_realtime_ms":6000,"rsrp_dbm":-66,"sinr_db":7}]}
+== no-scale-floor-out-of-bounds-only
+stats: LTE:-66/-11/7
+origin: null
+cu: ERR IllegalStateException CQT 楼层图未设置米/像素比例尺，无法导出室内
+replay@2250: f1 
+replay@end: f1 
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":null,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":100,"canvas_height_px":1000,"wall_time_ms":1700000001000,"gnss":null,"x_px":-5,"floor_id":"f1","elapsed_realtime_ms":6000,"rsrp_dbm":-66,"sinr_db":7}]}
+== no-scale-floor-undone
+stats: LTE:-67/-11/7
+origin: ERR CQT 楼层图未设置米/像素比例尺，无法导出室内
+replay@2250: f1 
+replay@end: f1 100.0/100.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":100,"canvas_height_px":1000,"wall_time_ms":1700000003000,"gnss":null,"x_px":100,"floor_id":"f1","elapsed_realtime_ms":8000,"rsrp_dbm":-67,"sinr_db":7}]}
+== oversized-floor-for-replay
+stats: LTE:-77/-11/7
+origin: 10.0,90.0
+cu: 16@1700000000000 scale=0.1 type=1 name= w=4096 h=1000 bytes=0
+cu: 1@1700000001000 x=0.0 y=0.0 sats=0
+replay@2250: null
+replay@end: null
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"big","width_px":4096,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"big","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":100,"canvas_height_px":1000,"wall_time_ms":1700000001000,"gnss":null,"x_px":100,"floor_id":"f1","elapsed_realtime_ms":6000,"rsrp_dbm":-77,"sinr_db":7}]}
+== edges-inclusive
+stats: LTE:-60/-11/7 LTE:-61/-11/7 LTE:-62/-11/7
+origin: 0.0,100.0
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000001000 x=0.0 y=0.0 sats=0
+cu: 1@1700000002000 x=100.0 y=-100.0 sats=0
+replay@2250: f1 0.0/0.0 1000.0/1000.0
+replay@end: f1 0.0/0.0 1000.0/1000.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":0,"canvas_height_px":1000,"wall_time_ms":1700000001000,"gnss":null,"x_px":0,"floor_id":"f1","elapsed_realtime_ms":6000,"rsrp_dbm":-60,"sinr_db":7},{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":1000,"canvas_height_px":1000,"wall_time_ms":1700000002000,"gnss":null,"x_px":1000,"floor_id":"f1","elapsed_realtime_ms":7000,"rsrp_dbm":-61,"sinr_db":7},{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":1000,"canvas_height_px":1000,"wall_time_ms":1700000003000,"gnss":null,"x_px":1000.5,"floor_id":"f1","elapsed_realtime_ms":8000,"rsrp_dbm":-62,"sinr_db":7}]}
+== null-rsrp-and-crlf
+stats: NR:-999/-11/7
+origin: 10.0,90.0
+cu: 16@1700000000000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000001000 x=0.0 y=0.0 sats=0
+replay@2250: f1 100.0/100.0
+replay@end: f1 100.0/100.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"NR","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":100,"canvas_height_px":1000,"wall_time_ms":1700000001000,"gnss":null,"x_px":100,"floor_id":"f1","elapsed_realtime_ms":6000,"rsrp_dbm":null,"sinr_db":7}]}
+== earliest-mark-not-first-line
+stats: LTE:-55/-11/7 LTE:-56/-11/7
+origin: 10.0,10.0
+cu: 16@1700000010000 scale=0.1 type=1 name= w=1000 h=1000 bytes=0
+cu: 1@1700000020000 x=80.0 y=0.0 sats=0
+cu: 1@1700000005000 x=0.0 y=0.0 sats=0
+replay@2250: null
+replay@end: f1 900.0/900.0
+recover: {"mode":"CQT","recovered":true,"floor_plan":{"floor_name":"f1","width_px":1000,"meters_per_pixel":0.1,"height_px":1000,"kind":"BLANK","floor_id":"f1","source_name":null,"building":"A","revision":1},"clock_id":"clock-a","task_id":"task-1","points":[{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":900,"canvas_height_px":1000,"wall_time_ms":1700000020000,"gnss":null,"x_px":900,"floor_id":"f1","elapsed_realtime_ms":25000,"rsrp_dbm":-55,"sinr_db":7},{"rsrq_db":-11,"rat":"LTE","canvas_width_px":1000,"clock_id":"clock-a","task_id":"task-1","signal_source":"DIAG","floor_revision":1,"y_px":900,"canvas_height_px":1000,"wall_time_ms":1700000005000,"gnss":null,"x_px":100,"floor_id":"f1","elapsed_realtime_ms":10000,"rsrp_dbm":-56,"sinr_db":7}]}
+== stats/snapshot-only
+stats: LTE:-92/-999/-999
+== stats/journal-wins-over-snapshot
+stats: LTE:-80/-11/7 LTE:-90/-11/7 LTE:-110/-11/7
+== stats/journal-fully-undone-still-wins
+stats: -
+== stats/empty-journal-falls-back
+stats: :-92/-999/-999
+== stats/foreign-snapshot
+stats: -
+== stats/corrupt-snapshot-keeps-other-pairs
+stats: LTE:-80/-11/7 LTE:-90/-11/7 LTE:-110/-11/7
+== stats/two-volumes
+stats: LTE:-80/-11/7 LTE:-90/-11/7 LTE:-110/-11/7 LTE:-71/-11/7 LTE:-72/-11/7 LTE:-73/-11/7 LTE:-75/-11/7 LTE:-60/-11/7 LTE:-61/-11/7 LTE:-62/-11/7
+origin: 10.0,80.0

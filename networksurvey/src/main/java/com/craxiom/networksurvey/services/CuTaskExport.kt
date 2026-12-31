@@ -596,7 +596,7 @@ internal object CuTaskExport {
         .putFloat(point.getDouble("latitude").toFloat()).putFloat(point.optDouble("altitude", 0.0).toFloat())
         .putFloat(0f).putFloat((point.optDouble("speed_mps", 0.0) * 3.6).toFloat()).putShort(satelliteCount(point).toShort()).array()
 
-    private fun cqtOriginMeters(files: Map<String, File>, taskId: String, hasTaskCqt: Boolean): Pair<Double, Double>? {
+    internal fun cqtOriginMeters(files: Map<String, File>, taskId: String, hasTaskCqt: Boolean): Pair<Double, Double>? {
         data class Candidate(val time: Long, val xMeters: Double, val yMeters: Double)
         val candidates = mutableListOf<Candidate>()
         val journals = files.entries.filter { (path, file) ->
