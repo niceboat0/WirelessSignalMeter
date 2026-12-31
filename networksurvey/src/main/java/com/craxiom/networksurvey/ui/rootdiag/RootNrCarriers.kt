@@ -7,6 +7,10 @@ import com.craxiom.networksurvey.model.NrCarrier.Role
 import com.craxiom.networksurvey.model.NrCarrier.Signal
 import org.json.JSONObject
 
+internal fun nrSinrMeasurementKey(data: JSONObject, source: String): String =
+    "${data.optString("rs")}:$source:${data.optInt("carrier", -1)}:" +
+        "${data.optInt("pci", -1)}:${data.optInt("arfcn", -1)}"
+
 /** Live-only state. Constructed anew for each collector run, never fed cached records. */
 internal class RootNrCarriers {
     private data class Configured(val carrier: NrCarrier, val dlArfcn: Int) {
@@ -168,6 +172,9 @@ internal class RootNrCarriers {
                 val sinrCc = if (data.optString("type") == "nr_snr") data.optInt("carrier", -1) else -1
                 val current = config ?: return noteSinr(sinrCc, "no_configuration")
                 if (time < current.since || time <= boundary) return noteSinr(sinrCc, "before_configuration")
+                val received = data.optLong("received_time_ms")
+                if (received > 0 && received - time !in 0..MAX_PACKET_DELAY_MS)
+                    return noteSinr(sinrCc, "packet_delay")
                 if (data.optInt("guess") != 0 || data.optInt("tentative") != 0 || data.optInt("truncated") != 0)
                     return noteSinr(sinrCc, "unverified")
                 val identity = data.identity("arfcn")
@@ -190,11 +197,22 @@ internal class RootNrCarriers {
                     if (cc == 0) {
                         if (!row.matches(identity)) return
                     } else {
-                        val power = powers[cc] ?: return noteSinr(cc, "no_power_sample")
                         if (data.optString("src") != "B8D8" || data.optString("ver") != "3.2" || data.has("arfcn"))
                             return noteSinr(cc, "unsupported_join_source")
-                        if (now - power.observed !in 0..SIGNAL_JOIN_MS) return noteSinr(cc, "power_receipt_window")
-                        if (time - power.time !in 0..SIGNAL_JOIN_MS) return noteSinr(cc, "power_packet_window")
+                        // B8D8 v3.2 SCC carries CC + PCI but no ARFCN. B825 has already
+                        // established the verified live carrier configuration, so CC + PCI
+                        // is sufficient to join this sample without requiring a simultaneous
+                        // B97F secondary measurement layer.
+                        val power = powers[cc]
+                        if (power == null) {
+                            noteSinr(cc, "config_join_without_power")
+                        } else if (now - power.observed !in 0..SIGNAL_JOIN_MS) {
+                            noteSinr(cc, "power_receipt_window")
+                        } else if (time - power.time !in 0..SIGNAL_JOIN_MS) {
+                            noteSinr(cc, "power_packet_window")
+                        } else {
+                            noteSinr(cc, "power_join_available")
+                        }
                     }
                     val signal = Signal.ss(Double.NaN, Double.NaN, data.optDouble("sinr"))
                     ratios[cc] = Sample(signal, time, now)

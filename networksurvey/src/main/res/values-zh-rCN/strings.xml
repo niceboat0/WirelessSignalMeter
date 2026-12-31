@@ -634,8 +634,8 @@
     <string name="diag_qmdl_exporting">正在导出原始记录 · %1$d%%</string>
     <string name="diag_qmdl_export_failed">原始记录导出失败</string>
     <string name="diag_export_subtitle">近期信令和解析状态</string>
-    <string name="diag_export_explanation">将近期诊断记录保存为 JSONL 文件。常规导出已省略用户及小区标识。原始 QMDL 不会脱敏。</string>
-    <string name="diag_export_include_mr">包含少量测量原始样本（MR、DIAG 邻区包，可能含小区标识）</string>
+    <string name="diag_export_explanation">将近期诊断记录保存为 JSONL 文件。常规导出已省略用户及小区标识和 IP 地址，任务名改为编号。原始 QMDL 不会脱敏。</string>
+    <string name="diag_export_include_mr">包含少量测量原始样本（MR、DIAG 邻区包原始字节，未脱敏，可能含小区标识，仅自留）</string>
     <string name="diag_export_save">选择保存位置</string>
     <string name="diag_export_saved">诊断日志已保存</string>
     <string name="diag_export_failed">诊断日志保存失败</string>
@@ -824,7 +824,8 @@
     <string name="usb_diag_not_qualcomm">未识别为高通设备，未修改 USB 配置。</string>
     <string name="usb_diag_not_qualcomm_hint">未识别为高通设备，USB DIAG 口仅支持高通机型。</string>
     <string name="usb_diag_collector_busy">App 内 DIAG 采集未能及时停止，未修改 USB 配置。</string>
-    <string name="usb_diag_not_applied">设备不接受 DIAG USB 配置，已恢复原配置。</string>
+    <string name="usb_diag_not_applied">设备没有保持 DIAG USB 配置，已恢复原配置。切换过程已写入诊断日志。</string>
+    <string name="usb_diag_reverted">DIAG 口出现后又被系统改回（sys.usb.config 被 App 以外的程序修改），App 没有再改动。切换过程已写入诊断日志。</string>
     <string name="usb_diag_disable_failed">关闭 USB DIAG 口失败，App 内采集保持暂停。</string>
     <string name="usb_diag_failed">USB DIAG 口操作失败。</string>
     <string name="diag_router_restart_title">重启 DIAG 服务</string>
@@ -844,4 +845,21 @@
     <string name="diag_export_unmapped">没有可确认卡槽的信令，未生成文件</string>
     <string name="diag_export_both_saved">已导出 %1$s，跳过 %2$d 条归属不明的信令</string>
     <string name="diag_export_partial">仅导出 %1$s，另一份写入失败。跳过 %2$d 条归属不明的信令</string>
+    <!-- #138 返回时确认退出 -->
+    <string name="exit_confirm_press_again">再按一次返回键确认退出</string>
+    <string name="exit_confirm_title">退出无线无忧？</string>
+    <string name="exit_confirm_running">以下任务正在运行，选择「退出」会全部停止，已录数据会保留：</string>
+    <string name="exit_confirm_no_tasks">当前没有正在运行的任务。</string>
+    <string name="exit_confirm_task_item">• %1$s</string>
+    <string name="exit_confirm_stopping">正在停止任务并退出…</string>
+    <string name="exit_confirm_exit">退出</string>
+    <string name="exit_confirm_background">后台运行</string>
+    <string name="exit_confirm_cancel">取消</string>
+    <string name="exit_task_diag">DIAG 采集</string>
+    <string name="exit_task_recording">录制</string>
+    <string name="exit_task_test_plan">测试计划</string>
+    <string name="exit_task_speed_test">测速</string>
+    <string name="exit_task_survey_logging">文件记录</string>
+    <string name="exit_confirm_setting_title">返回时确认退出</string>
+    <string name="exit_confirm_setting_summary">在首页连续按两次返回键时询问退出或后台运行</string>
 </resources>

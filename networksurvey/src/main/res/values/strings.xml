@@ -844,8 +844,8 @@
     <string name="diag_qmdl_exporting">Exporting raw logs · %1$d%%</string>
     <string name="diag_qmdl_export_failed">Could not export raw logs</string>
     <string name="diag_export_subtitle">Recent signaling and decoder status</string>
-    <string name="diag_export_explanation">Save the recent diagnostic records as a local JSONL file. The standard export omits subscriber and cell identifiers. Raw QMDL recordings are not redacted.</string>
-    <string name="diag_export_include_mr">Include raw RRC and DIAG neighbor samples (may contain cell identifiers)</string>
+    <string name="diag_export_explanation">Save the recent diagnostic records as a local JSONL file. The standard export omits subscriber and cell identifiers and IP addresses, and replaces task names with numbers. Raw QMDL recordings are not redacted.</string>
+    <string name="diag_export_include_mr">Include raw RRC and DIAG neighbor samples (raw bytes, not redacted, may contain cell identifiers; keep private)</string>
     <string name="diag_export_save">Choose save location</string>
     <string name="diag_export_saved">Diagnostic log saved</string>
     <string name="diag_export_failed">Could not save the diagnostic log</string>
@@ -1034,7 +1034,8 @@
     <string name="usb_diag_not_qualcomm">This does not look like a Qualcomm device; the USB DIAG port was not changed.</string>
     <string name="usb_diag_not_qualcomm_hint">This does not look like a Qualcomm device. The USB DIAG port is only available on Qualcomm phones.</string>
     <string name="usb_diag_collector_busy">The in-app DIAG collector did not stop in time; the USB configuration was not changed.</string>
-    <string name="usb_diag_not_applied">The device did not accept a DIAG USB configuration; the previous configuration was restored.</string>
+    <string name="usb_diag_not_applied">The device did not keep a DIAG USB configuration; the previous configuration was restored. The switch steps are in the diagnostic log.</string>
+    <string name="usb_diag_reverted">The DIAG port came up and was then switched back by the system (sys.usb.config was changed outside the app). The app left the system\'s setting in place. The switch steps are in the diagnostic log.</string>
     <string name="usb_diag_disable_failed">Could not close the USB DIAG port. In-app collection stays paused.</string>
     <string name="usb_diag_failed">USB DIAG port operation failed.</string>
     <string name="diag_router_restart_title">Restart baseband DIAG</string>
@@ -1054,4 +1055,21 @@
     <string name="diag_export_unmapped">No messages could be matched to a SIM slot.</string>
     <string name="diag_export_both_saved">Exported %1$s. Skipped %2$d unassigned messages.</string>
     <string name="diag_export_partial">Only %1$s saved. Other write failed. Skipped %2$d unassigned messages.</string>
+    <!-- #138 返回时确认退出 -->
+    <string name="exit_confirm_press_again">Press back again to exit</string>
+    <string name="exit_confirm_title">Exit 无线无忧?</string>
+    <string name="exit_confirm_running">These tasks are running. Exit stops all of them; recorded data is kept:</string>
+    <string name="exit_confirm_no_tasks">No tasks are running.</string>
+    <string name="exit_confirm_task_item">• %1$s</string>
+    <string name="exit_confirm_stopping">Stopping tasks and exiting…</string>
+    <string name="exit_confirm_exit">Exit</string>
+    <string name="exit_confirm_background">Run in background</string>
+    <string name="exit_confirm_cancel">Cancel</string>
+    <string name="exit_task_diag">DIAG collection</string>
+    <string name="exit_task_recording">Recording</string>
+    <string name="exit_task_test_plan">Test plan</string>
+    <string name="exit_task_speed_test">Speed test</string>
+    <string name="exit_task_survey_logging">File logging</string>
+    <string name="exit_confirm_setting_title">Confirm exit on back</string>
+    <string name="exit_confirm_setting_summary">Pressing back twice on the home screen asks whether to exit or keep running in the background</string>
 </resources>

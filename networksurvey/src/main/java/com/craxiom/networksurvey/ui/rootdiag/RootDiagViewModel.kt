@@ -1070,10 +1070,11 @@ class RootDiagViewModel internal constructor(
                 .put("schema", 4)
                 .put("clock_id", SurveyTaskStore.CLOCK_ID)
                 .put("active_task_id", tasks.active.value?.id ?: JSONObject.NULL)
-                .put("tasks", JSONArray(taskIds.map { id -> tasks.taskMetadata(id).apply {
+                .put("tasks", redactExportTaskNames(taskIds.map { id -> tasks.taskMetadata(id).apply {
                     put("mission_count", optJSONArray("mission_ids")?.length() ?: 0)
                     remove("mission_ids")
                 } }))
+                .put("task_names_redacted", true)
                 .put("task_association", "captured_at_sample; missing task_id remains unassigned")
                 .put("time_ms", System.currentTimeMillis())
                 .put("ims_status", JSONObject()
@@ -1149,7 +1150,7 @@ class RootDiagViewModel internal constructor(
                 /* The journal outlives this process and already contains every
                    record mirrored from recordDiagnostic (redacted). */
                 if (journal.isNotEmpty()) {
-                    for (line in journal) writer.appendLine(line)
+                    for (line in journal) writer.appendLine(redactJournalExportLine(line))
                 } else {
                     for (entry in recovery) writer.appendLine(entry.toString())
                     for (entry in records) writer.appendLine(redactDiagnostic(entry).toString())
@@ -1507,7 +1508,26 @@ class RootDiagViewModel internal constructor(
             .put("config_has_diag", probe?.config?.let(UsbDiagPort::hasDiag) ?: JSONObject.NULL)
             .put("state_has_diag", probe?.state?.let(UsbDiagPort::hasDiag) ?: JSONObject.NULL)
             .put("sys_usb_state_empty", probe?.state?.isBlank() ?: JSONObject.NULL)
+            .put("gadget_diag_bound", probe?.gadgetDiagBound ?: JSONObject.NULL)
+            .put("configfs_fallback", probe?.configfsFallback ?: JSONObject.NULL)
             .put("rc", rc ?: JSONObject.NULL))
+    }
+
+    /**
+     * The whole switch script's story (#124): attempts, the per-second
+     * timeline of sys.usb.config / sys.usb.state / configfs / UDC, and the USB
+     * properties, so an exported diagnostic log shows what the system did.
+     */
+    private fun recordUsbDiagTrace(action: String, trace: UsbDiagTrace?) {
+        trace ?: return
+        DiagJournal.append(app, JSONObject().put("type", "usb_diag_trace")
+            .put("t", System.currentTimeMillis()).put("elapsed_ms", SystemClock.elapsedRealtime())
+            .put("action", action).put("xiaomi14_flow", useXiaomiUsb)
+            .put("exit", trace.exitCode ?: JSONObject.NULL)
+            .put("events", JSONArray(trace.events))
+            .put("timeline_fields", "label|sys.usb.config|sys.usb.state|configfs|udc")
+            .put("timeline", JSONArray(trace.timeline))
+            .put("env", JSONObject(trace.env)))
     }
 
     private fun launchUsbDiagWork(block: suspend () -> UsbDiagOutcome?) {
@@ -1544,7 +1564,8 @@ class RootDiagViewModel internal constructor(
         usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
         recordUsbDiagStage("probe_completed", probe)
         usbDiagState.value = usbDiagState.value.copy(probe = probe, checked = true)
-        if (probe != null && probe.rooted && !probe.diagActive && UsbDiagHold.active.value) {
+        // A blank state is a gadget mid re-enumeration, not a closed port (#124).
+        if (probe != null && probe.rooted && probe.state.isNotBlank() && !probe.diagActive && UsbDiagHold.active.value) {
             UsbDiagHold.release(app)
         }
         null
@@ -1574,7 +1595,9 @@ class RootDiagViewModel internal constructor(
             return@launchUsbDiagWork UsbDiagOutcome.CollectorBusy
         }
         recordUsbDiagStage("switch_invoked", probe)
-        when (val result = usbDiagController.enable(restore, probe.persistConfig)) {
+        val result = usbDiagController.enable(restore, probe.persistConfig)
+        recordUsbDiagTrace("enable", usbDiagController.lastTrace)
+        when (result) {
             is UsbDiagSwitch.Applied -> {
                 recordUsbDiagStage("enable_verified", result.probe, 0)
                 usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
@@ -1587,6 +1610,13 @@ class RootDiagViewModel internal constructor(
                 UsbDiagHold.release(app)
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
                 UsbDiagOutcome.NotApplied
+            }
+            is UsbDiagSwitch.Reverted -> {
+                recordUsbDiagStage("enable_reverted_by_system", result.probe)
+                usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
+                UsbDiagHold.release(app)
+                usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
+                UsbDiagOutcome.RevertedBySystem
             }
             UsbDiagSwitch.NoRoot -> {
                 recordUsbDiagStage("enable_no_root", probe)
@@ -1602,7 +1632,9 @@ class RootDiagViewModel internal constructor(
             usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
         }
         val restore = UsbDiagPort.restoreTarget(UsbDiagHold.restoreConfig(app), probe?.persistConfig)
-        when (val result = usbDiagController.disable(restore, UsbDiagHold.restorePersistConfig(app))) {
+        val result = usbDiagController.disable(restore, UsbDiagHold.restorePersistConfig(app))
+        recordUsbDiagTrace("disable", usbDiagController.lastTrace)
+        when (result) {
             is UsbDiagSwitch.Applied -> {
                 usbDiagProbeAtElapsed = SystemClock.elapsedRealtime()
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe)
@@ -1614,6 +1646,7 @@ class RootDiagViewModel internal constructor(
                 usbDiagState.value = usbDiagState.value.copy(probe = result.probe ?: probe)
                 UsbDiagOutcome.DisableFailed
             }
+            is UsbDiagSwitch.Reverted -> UsbDiagOutcome.DisableFailed
             UsbDiagSwitch.NoRoot -> UsbDiagOutcome.NoRoot
         }
     }
@@ -1686,6 +1719,42 @@ class RootDiagViewModel internal constructor(
         modemRecovery = null
         applyCollectionPolicy()
     }
+
+    /** #138 exit: close a manual recording through the normal stop path so its files are finalised. */
+    internal fun stopRecordingForAppExit() {
+        DiagJournal.append(app, JSONObject().put("type", "app_exit").put("stage", "stop_recording")
+            .put("phase", qmdlState.value.phase.name).put("t", System.currentTimeMillis()))
+        stopQmdl()
+    }
+
+    internal fun recordingIdleForAppExit(): Boolean =
+        qmdlState.value.phase == QmdlPhase.Idle && !qmdlState.value.recovering
+
+    /** #138 exit: stop the root collector the same way the notification's stop action does. */
+    internal fun pauseForAppExit() {
+        DiagJournal.append(app, JSONObject().put("type", "app_exit").put("stage", "pause_collector")
+            .put("collector_active", collectorSessionActive()).put("t", System.currentTimeMillis()))
+        pausedForAppExit = true
+        pause()
+    }
+
+    internal fun collectorStoppedForAppExit(): Boolean = !collectorSessionActive()
+
+    /**
+     * The process can outlive an exit as a cached process; the next launch must not inherit the
+     * exit's pause, or DIAG would stay off until the user pressed retry.
+     */
+    internal fun resumeAfterAppExit() {
+        if (!pausedForAppExit) return
+        pausedForAppExit = false
+        if (!pausedByUser) return
+        timber.log.Timber.i("app_exit resume_collector_after_relaunch")
+        pausedByUser = false
+        restartAttempt = 0
+        applyCollectionPolicy(explicitRetry = true)
+    }
+
+    private var pausedForAppExit = false
 
     private fun collectorProcessAlive(): Boolean =
         capture?.processAlive == true || lingeringProcess?.isAlive == true
@@ -1994,6 +2063,7 @@ class RootDiagViewModel internal constructor(
         val pending = ArrayDeque<DiagRecord>()
         private var lastSignalingFlush = 0L
         private val dciGaps = DciGapTracker()
+        private val signalingQueueDiagnostics = SignalingQueueDiagnostics()
         private var maxSignalingBatch = 0
         private var maxSignalingWaitMs = 0L
         val startupLog = ArrayDeque<String>()
@@ -2080,6 +2150,8 @@ class RootDiagViewModel internal constructor(
         var qmdlDeadline: Long? = null
         var previousCaPacket = ""
         var previousCaPacketAt = 0L
+        var previousNrConfig = ""
+        var previousNrConfigAt = 0L
         var previousCaCounts = 0 to 0
         private var previousSinrSim: Int? = null
         private var previousSinrRows = emptyMap<Int, NrCarrier>()
@@ -2133,6 +2205,9 @@ class RootDiagViewModel internal constructor(
             .put("signaling_rows", signalingState.value.size)
             .put("signaling_batch_max", maxSignalingBatch)
             .put("signaling_wait_max_ms", maxSignalingWaitMs)
+            .put("signaling_pending_overflow_count", signalingQueueDiagnostics.pendingOverflowCount)
+            .put("signaling_modem_time_backstep_count", signalingQueueDiagnostics.modemTimeBackstepCount)
+            .put("signaling_modem_time_backstep_max_ms", signalingQueueDiagnostics.modemTimeBackstepMaxMs)
             .put("publish_stages", JSONObject()
                 .put("signal", signalPublishTiming.snapshot())
                 .put("ancillary", ancillaryPublishTiming.snapshot())
@@ -2640,7 +2715,7 @@ class RootDiagViewModel internal constructor(
                         .put("end_basis", transition.endBasis)
                 }
                 recordDiagnostic(json)
-                queueSignaling(pending, DiagRecord(nextId++, now, json))
+                queueSignaling(pending, DiagRecord(nextId++, now, json), signalingQueueDiagnostics)
                 if (task != null) {
                     val title = rule.titleZh + if (transition.phase == "end") " 结束" else " 开始"
                     val detail = listOfNotNull(
@@ -2808,7 +2883,7 @@ class RootDiagViewModel internal constructor(
             )
             overlayImsCall = call ?: overlayImsCall
             publishCapability()
-            if (isStateChange) queueSignaling(pending, DiagRecord(nextId++, now, value))
+            if (isStateChange) queueSignaling(pending, DiagRecord(nextId++, now, value), signalingQueueDiagnostics)
         }
 
         private suspend fun receiveQmdl(value: JSONObject) {
@@ -2891,6 +2966,31 @@ class RootDiagViewModel internal constructor(
             previousSinrSim = sim
         }
 
+        /** #130: which B825 versions reach the CA table, and the carrier list each one carried (no identifiers beyond PCI/ARFCN/band). */
+        private fun noteNrConfig(value: JSONObject, now: Long) {
+            val cells = JSONArray()
+            value.optJSONArray("cells")?.let { rows ->
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    cells.put(JSONObject().put("cc", row.optInt("cc")).put("pci", row.optInt("pci"))
+                        .put("ssb_arfcn", row.optInt("ssb_arfcn")).put("band", row.optInt("band"))
+                        .put("bw_mhz", row.optInt("bw_mhz")))
+                }
+            }
+            val version = value.optString("ver")
+            val tentative = value.optInt("tentative", -1)
+            val shown = nrCarriers.snapshot(now).count { !it.lastObservation() }
+            val signature = "$currentRecordSim:$version:$tentative:${value.optString("state")}:$cells:$shown"
+            if (signature == previousNrConfig && now - previousNrConfigAt < 5_000) return
+            recordNrCaObservation(JSONObject().put("type", "root_b825_config")
+                .put("t", value.optLong("t")).put("elapsed_ms", now).put("ver", version)
+                .put("tentative", tentative).put("state", value.optString("state"))
+                .put("collector_run", run.optLong("id")).put("task_id", value.opt("task_id"))
+                .put("clock_id", SurveyTaskStore.CLOCK_ID).put("cells", cells).put("live_rows", shown))
+            previousNrConfig = signature
+            previousNrConfigAt = now
+        }
+
         private fun receiveCaState(value: JSONObject, now: Long) {
             val result = nrCarriers.acceptCaState(value, now)
             val cc = value.optJSONArray("cc")
@@ -2922,6 +3022,7 @@ class RootDiagViewModel internal constructor(
             rawText: String? = null,
         ) {
             nrCarriers.accept(value, now)
+            if (value.optString("type") == "nr_cfg") noteNrConfig(value, now)
             val record = DiagRecord(nextId++, now, value, rawPdu = rawPdu, rawText = rawText)
             when (record.type) {
                 "nas_release", "nas_reject", "nas_pdu", "nas_qos", "nas_mm" -> receiveNas(record, rat)
@@ -2958,7 +3059,7 @@ class RootDiagViewModel internal constructor(
                 "nr_neighbor_sinr" -> receiveNrNeighborSinr(record)
                 "rrc" -> if ((rat == "NR" || rat == "LTE") && !record.isEstimated()) receiveRrc(record, rat)
             }
-            if (record.type in signalingTypes) queueSignaling(pending, record)
+            if (record.type in signalingTypes) queueSignaling(pending, record, signalingQueueDiagnostics)
             if (record.type in processObservationTypes) {
                 for (event in processLedger.accept(value, record.id, now)) {
                     if (contextEpoch != value.optLong("subscription_epoch")) break
@@ -2971,7 +3072,7 @@ class RootDiagViewModel internal constructor(
                         .put("timeline_event", true)
                         .put("t", value.optLong("t"))
                     recordDiagnostic(json)
-                    queueSignaling(pending, DiagRecord(nextId++, now, json))
+                    queueSignaling(pending, DiagRecord(nextId++, now, json), signalingQueueDiagnostics)
                     if (task != null) {
                         val linked = "family=${event.family} · phase=${event.phase} · evidence=${event.evidence}" +
                             " · non_claim=${event.nonClaim} · message_ids=${event.messageIds.joinToString(",")}"
@@ -3209,7 +3310,7 @@ class RootDiagViewModel internal constructor(
                         }
                     }
                     if (record.type in signalingTypes) {
-                        queueSignaling(pending, record)
+                        queueSignaling(pending, record, signalingQueueDiagnostics)
                     }
                     if (record.type in processObservationTypes) {
                         for (event in processLedger.accept(value, record.id, now)) {
@@ -3222,7 +3323,7 @@ class RootDiagViewModel internal constructor(
                                 .put("timeline_event", true)
                                 .put("t", value.optLong("t"))
                             recordDiagnostic(json)
-                            queueSignaling(pending, DiagRecord(nextId++, now, json))
+                            queueSignaling(pending, DiagRecord(nextId++, now, json), signalingQueueDiagnostics)
                             if (task != null) {
                                 val linked = "family=${event.family} · phase=${event.phase} · evidence=${event.evidence}" +
                                     " · non_claim=${event.nonClaim} · message_ids=${event.messageIds.joinToString(",")}"
@@ -3272,8 +3373,7 @@ class RootDiagViewModel internal constructor(
                 "lte_meas" -> "${value.optString("src")}:${value.optInt("earfcn", -1)}:" +
                     "${value.optInt("pci", -1)}:${value.optInt("cc", -1)}"
                 "nr_meas" -> "${value.optInt("arfcn", -1)}:${value.optInt("layer", -1)}"
-                "nr_snr" -> "${value.optString("rs")}:${record.source}:" +
-                    "${value.optInt("pci", -1)}:${value.optInt("arfcn", -1)}"
+                "nr_snr" -> nrSinrMeasurementKey(value, record.source)
                 "layer_throughput" -> "$rat:${value.optString("layer")}:${value.optString("dir")}"
                 "lte_phr", "lte_bsr" -> "${value.optInt("pci", -1)}:${value.optInt("arfcn", -1)}"
                 "lte_ca", "lte_rank" -> "${value.optInt("pci", -1)}:${value.optInt("earfcn", -1)}"
@@ -4126,9 +4226,15 @@ class RootDiagViewModel internal constructor(
         return if (process.waitFor(500, TimeUnit.MILLISECONDS)) "forced" else "unconfirmed"
     }
 
-    private fun queueSignaling(pending: ArrayDeque<DiagRecord>, record: DiagRecord) {
-        if (pending.size == MAX_MESSAGES) pending.removeFirst()
+    private fun queueSignaling(
+        pending: ArrayDeque<DiagRecord>,
+        record: DiagRecord,
+        diagnostics: SignalingQueueDiagnostics,
+    ) {
+        val droppedOldest = pending.size >= MAX_MESSAGES
+        if (droppedOldest) pending.removeFirst()
         pending.addLast(record)
+        diagnostics.enqueued(record, droppedOldest)
     }
 
     private fun DiagRecord.sipIdentity() = SipRecordIdentity(
@@ -4280,27 +4386,131 @@ private fun AndroidLteSinrReader.Sample.toDiagnosticJson() = JSONObject().apply 
    every layout question unanswerable offline -- the dump was decoded and
    then discarded at export time. */
 private val excludedDiagnosticKeys = setOf(
-    "ncgi", "nci", "nci_hex", "cid", "ci", "tac", "call_id", "raw", "access",
+    "ncgi", "nci", "nci_hex", "cid", "ci", "tac", "call_id", "raw", "access", "ipv4", "ipv6",
     "reason_hdr", "reason", "dnn", "apn", "imsi", "imei", "tmsi", "ue_identity", "ue_identity_value",
     "uper_hex", "pdu_hex", "raw_text_private", "decoded_tree", "decoded_tree_private",
     "from", "to", "contact", "via", "uri", "ip", "impu", "impi", "msisdn", "phone", "user", "p_asserted",
 )
 
+/* IP address fields are personal identifiers (the UE's IMS IPv6 address in
+   particular). Native SIP records name them src_ip / dst_ip; match the whole
+   naming family instead of one literal so a later src_addr / pdn_ipv6 does
+   not slip through. Counters such as pcap_ip4 / pcap_ip_pkts do not match. */
+private val ipDiagnosticKey = Regex(
+    "^(?:ip|ipv4|ipv6|ip_addr|ip_address|(?:[a-z0-9]+_)+(?:ip|ipv4|ipv6|ip_addr|ip_address|addr|address))$",
+)
+
+internal fun isIpDiagnosticKey(key: String): Boolean = ipDiagnosticKey.matches(key.lowercase())
+
+private val ipv4Literal = Regex(
+    "^(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$",
+)
+
+private fun isIpv6Literal(value: String): Boolean {
+    var text = value.substringBefore('%')
+    if (text.count { it == ':' } < 2) return false
+    /* An embedded IPv4 tail (::ffff:192.0.2.1) stands for the last two groups. */
+    val lastColon = text.lastIndexOf(':')
+    val tail = text.substring(lastColon + 1)
+    if (tail.contains('.')) {
+        if (!ipv4Literal.matches(tail)) return false
+        text = text.substring(0, lastColon + 1) + "0:0"
+    }
+    val compressed = text.indexOf("::")
+    if (compressed >= 0 && text.indexOf("::", compressed + 1) >= 0) return false
+    val groups = text.split(':')
+    val nonEmpty = groups.filter(String::isNotEmpty)
+    if (nonEmpty.any { it.length > 4 || it.any { ch -> Character.digit(ch, 16) < 0 } }) return false
+    return if (compressed >= 0) nonEmpty.size <= 7 else nonEmpty.size == 8 && groups.none(String::isEmpty)
+}
+
+/** True when the whole value is an IPv4 or IPv6 address, optionally as `[v6]:port` or `v4:port`. */
+internal fun isIpLiteral(raw: String): Boolean {
+    val value = raw.trim()
+    if (value.length < 2 || value.length > 64) return false
+    if (value.startsWith('[')) {
+        val end = value.indexOf(']')
+        if (end < 0) return false
+        val rest = value.substring(end + 1)
+        if (rest.isNotEmpty() && !(rest.startsWith(':') && rest.length > 1 && rest.drop(1).all(Char::isDigit))) return false
+        return isIpv6Literal(value.substring(1, end))
+    }
+    if (ipv4Literal.matches(value)) return true
+    val port = value.lastIndexOf(':')
+    if (port > 0 && value.indexOf(':') == port && value.substring(port + 1).let { it.isNotEmpty() && it.all(Char::isDigit) } &&
+        ipv4Literal.matches(value.substring(0, port))) return true
+    return isIpv6Literal(value)
+}
+
+private val ipCandidate = Regex("\\[?[0-9A-Fa-f:.%]{7,}\\]?(?::\\d{1,5})?")
+
+/** Replace every IPv4 / IPv6 literal embedded in free text with `[ip]`. */
+internal fun scrubIpLiterals(text: String): String =
+    ipCandidate.replace(text) { match ->
+        val trimmed = match.value.trimEnd('.', ':')
+        when {
+            isIpLiteral(match.value) -> "[ip]"
+            trimmed.length < match.value.length && isIpLiteral(trimmed) -> "[ip]" + match.value.substring(trimmed.length)
+            else -> match.value
+        }
+    }
+
 internal fun redactDiagnostic(data: JSONObject): JSONObject = JSONObject().apply {
     for (key in data.keys()) {
-        if (key in excludedDiagnosticKeys ||
+        if (key in excludedDiagnosticKeys || isIpDiagnosticKey(key) ||
             (key == "msg" && data.optString("type") == "event" && data.optString("rat") == "IMS")
         ) continue
         val item = data.get(key)
+        if (item is String && isIpLiteral(item)) continue
         put(key, when (item) {
             is JSONObject -> redactDiagnostic(item)
             is JSONArray -> JSONArray().apply {
                 for (i in 0 until item.length()) {
                     val part = item.get(i)
-                    put(if (part is JSONObject) redactDiagnostic(part) else part)
+                    when {
+                        part is JSONObject -> put(redactDiagnostic(part))
+                        part is String && isIpLiteral(part) -> Unit
+                        else -> put(part)
+                    }
                 }
             }
             else -> item
         })
+    }
+}
+
+/**
+ * Journal lines were redacted when they were appended, possibly by an older
+ * app version with a shorter key list. Re-apply the current rules at export
+ * so lines already on disk lose fields added to the list later (src_ip/dst_ip).
+ * A wrapped invalid source line is free text, so only its IP literals are masked.
+ */
+internal fun redactJournalExportLine(line: String): String {
+    val obj = runCatching { JSONObject(line) }.getOrNull()
+        ?: return JSONObject().put("type", "journal_invalid_json")
+            .put("reason", "export_line_not_valid_json")
+            .put("source_line", scrubIpLiterals(line.take(16_384))).toString()
+    if (obj.optString("type") == "journal_invalid_json") {
+        val source = obj.optString("source_line")
+        obj.remove("source_line")
+        return redactDiagnostic(obj).put("source_line", scrubIpLiterals(source)).toString()
+    }
+    return redactDiagnostic(obj).toString()
+}
+
+/**
+ * Task names (and test-plan names) are user free text such as a building and
+ * floor. The diagnostic export keeps the task ids for correlation but replaces
+ * the names with their position in the export: task-1, task-2, ... / plan-1, ...
+ */
+internal fun redactExportTaskNames(tasks: List<JSONObject>): JSONArray = JSONArray().apply {
+    tasks.forEachIndexed { index, task ->
+        val ordinal = index + 1
+        if (task.has("name")) task.put("name", "task-$ordinal")
+        task.optJSONObject("execution")?.let { execution ->
+            if (execution.has("name")) execution.put("name", "plan-$ordinal")
+            execution.optJSONObject("plan")?.let { plan -> if (plan.has("name")) plan.put("name", "plan-$ordinal") }
+        }
+        put(task)
     }
 }

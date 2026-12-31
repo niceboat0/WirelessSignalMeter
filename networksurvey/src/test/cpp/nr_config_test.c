@@ -26,6 +26,7 @@ static void layout_variant(uint16_t code, uint32_t ver, int blen, int records) {
 
 static int g_cur_sim, g_sim_tags, g_in_rec;
 #include "../../main/cpp/diag_queue.h"
+#include "../../main/cpp/nr_band_guess.h"
 #include "nr_config_under_test.inc"
 #include "diag_serving_under_test.inc"
 static unsigned long g_sim_pkts[DIAG_SIM_STATES];
@@ -130,6 +131,29 @@ __declspec(dllexport) const char *nr_config_feed(int count, int tail_pci_delta, 
     output[0] = 0;
     clock_ms = now;
     parse_nr_b825(b, 72 + count * 26 - truncate);
+    return output;
+}
+
+__declspec(dllexport) const char *nr_config_scg_feed(int main_count, int scg_count, int truncate, int64_t now) {
+    uint8_t b[72 + 16 * 25] = { 0 };
+    b[0] = 6;
+    b[2] = 3;
+    b[12] = 2;
+    b[69] = (uint8_t)main_count;
+    b[70] = (uint8_t)scg_count;
+    for (int i = 0; i < main_count + scg_count && i < 16; i++) {
+        uint8_t *c = b + 72 + i * 25;
+        c[0] = (uint8_t)i;
+        put_le(c + 1, 100 + i, 2);
+        put_le(c + 3, 635000 + 1000 * i, 4);
+        put_le(c + 11, 634990 + 1000 * i, 4);
+        put_le(c + 15, 78, 2);
+        c[18] = 14;
+        c[20] = 1;
+    }
+    output[0] = 0;
+    clock_ms = now;
+    parse_nr_b825(b, 72 + (main_count + scg_count) * 25 - truncate);
     return output;
 }
 

@@ -65,6 +65,18 @@ class TaskDatasetStoreTest {
         assertEquals(listOf(second.id), SpeedTestDbHelper.getInstance(app).getRecent(10).map { it.taskId })
     }
 
+    @Test fun exitCleanupRemovesOnlyUnassignedBackgroundMapPoints() {
+        val tasks = SurveyTaskStore.get(app)
+        val saved = tasks.start("saved map")
+        val mapPoints = MapPointDbHelper.getInstance(app)
+        mapPoints.insert(MapPointRecord().apply { taskId = saved.id })
+        mapPoints.insert(MapPointRecord())
+
+        assertEquals(1, mapPoints.deleteUnassigned())
+        assertEquals(1L, mapPoints.countByTask(saved.id))
+        assertEquals(1, mapPoints.count())
+    }
+
     @Test fun deleteRejectsActiveTaskAndRawSessionStillFinalizing() {
         val tasks = SurveyTaskStore.get(app)
         val task = tasks.start("active")

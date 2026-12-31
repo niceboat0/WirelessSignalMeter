@@ -23,6 +23,11 @@ class UsbDiagPortTest {
         assertEquals("kalama", probe.platform)
         assertTrue(probe.devDiag)
         assertFalse(probe.diagActive)
+        assertFalse(probe.gadgetDiagBound)
+        val gadget = UsbDiagPort.parse(report("mtp,adb", "mtp,adb") + "cfs=ffs.diag,ffs.adb\nudc=a600000.dwc3\n")
+        assertTrue(gadget.gadgetDiagBound)
+        assertTrue(gadget.diagActive)
+        assertFalse(UsbDiagPort.parse(report("mtp,adb", "mtp,adb") + "cfs=ffs.diag,ffs.adb\nudc=\n").diagActive)
         assertFalse(UsbDiagPort.parse("").rooted)
         assertFalse(UsbDiagPort.parse("uid=2000").rooted)
     }
@@ -37,6 +42,9 @@ class UsbDiagPortTest {
         assertFalse(UsbDiagPort.hasDiag(""))
         assertTrue(UsbDiagPort.sameFunctions("diag,adb", "adb,diag"))
         assertFalse(UsbDiagPort.sameFunctions("", ""))
+        assertTrue(UsbDiagPort.hasGadgetDiag("ffs.mtp,ffs.diag,ffs.adb"))
+        assertTrue(UsbDiagPort.hasGadgetDiag("diag.diag"))
+        assertFalse(UsbDiagPort.hasGadgetDiag("ffs.mtp,ffs.adb"))
     }
 
     @Test
@@ -76,24 +84,6 @@ class UsbDiagPortTest {
     }
 
     @Test
-    fun switchScriptSetsAndWaitsForState() {
-        val enable = UsbDiagPort.switchScript(UsbDiagPort.PRIMARY_CONFIG, enable = true)
-        assertTrue(enable.contains("setprop sys.usb.config 'diag,serial_cdev,rmnet,adb'"))
-        assertTrue(enable.contains("getprop sys.usb.state"))
-        assertTrue(enable.contains("*,diag,*"))
-        assertTrue(enable.contains("echo \"state=\$(getprop sys.usb.state)\""))
-        val disable = UsbDiagPort.switchScript("mtp,adb", enable = false)
-        assertTrue(disable.contains("setprop sys.usb.config 'mtp,adb'"))
-        assertTrue(disable.contains("[ \"\$s\" = 'mtp,adb' ] && break"))
-        assertTrue(UsbDiagPort.probeScript().contains("getprop persist.sys.usb.config"))
-    }
-
-    @Test(expected = IllegalArgumentException::class)
-    fun switchScriptRejectsUnsafeConfig() {
-        UsbDiagPort.switchScript("adb'; reboot", enable = true)
-    }
-
-    @Test
     fun appliedChecksTheBoundState() {
         val on = UsbDiagPort.parse(report(UsbDiagPort.PRIMARY_CONFIG, UsbDiagPort.PRIMARY_CONFIG))
         assertTrue(UsbDiagPort.enableApplied(on))
@@ -103,6 +93,7 @@ class UsbDiagPortTest {
         val off = UsbDiagPort.parse(report("mtp,adb", "mtp,adb"))
         assertTrue(UsbDiagPort.disableApplied(off))
         assertFalse(UsbDiagPort.disableApplied(UsbDiagPort.parse(report("adb", ""))))
+        assertFalse(UsbDiagPort.disableApplied(UsbDiagPort.parse(report("mtp,adb", "mtp,adb") + "cfs=ffs.diag\nudc=x\n")))
     }
 
     @Test
@@ -123,70 +114,129 @@ class UsbDiagPortTest {
     }
 
     @Test
-    fun xiaomi14UsesOneSessionAndTemporaryConfig() = runBlocking<Unit> {
+    fun xiaomi14RunsEveryCandidateInOneRootSession() = runBlocking<Unit> {
         assertTrue(UsbDiagPort.isXiaomi14("Xiaomi", "houji"))
         assertFalse(UsbDiagPort.isXiaomi14("Xiaomi", "fuxi"))
         assertFalse(UsbDiagPort.isXiaomi14("other", "houji"))
         val config = UsbDiagPort.XIAOMI_CONFIG
-        val fake = FakeExecutor(listOf(RootScriptOutput(0, report(config, config)),
+        val fake = FakeExecutor(listOf(RootScriptOutput(0, "applied=$config\n" + report(config, config)),
             RootScriptOutput(0, report("mtp,adb", "mtp,adb"))))
         val controller = UsbDiagPortController(fake, true)
-        assertTrue(controller.enable("mtp,adb") is UsbDiagSwitch.Applied)
+        val result = controller.enable("mtp,adb")
+        assertEquals(config, (result as UsbDiagSwitch.Applied).config)
         val script = fake.scripts.single()
-        assertTrue(script.contains("for target in $config ${UsbDiagPort.PRIMARY_CONFIG} diag,adb"))
-        assertTrue(script.contains("-ge 5"))
+        assertTrue(script.contains("for target in $config ${UsbDiagPort.PRIMARY_CONFIG} diag,adb; do"))
+        assertTrue(script.contains("-lt ${UsbDiagPort.WATCH_SECONDS} ]"))
         assertTrue(script.contains("setprop sys.usb.config 'mtp,adb'"))
         assertTrue(controller.disable("mtp,adb") is UsbDiagSwitch.Applied)
+        assertEquals(2, fake.scripts.size)
         assertTrue(fake.scripts.none { it.contains("setprop persist.") })
     }
 
     @Test
-    fun xiaomiTransientBindingIsNotSuccess() = runBlocking<Unit> {
-        val stale = report("diag,adb", "mtp,adb")
-        assertFalse(UsbDiagPort.parse(stale).diagActive)
-        val fake = FakeExecutor(listOf(RootScriptOutput(2, stale)))
-        assertTrue(UsbDiagPortController(fake, true).enable("adb") is UsbDiagSwitch.NotApplied)
+    fun otherDevicesKeepPersistentConfigAndTheirCandidates() = runBlocking<Unit> {
+        val fake = FakeExecutor(listOf(RootScriptOutput(0, report(UsbDiagPort.PRIMARY_CONFIG, UsbDiagPort.PRIMARY_CONFIG))))
+        val result = UsbDiagPortController(fake).enable("mtp,adb", "mtp,adb")
+        assertEquals(UsbDiagPort.PRIMARY_CONFIG, (result as UsbDiagSwitch.Applied).config)
+        val script = fake.scripts.single()
+        assertTrue(script.contains("for target in ${UsbDiagPort.PRIMARY_CONFIG} diag,adb; do"))
+        assertTrue(script.contains("setprop persist.sys.usb.config \"\$target\""))
+        assertTrue(script.contains("setprop persist.sys.usb.config 'mtp,adb'"))
+    }
+
+    @Test
+    fun diagThatDisappearsIsNotReportedAsOpen() = runBlocking<Unit> {
+        // Exit 0 but the final report no longer shows diag: not open.
+        val fake = FakeExecutor(listOf(RootScriptOutput(0, report(UsbDiagPort.PRIMARY_CONFIG, "mtp,adb"))))
+        assertTrue(UsbDiagPortController(fake).enable("mtp,adb") is UsbDiagSwitch.NotApplied)
         assertEquals(1, fake.scripts.size)
     }
 
     @Test
-    fun xiaomiTimeoutAttemptsRestore() = runBlocking<Unit> {
+    fun notAppliedRestoresInsideTheSameSession() = runBlocking<Unit> {
+        val fake = FakeExecutor(listOf(RootScriptOutput(UsbDiagPort.EXIT_NOT_APPLIED,
+            "try=diag,adb\nnever=diag,adb\nrestored=1\n" + report("mtp,adb", "mtp,adb"))))
+        val controller = UsbDiagPortController(fake, true)
+        assertTrue(controller.enable("mtp,adb") is UsbDiagSwitch.NotApplied)
+        assertEquals(1, fake.scripts.size)
+        assertEquals(listOf("try=diag,adb", "never=diag,adb", "restored=1"), controller.lastTrace?.events)
+    }
+
+    @Test
+    fun systemRewriteIsReportedAndLeftAlone() = runBlocking<Unit> {
+        val out = "try=${UsbDiagPort.XIAOMI_CONFIG}\nseen=${UsbDiagPort.XIAOMI_CONFIG}@1\n" +
+            "lost=${UsbDiagPort.XIAOMI_CONFIG}@3\nrewritten=mtp,adb\n" + report("mtp,adb", "mtp,adb")
+        val fake = FakeExecutor(listOf(RootScriptOutput(UsbDiagPort.EXIT_REVERTED, out)))
+        val result = UsbDiagPortController(fake, true).enable("mtp,adb")
+        assertEquals("mtp,adb", (result as UsbDiagSwitch.Reverted).rewrittenTo)
+        assertEquals(1, fake.scripts.size)
+        val script = fake.scripts.single()
+        // The rewrite exits before the script would touch sys.usb.config again.
+        assertTrue(script.indexOf("exit ${UsbDiagPort.EXIT_REVERTED}") < script.indexOf("setprop sys.usb.config 'mtp,adb'"))
+    }
+
+    @Test
+    fun timeoutAttemptsRestoreInASecondSession() = runBlocking<Unit> {
         val fake = FakeExecutor(listOf(RootScriptOutput(null, ""), RootScriptOutput(0, report("adb", "adb"))))
         assertTrue(UsbDiagPortController(fake, true).enable("adb") is UsbDiagSwitch.NotApplied)
+        assertEquals(2, fake.scripts.size)
         assertTrue(fake.scripts.last().contains("setprop sys.usb.config 'adb'"))
     }
 
     @Test
-    fun enableUsesPrimaryConfigWhenItBinds() = runBlocking<Unit> {
-        val fake = FakeExecutor(listOf(RootScriptOutput(0, report(UsbDiagPort.PRIMARY_CONFIG, UsbDiagPort.PRIMARY_CONFIG))))
-        val result = UsbDiagPortController(fake).enable("mtp,adb")
-        assertTrue(result is UsbDiagSwitch.Applied)
-        assertEquals(UsbDiagPort.PRIMARY_CONFIG, (result as UsbDiagSwitch.Applied).config)
-        assertEquals(1, fake.scripts.size)
+    fun configfsFallbackCountsWhenTheGadgetBindsDiag() = runBlocking<Unit> {
+        val out = "cfs_try=1\ncfs_applied=1\n" + report("mtp,adb", "mtp,adb") +
+            "cfs=ffs.diag,ffs.adb\nudc=a600000.dwc3\ncfs_fallback=1\n"
+        val fake = FakeExecutor(listOf(RootScriptOutput(UsbDiagPort.EXIT_APPLIED_CONFIGFS, out)))
+        val result = UsbDiagPortController(fake, true).enable("mtp,adb")
+        assertEquals("ffs.diag,ffs.adb", (result as UsbDiagSwitch.Applied).config)
+        assertTrue(result.probe.configfsFallback)
+        assertTrue(result.probe.diagActive)
     }
 
     @Test
-    fun enableFallsBackToDiagAdb() = runBlocking<Unit> {
-        val fake = FakeExecutor(listOf(
-            RootScriptOutput(0, report(UsbDiagPort.PRIMARY_CONFIG, "mtp,adb")),
-            RootScriptOutput(0, report(UsbDiagPort.FALLBACK_CONFIG, "diag,adb")),
-        ))
-        val result = UsbDiagPortController(fake).enable("mtp,adb")
-        assertEquals(UsbDiagPort.FALLBACK_CONFIG, (result as UsbDiagSwitch.Applied).config)
-        assertTrue(fake.scripts[1].contains("setprop sys.usb.config 'diag,adb'"))
+    fun enableScriptGuardsTheConfigfsFallback() {
+        val script = UsbDiagPort.enableScript(UsbDiagPort.enableCandidates, "mtp,adb", persist = false)
+        assertTrue(script.contains("[ \"\$(getprop vendor.usb.use_gadget_hal)\" = 1 ] && [ -d \"\$G/functions/ffs.diag\" ] && [ ! -f ${UsbDiagPort.CFS_BACKUP} ]"))
+        assertTrue(script.contains("} > ${UsbDiagPort.CFS_BACKUP}"))
+        assertTrue(script.contains("echo 0x05C6 > \"\$G/idVendor\"; echo 0x901D > \"\$G/idProduct\""))
+        assertTrue(script.contains("G=/proc/1/root/config/usb_gadget/g1"))
+        assertFalse(UsbDiagPort.enableScript(UsbDiagPort.enableCandidates, "mtp,adb", false, configfsFallback = false)
+            .contains("cfs_try=1"))
+        val disable = UsbDiagPort.disableScript("mtp,adb")
+        assertTrue(disable.contains("if [ -f ${UsbDiagPort.CFS_BACKUP} ]; then"))
+        assertTrue(disable.contains("cfs_restore"))
+        assertTrue(disable.contains("setprop sys.usb.config 'mtp,adb'"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun enableScriptRejectsUnsafeCandidate() {
+        UsbDiagPort.enableScript(listOf("adb'; reboot"), "adb", persist = false)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun enableScriptRejectsDiagRestore() {
+        UsbDiagPort.enableScript(UsbDiagPort.enableCandidates, "diag,adb", persist = false)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun disableScriptRejectsUnsafeConfig() {
+        UsbDiagPort.disableScript("adb'; reboot")
     }
 
     @Test
-    fun enableRestoresPreviousConfigWhenNothingBinds() = runBlocking<Unit> {
-        val fake = FakeExecutor(listOf(
-            RootScriptOutput(0, report(UsbDiagPort.PRIMARY_CONFIG, "mtp,adb")),
-            RootScriptOutput(0, report(UsbDiagPort.FALLBACK_CONFIG, "mtp,adb")),
-            RootScriptOutput(0, report("mtp,adb", "mtp,adb")),
-        ))
-        val result = UsbDiagPortController(fake).enable("mtp,adb")
-        assertTrue(result is UsbDiagSwitch.NotApplied)
-        assertEquals(3, fake.scripts.size)
-        assertTrue(fake.scripts[2].contains("setprop sys.usb.config 'mtp,adb'"))
+    fun traceKeepsEventsTimelineAndProperties() {
+        val trace = UsbDiagPort.trace(
+            "env_vendor.usb.use_gadget_hal=1\nenv_sys.usb.configfs=2\ntl=start|mtp,adb|mtp,adb|ffs.mtp,ffs.adb|a600000.dwc3\n" +
+                "try=diag,adb\nseen=diag,adb@2\ntl=diag,adb#2|diag,adb|diag,adb|ffs.diag,ffs.adb|a600000.dwc3\n" +
+                "lost=diag,adb@4\nrewritten=mtp,adb\nuid=0\nstate=mtp,adb\n",
+            UsbDiagPort.EXIT_REVERTED,
+        )
+        assertEquals(UsbDiagPort.EXIT_REVERTED, trace.exitCode)
+        assertEquals(listOf("try=diag,adb", "seen=diag,adb@2", "lost=diag,adb@4", "rewritten=mtp,adb"), trace.events)
+        assertEquals(2, trace.timeline.size)
+        assertEquals("1", trace.env["vendor.usb.use_gadget_hal"])
+        assertEquals("mtp,adb", trace.rewrittenTo)
     }
 
     @Test

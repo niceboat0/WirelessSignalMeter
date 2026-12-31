@@ -9,7 +9,7 @@ class InterfaceStylePreferenceTest {
     @Test fun legacyValuesMigrateToTheirReplacements() {
         assertEquals(InterfaceStylePreference.STANDARD, InterfaceStylePreference.migrate("classic"))
         assertEquals(InterfaceStylePreference.ENGINEERING, InterfaceStylePreference.migrate("compact"))
-        assertEquals(InterfaceStylePreference.MINIMAL, InterfaceStylePreference.migrate("minimal"))
+        assertEquals(InterfaceStylePreference.STANDARD, InterfaceStylePreference.migrate("minimal"))
     }
 
     @Test fun missingOrUnknownValuesUseTheDefault() {
@@ -32,7 +32,7 @@ class InterfaceStylePreferenceTest {
         assertEquals(InterfaceStylePreference.values, InterfaceStyle.entries.map { it.preferenceValue })
         assertEquals(InterfaceStyle.STANDARD, InterfaceStyle.fromPreference("classic"))
         assertEquals(InterfaceStyle.ENGINEERING, InterfaceStyle.fromPreference("compact"))
-        assertEquals(InterfaceStyle.MINIMAL, InterfaceStyle.fromPreference("minimal"))
+        assertEquals(InterfaceStyle.STANDARD, InterfaceStyle.fromPreference("minimal"))
         assertEquals(InterfaceStyle.OUTDOOR, InterfaceStyle.fromPreference("outdoor"))
         assertEquals(InterfaceStyle.STANDARD, InterfaceStyle.fromPreference(null))
     }

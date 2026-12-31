@@ -55,6 +55,8 @@ fun MainCompose(
         LifecycleStartEffect(rootDiag) {
             com.craxiom.networksurvey.ui.rootdiag.DiagOverlayState.appVisible.value = true
             rootDiag.enterForeground()
+            // #138: an exit paused DIAG; a relaunch in the same (cached) process resumes it.
+            if (AppExitCoordinator.consumeExitedInProcess()) rootDiag.resumeAfterAppExit()
             onStopOrDispose {
                 com.craxiom.networksurvey.ui.rootdiag.DiagOverlayState.appVisible.value = false
                 rootDiag.leaveForeground()

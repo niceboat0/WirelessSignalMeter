@@ -193,7 +193,7 @@ class NrCarrierTest {
         assertEquals(Signal.EMPTY, state.snapshot(6_601)[1].signal())
     }
 
-    @Test fun diagSccSinrRequiresVerifiedCcAndRecentMeasurementEvenWithSamePci() {
+    @Test fun diagSccSinrUsesVerifiedCcAndPciWithoutRequiringSecondaryPowerSample() {
         val state = RootNrCarriers()
         val aux = Identity(primary.pci(), secondary.arfcn())
         val rows = arrayOf(row(0, primary, 100), row(1, aux, 80))
@@ -201,30 +201,59 @@ class NrCarrierTest {
         state.accept(config(rows = rows), 1_100)
         state.accept(power(primary, 101_200), 1_200)
         state.accept(snr(1, aux, 101_300), 1_300)
-        assertNull(state.snapshot(1_300)[1].signal().sinr())
+        assertEquals(11.4, state.snapshot(1_300)[1].signal().sinr() ?: Double.NaN, 0.001)
         state.accept(power(aux, 101_400), 1_400)
         state.accept(snr(1, aux, 101_450).put("ver", "3.1"), 1_450)
         state.accept(snr(1, secondary, 101_500), 1_500)
         state.accept(snr(1, aux, 101_550).put("rs", "TRS"), 1_550)
-        assertNull(state.snapshot(1_550)[1].signal().sinr())
+        assertEquals(11.4, state.snapshot(1_550)[1].signal().sinr() ?: Double.NaN, 0.001)
         state.accept(snr(1, aux, 101_600), 1_600)
         assertEquals(11.4, state.snapshot(1_600)[1].signal().sinr() ?: Double.NaN, 0.001)
         assertNull(state.snapshot(1_600)[0].signal().sinr())
         state.accept(snr(1, aux, 104_000), 4_000)
-        assertNull(state.snapshot(6_601)[1].signal().sinr())
-        val diagnostic = state.sinrDiagnostic(1, state.snapshot(6_601)[1], 6_601)
+        assertNull(state.snapshot(9_001)[1].signal().sinr())
+        val diagnostic = state.sinrDiagnostic(1, state.snapshot(9_001)[1], 9_001)
         assertEquals("sample_expired", diagnostic.getString("reason"))
         assertEquals(5_001L, diagnostic.getLong("sample_age_ms"))
         val outcomes = diagnostic.getJSONObject("outcomes")
-        for (reason in listOf("no_power_sample", "unsupported_join_source", "pci_mismatch",
-            "not_ssb_source", "accepted", "power_receipt_window")) {
-            assertEquals(reason, 1L, outcomes.getLong(reason))
+        for (reason in listOf("config_join_without_power", "power_join_available", "unsupported_join_source",
+            "pci_mismatch", "not_ssb_source", "accepted")) {
+            val expected = if (reason == "accepted") 3L else 1L
+            assertEquals(reason, expected, outcomes.getLong(reason))
         }
-        state.accept(config(t = 105_000, rows = arrayOf(rows[0], row(1, secondary, 80))), 6_700)
-        assertEquals(Signal.EMPTY, state.snapshot(6_700)[1].signal())
-        assertEquals("configuration_changed", state.sinrDiagnostic(1, state.snapshot(6_700)[1], 6_700).getString("reason"))
-        state.accept(config(t = 106_000).put("state", "idle"), 6_800)
-        assertEquals("configuration_idle", state.sinrDiagnostic(1, null, 6_800).getString("reason"))
+        state.accept(config(t = 105_000, rows = arrayOf(rows[0], row(1, secondary, 80))), 9_100)
+        assertEquals(Signal.EMPTY, state.snapshot(9_100)[1].signal())
+        assertEquals("configuration_changed", state.sinrDiagnostic(1, state.snapshot(9_100)[1], 9_100).getString("reason"))
+        state.accept(config(t = 106_000).put("state", "idle"), 9_200)
+        assertEquals("configuration_idle", state.sinrDiagnostic(1, null, 9_200).getString("reason"))
+    }
+
+    @Test fun diagSccSinrRejectsDelayedPacketsAcrossConfigurationChanges() {
+        val state = RootNrCarriers()
+        val first = Identity(primary.pci(), secondary.arfcn())
+        val next = Identity(primary.pci(), secondary.arfcn() + 100)
+        state.accept(serving(), 1_000)
+        state.accept(config(rows = arrayOf(row(0, primary, 100), row(1, first, 80))), 1_100)
+        state.accept(snr(1, first, 101_200).put("received_time_ms", 101_250), 1_200)
+        assertEquals(11.4, state.snapshot(1_200)[1].signal().sinr() ?: Double.NaN, 0.001)
+
+        state.accept(config(t = 102_000, rows = arrayOf(row(0, primary, 100), row(1, next, 80))), 2_000)
+        val delayed = snr(1, next, 102_100).put("received_time_ms", 108_000)
+        state.accept(delayed, 8_000)
+        assertNull(state.snapshot(8_000)[1].signal().sinr())
+        val outcomes = state.sinrDiagnostic(1, state.snapshot(8_000)[1], 8_000).getJSONObject("outcomes")
+        assertEquals(1L, outcomes.getLong("packet_delay"))
+    }
+
+    @Test fun measurementCacheKeepsSamePciSecondaryCarriersSeparate() {
+        val first = JSONObject().put("rs", "SSB").put("carrier", 1).put("pci", 88)
+        val second = JSONObject().put("rs", "SSB").put("carrier", 2).put("pci", 88)
+        val firstKey = nrSinrMeasurementKey(first, "B8D8")
+        val secondKey = nrSinrMeasurementKey(second, "B8D8")
+
+        assertTrue(firstKey != secondKey)
+        assertTrue(firstKey.contains(":1:88:-1"))
+        assertTrue(secondKey.contains(":2:88:-1"))
     }
 
     @Test fun androidHoldsMissingCarriersWithoutRepeatingMeasurementsAndExpiresWithoutCallbacks() {
