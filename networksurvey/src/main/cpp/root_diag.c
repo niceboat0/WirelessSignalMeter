@@ -4568,7 +4568,6 @@ static void parse_nr_b825(const uint8_t *b, int n) {
        B97F layer, MIB (scs 30) and SIB1 (273 RB at 30 kHz, offsetToPointA 30 -> centre 513000). The multi-cell
        stride (25 B, shared with v3.5) is not yet confirmed by a raw CA frame, so every v3.6 row must also pass
        b825_row_plausible(); one implausible row keeps the whole packet tentative. */
-    int trusted = ver == 0x30008 || (ver == 0x30006 && nc > 0 && b825_rows_plausible(b + pos, nc, L));
     struct jb j; jb_init(&j, "nr_cfg");
     const int key_at = j.n;
     jb_add(&j, ",\"src\":\"B825\",\"ver\":\"%d.%d\",\"tentative\":%d,\"state\":\"%s\",\"ncells\":%d",
