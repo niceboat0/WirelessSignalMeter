@@ -57,7 +57,9 @@ class CqtLegacyBehaviorTest {
         val actual = report()
         val dump = System.getProperty("cqt.golden.dump")
         if (!dump.isNullOrBlank()) { File(dump).writeText(actual); return }
+        // Git on Windows may check out the golden with CRLF; the report is always LF.
         val golden = javaClass.getResource("cqt-legacy-golden.txt")!!.readText()
+            .replace("\r\n", "\n")
         assertEquals(golden, actual)
     }
 
