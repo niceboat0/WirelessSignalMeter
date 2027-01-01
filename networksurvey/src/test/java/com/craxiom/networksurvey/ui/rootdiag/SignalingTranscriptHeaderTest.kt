@@ -10,8 +10,10 @@ import org.robolectric.annotation.Config
 
 /** #92: the txt export carries the RRC list info line and the source SIM. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "zh-rCN")
 class SignalingTranscriptHeaderTest {
+    private val labels get() = TranscriptLabels.from(org.robolectric.RuntimeEnvironment.getApplication())
+
     private fun rrc(id: Long, sim: Int?) = DiagRecord(
         id = id,
         receivedAt = id,
@@ -31,7 +33,7 @@ class SignalingTranscriptHeaderTest {
 
     @Test
     fun headerAndSimComeBeforeDecodedTree() {
-        val text = buildSignalingTranscript(listOf(rrc(1, sim = 2)))
+        val text = buildSignalingTranscript(listOf(rrc(1, sim = 2)), labels)
         val sim = text.indexOf("SIM: SIM2")
         val header = text.indexOf("DL-CCCH-Message  PCI 32  EARFCN 6200  23 B")
         val raw = text.indexOf("码流:")
@@ -51,7 +53,7 @@ class SignalingTranscriptHeaderTest {
         assertEquals(listOf(1L), groups.getValue(2).map { it.id })
         assertEquals("路测_SIM1.txt", export.fileName(1))
         assertEquals("路测_SIM2.txt", export.fileName(2))
-        val text = buildSignalingTranscript(groups.getValue(2), 2)
+        val text = buildSignalingTranscript(groups.getValue(2), labels, 2)
         assertTrue(text, "来源SIM: SIM2 1 条" in text && "SIM: SIM2" in text && "SIM1" !in text)
     }
 
@@ -78,7 +80,7 @@ class SignalingTranscriptHeaderTest {
 
     @Test
     fun untaggedRecordsAreUnknownAndCounted() {
-        val text = buildSignalingTranscript(listOf(rrc(1, sim = 1), rrc(2, sim = 0), rrc(3, sim = null)))
+        val text = buildSignalingTranscript(listOf(rrc(1, sim = 1), rrc(2, sim = 0), rrc(3, sim = null)), labels)
         assertTrue(text, text.contains("来源SIM: SIM1 1 条，未知 2 条"))
         assertTrue(text, text.contains("SIM: 未知"))
     }

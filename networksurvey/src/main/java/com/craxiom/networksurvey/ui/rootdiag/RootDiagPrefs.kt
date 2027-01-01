@@ -12,6 +12,8 @@ internal object RootDiagPrefs {
     const val SHOW_PRIVATE_FIELDS = "show_private_fields"
     const val SIGNAL_CSV_FIELDS = "signal_csv_fields"
     const val SIGNAL_CSV_INTERVAL_MS = "signal_csv_interval_ms"
+    const val SIGNALING_FILTER = "signaling_filter"
+    const val EVENT_CATEGORY = "event_category"
 
     fun store(context: Context) = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -44,6 +46,20 @@ internal object RootDiagPrefs {
     fun showPrivateFields(context: Context) = store(context).getBoolean(SHOW_PRIVATE_FIELDS, false)
     fun setShowPrivateFields(context: Context, value: Boolean) {
         store(context).edit().putBoolean(SHOW_PRIVATE_FIELDS, value).apply()
+    }
+
+    /** Hidden signalling types; an unset value is the default (undecoded and diagnostic records hidden). */
+    fun signalingFilter(context: Context): SignalingFilterState =
+        SignalingFilterState.parse(store(context).getString(SIGNALING_FILTER, null))
+    fun setSignalingFilter(context: Context, state: SignalingFilterState) {
+        store(context).edit().putString(SIGNALING_FILTER, state.serialize()).apply()
+    }
+
+    fun eventCategory(context: Context): EventCategory =
+        store(context).getString(EVENT_CATEGORY, null)?.let { name -> EventCategory.entries.firstOrNull { it.name == name } }
+            ?: EventCategory.All
+    fun setEventCategory(context: Context, category: EventCategory) {
+        store(context).edit().putString(EVENT_CATEGORY, category.name).apply()
     }
 
     fun signalCsvFields(context: Context): List<SignalCsvField> =

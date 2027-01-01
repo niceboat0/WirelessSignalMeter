@@ -68,7 +68,7 @@ internal data class DualSimExport(
         for ((slot, rows) in groups) {
             try {
                 val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-                val text = buildSignalingTranscript(rows, slot)
+                val text = buildSignalingTranscript(rows, TranscriptLabels.from(context), slot)
                 val uri = DocumentsContract.createDocument(resolver, parent, "text/plain", fileName(slot))
                     ?: throw IOException("Cannot create transcript")
                 try {

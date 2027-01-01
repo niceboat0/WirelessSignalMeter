@@ -202,6 +202,7 @@ class DiagPrivacyTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "zh-rCN")
     fun signalingTranscriptIncludesLogcatSipTextAndRrcPduInTimestampOrder() {
         val rrc = DiagRecord(
             id = 1,
@@ -227,7 +228,7 @@ class DiagPrivacyTest {
         )
 
         assertEquals(sip.rawText, sip.rawStream())
-        val transcript = buildSignalingTranscript(listOf(sip, rrc))
+        val transcript = buildSignalingTranscript(listOf(sip, rrc), TranscriptLabels.from(org.robolectric.RuntimeEnvironment.getApplication()))
 
         assertTrue(transcript.indexOf("private-rrc-tree") < transcript.indexOf(sip.rawText!!))
         assertTrue(transcript.contains("0102a5"))
