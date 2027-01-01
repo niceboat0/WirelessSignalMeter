@@ -1161,10 +1161,15 @@ class RootDiagViewModel internal constructor(
         }
     }
 
-    internal suspend fun exportSignalingTranscript(uri: Uri, records: List<DiagRecord> = signalingState.value) {
+    /** [view] names the filter and search of a current-view export; null for an export of everything. */
+    internal suspend fun exportSignalingTranscript(
+        uri: Uri,
+        records: List<DiagRecord> = signalingState.value,
+        view: String? = null,
+    ) {
         if (records.isEmpty()) throw IOException("No signaling records")
         withContext(Dispatchers.IO) {
-            val transcript = buildSignalingTranscript(records)
+            val transcript = buildSignalingTranscript(records, TranscriptLabels.from(app), view = view)
             val output = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("No output stream")
             output.bufferedWriter(Charsets.UTF_8).use { it.write(transcript) }
         }

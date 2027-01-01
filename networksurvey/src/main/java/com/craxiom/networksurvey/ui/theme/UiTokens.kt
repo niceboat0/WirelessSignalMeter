@@ -42,6 +42,21 @@ enum class KpiLayout {
 
 enum class DividerWeight { NONE, HAIRLINE, BOLD }
 
+/** How one row of the signalling list is laid out. */
+enum class SignalingRowStyle {
+    /** One line: time, short layer tag, arrow, name (QXDM-like). */
+    TABLE,
+
+    /** Layer pill, arrow and name; channel / PCI / ARFCN / size underneath; time on the right. */
+    TWO_LINE,
+
+    /** Layer pill, name, then time and info underneath; no dividers. */
+    CARD,
+
+    /** Solid pill, large bold name, time underneath; at least 48 dp tall. */
+    LARGE,
+}
+
 /**
  * Design tokens of one interface style. Every screen reads spacing, density and type sizes from
  * here instead of hard-coding them, so a style changes the whole app at once.
@@ -83,6 +98,7 @@ data class UiTokens(
     /** Units are printed once in column headers instead of after every value. */
     val unitsInHeader: Boolean,
     val highContrast: Boolean,
+    val signalingRows: SignalingRowStyle,
     val collapsedSections: Set<SignalSection>,
     val hiddenSections: Set<SignalSection>,
 ) {
@@ -108,6 +124,7 @@ data class UiTokens(
             monospaceTableNumbers = false, boldValues = false, divider = DividerWeight.HAIRLINE,
             signalBarHeight = 5.dp, chartHeight = 144.dp, neighborVisibleRows = 4,
             kpiLayout = KpiLayout.GRID, unitsInHeader = false, highContrast = false,
+            signalingRows = SignalingRowStyle.TWO_LINE,
             collapsedSections = setOf(SignalSection.DETAILS_CONFIG, SignalSection.MODULATION),
             hiddenSections = emptySet(),
         )
@@ -120,7 +137,7 @@ data class UiTokens(
             compactTitleBar = true, typeScale = 0.92f,
             labelSize = 10.5.sp, valueSize = 11.5.sp, titleSize = 12.sp, kpiValueSize = 13.sp, kpiLabelSize = 10.sp,
             monospaceTableNumbers = true, signalBarHeight = 2.dp, chartHeight = 96.dp, neighborVisibleRows = 8,
-            kpiLayout = KpiLayout.TABLE, unitsInHeader = true,
+            kpiLayout = KpiLayout.TABLE, unitsInHeader = true, signalingRows = SignalingRowStyle.TABLE,
             collapsedSections = setOf(
                 SignalSection.TREND, SignalSection.DETAILS_CONFIG, SignalSection.DETAILS_POWER,
                 SignalSection.NAS, SignalSection.MODULATION, SignalSection.CANDIDATES,
@@ -133,7 +150,7 @@ data class UiTokens(
             cardContentSpacing = 10.dp, rowPadding = 5.dp, compactTitleBar = true,
             valueSize = 13.sp, kpiValueSize = 30.sp, kpiLabelSize = 12.sp,
             divider = DividerWeight.NONE, signalBarHeight = 6.dp, chartHeight = 120.dp,
-            kpiLayout = KpiLayout.TILES,
+            kpiLayout = KpiLayout.TILES, signalingRows = SignalingRowStyle.CARD,
             collapsedSections = setOf(
                 SignalSection.SERVING_PARAMETERS, SignalSection.TREND, SignalSection.DETAILS_RADIO,
                 SignalSection.DETAILS_CONFIG, SignalSection.DETAILS_POWER, SignalSection.NAS,
@@ -150,7 +167,7 @@ data class UiTokens(
             compactTitleBar = true, typeScale = 1.2f,
             labelSize = 14.sp, valueSize = 16.sp, titleSize = 17.sp, kpiValueSize = 26.sp, kpiLabelSize = 14.sp,
             boldValues = true, divider = DividerWeight.BOLD, signalBarHeight = 9.dp, chartHeight = 160.dp,
-            kpiLayout = KpiLayout.LARGE_GRID, highContrast = true,
+            kpiLayout = KpiLayout.LARGE_GRID, highContrast = true, signalingRows = SignalingRowStyle.LARGE,
             collapsedSections = setOf(
                 SignalSection.DETAILS_CONFIG, SignalSection.DETAILS_POWER, SignalSection.NAS,
                 SignalSection.MODULATION, SignalSection.CANDIDATES,
