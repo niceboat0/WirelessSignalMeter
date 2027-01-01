@@ -27,6 +27,15 @@ internal fun readHeadlineSinr(data: JSONObject?, lteRrcSinr: Double?): Double? =
         ?: lteRrcSinr?.takeIf { it.isFinite() }
 
 /**
+ * A frequency value with exactly one "MHz": a bare number gets the unit, a value that already ends in MHz
+ * (the formatted serving-cell field) is left as it is. Blank or unavailable values give null.
+ */
+internal fun mhzDisplayText(value: String?): String? {
+    val text = value?.trim()?.takeUnless { it.isEmpty() || it == SIGNAL_UNAVAILABLE || it == "—" } ?: return null
+    return if (text.endsWith("MHz", ignoreCase = true)) text else "$text MHz"
+}
+
+/**
  * Bandwidths already decoded as MHz. Values outside 1.4..400 are not shown.
  * Distinct sources that disagree are both shown; equal values stay one number.
  * This does not reinterpret a raw field as an enum or a PRB count.
