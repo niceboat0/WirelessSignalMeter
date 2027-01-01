@@ -2,6 +2,10 @@ package com.craxiom.networksurvey.services
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import com.craxiom.networksurvey.indoor.CqtEvent
+import com.craxiom.networksurvey.indoor.CqtFloorRef
+import com.craxiom.networksurvey.indoor.CqtReader
+import com.craxiom.networksurvey.indoor.CqtUndoStack
 import com.craxiom.networksurvey.model.SurveyEvent
 import org.json.JSONObject
 import java.io.Closeable
@@ -275,32 +279,20 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
         val origin = db.rawQuery("SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE category='indoor' AND kind IN ('session','floor_plan') AND time_ms<=? ORDER BY time_ms DESC,id DESC LIMIT 1",
             arrayOf(time.toString())).use { c -> if (c.moveToFirst()) readRow(c) else null } ?: return null
         val floor = origin.data.optJSONObject("floor_plan") ?: return null
-        val width = floor.optDouble("width_px")
-        val height = floor.optDouble("height_px")
-        if (width !in 1.0..2048.0 || height !in 1.0..2048.0) return null
+        val bounds = cqtReplayFloor(floor) ?: return null
         floor.put("_replay_path", db.rawQuery("SELECT path FROM replay WHERE id=?", arrayOf(origin.id.toString())).use {
             it.moveToFirst(); it.getString(0)
         })
-        val marks = mutableListOf<JSONObject>()
+        val rows = mutableListOf<JSONObject>()
         db.rawQuery("SELECT id,time_ms,category,path,offset,bytes,inline_data FROM replay WHERE category='indoor' AND time_ms<=? AND (time_ms>? OR (time_ms=? AND id>?)) ORDER BY time_ms,id",
             arrayOf(time.toString(), origin.time.toString(), origin.time.toString(), origin.id.toString())).use { c ->
-            while (c.moveToNext()) {
-                val event = readRow(c).data
-                when (event.optString("type")) {
-                    "mark" -> event.optJSONObject("point")?.let {
-                        if (it.optDouble("x_px") in 0.0..width && it.optDouble("y_px") in 0.0..height) marks += it
-                    }
-                    "undo" -> if (marks.isNotEmpty()) marks.removeAt(marks.lastIndex)
-                }
-            }
+            while (c.moveToNext()) rows += readRow(c).data
         }
-        return floor to marks.toList()
+        return floor to cqtReplayMarks(bounds, rows)
     }
 
     fun indoorImage(floor: JSONObject): ByteArray? {
-        val name = floor.optString("file")
-        if (!name.matches(Regex("[A-Za-z0-9_.-]{1,120}"))) return null
-        val path = floor.optString("_replay_path").substringBeforeLast('/') + "/" + name
+        val path = CqtReader.planImagePath(floor.optString("_replay_path"), CqtReader.floor(floor)) ?: return null
         if (imagePath == path) return imageBytes
         val file = source.files[path] ?: return null
         imagePath = path
@@ -408,11 +400,10 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
     private fun indexLegacyCqt(file: File, path: String, taskStart: Long) {
         val text = file.inputStream().use { com.craxiom.networksurvey.ui.rootdiag.readAtMost(it, 32 * 1024 * 1024) }
         if (text == null) { invalidLines++; return }
-        val snapshot = runCatching { JSONObject(text.toString(Charsets.UTF_8)) }.getOrNull()
+        val snapshot = runCatching { CqtReader.snapshot(text.toString(Charsets.UTF_8)) }.getOrNull()
         if (snapshot == null) { invalidLines++; return }
-        val owner = snapshot.optString("task_id")
-        if (owner.isNotBlank() && owner != source.task.optString("task_id")) { invalidLines++; return }
-        val floor = snapshot.optJSONObject("floor_plan") ?: return
+        if (!CqtReader.owned(source.task.optString("task_id"), snapshot.taskId)) { invalidLines++; return }
+        val floor = snapshot.floor ?: return
         fun store(time: Long, kind: String, data: JSONObject) {
             db.insertOrThrow("replay", null, ContentValues().apply {
                 put("time_ms", time); put("category", "indoor"); put("kind", kind); put("path", path)
@@ -420,11 +411,9 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
             })
             rows++; startTime = if (rows == 1L) time else minOf(startTime, time); endTime = maxOf(endTime, time)
         }
-        store(taskStart, "session", JSONObject().put("type", "session").put("floor_plan", floor))
-        val points = snapshot.optJSONArray("points") ?: return
-        for (i in 0 until points.length()) {
-            val point = points.optJSONObject(i) ?: continue
-            store(point.optLong("wall_time_ms", taskStart), "mark", JSONObject().put("type", "mark").put("point", point))
+        store(taskStart, "session", JSONObject().put("type", "session").put("floor_plan", floor.toJson()))
+        for (point in snapshot.points) {
+            store(point.wallTimeMs ?: taskStart, "mark", JSONObject().put("type", "mark").put("point", point.toJson()))
         }
     }
 
@@ -442,6 +431,28 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
         val workbenchEventTypes = setOf("process_event", "event", "cell_change", "nas_release",
             "ims_call", "ims_reg", "ims_state", "threshold_period")
     }
+}
+
+/**
+ * Replay draws one floor: the floor of the newest session/floor_plan row at the cursor.
+ * Returns its bounds, or null when the floor is not drawable (outside 1..2048 px).
+ */
+internal fun cqtReplayFloor(floor: JSONObject): CqtFloorRef? =
+    CqtReader.floor(floor).takeIf { it.widthPx in 1.0..2048.0 && it.heightPx in 1.0..2048.0 }
+
+/**
+ * The marks replay draws on [floor] from the indexed rows after its origin row, in replay
+ * order: only marks inside the floor count, and undo removes the newest of them. The point
+ * objects are returned as they were read.
+ */
+internal fun cqtReplayMarks(floor: CqtFloorRef, rows: List<JSONObject>): List<JSONObject> {
+    val marks = CqtUndoStack<JSONObject>()
+    for (row in rows) when (val event = CqtReader.event(row)) {
+        is CqtEvent.Mark -> event.point?.let { if (floor.contains(it)) marks.push(row.getJSONObject("point")) }
+        is CqtEvent.Undo -> marks.undo()
+        else -> Unit
+    }
+    return marks.all()
 }
 
 /** A partial final line is never accepted as a committed record. */

@@ -7,6 +7,11 @@ import android.net.Uri
 import android.os.Build
 import com.craxiom.networksurvey.BuildConfig
 import com.craxiom.networksurvey.ui.rootdiag.RecordIndexSim
+import com.craxiom.networksurvey.indoor.CqtEvent
+import com.craxiom.networksurvey.indoor.CqtFloorRef
+import com.craxiom.networksurvey.indoor.CqtJsonView
+import com.craxiom.networksurvey.indoor.CqtReader
+import com.craxiom.networksurvey.indoor.CqtUndoStack
 import com.craxiom.networksurvey.ui.rootdiag.readAtMost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -245,86 +250,12 @@ internal object CuTaskExport {
                                 put(point.optLong("time_ms", start), 1, gps(point))
                             }
                         }
-                        indoor && path.endsWith(".cqt.jsonl") && (!hasTaskCqt || path.startsWith("task-data/")) -> {
-                            var floor: JSONObject? = null
-                            val marks = mutableListOf<List<Long>>()
-                            scanDatasetLines(file) { _, _, text ->
-                                job.ensureActive()
-                                val row = JSONObject(text)
-                                val time = row.optLong("wall_time_ms", start)
-                                when (row.optString("type")) {
-                                    "session", "floor_plan" -> {
-                                        floor = row.optJSONObject("floor_plan")
-                                        marks.clear()
-                                        floor?.let { plan ->
-                                            val scale = plan.optDouble("meters_per_pixel").takeIf { it.isFinite() && it > 0 } ?: 0.0
-                                            val name = plan.optString("file")
-                                            val imagePath = path.substringBeforeLast('/') + "/" + name
-                                            val image = source.files[imagePath]?.takeIf { name.matches(Regex("[A-Za-z0-9_.-]{1,120}")) }
-                                                ?.inputStream()?.use { readAtMost(it, 4 * 1024 * 1024) }
-                                            val imageType = when {
-                                                image?.take(2) == listOf(0x42.toByte(), 0x4d.toByte()) -> 0
-                                                image?.take(4) == listOf(0x89.toByte(), 0x50.toByte(), 0x4e.toByte(), 0x47.toByte()) -> 2
-                                                else -> 1
-                                            }
-                                            val planFrame = le(145).putFloat(scale.toFloat()).put(imageType.toByte())
-                                            fixed(planFrame, plan.optString("source_name").takeUnless { it == "null" }.orEmpty(), 128)
-                                            planFrame.putInt(plan.optInt("width_px")).putInt(plan.optInt("height_px")).putInt(image?.size ?: 0)
-                                            put(time, 16, planFrame.array())
-                                            if (image != null) {
-                                                val count = (image.size + 59_999) / 60_000
-                                                check(count <= 255)
-                                                for (i in 0 until count) {
-                                                    val from = i * 60_000
-                                                    val size = minOf(60_000, image.size - from)
-                                                    job.ensureActive()
-                                                    put(time, 20, le(2 + size).put((i + 1).toByte())
-                                                        .put((if (i + 1 == count) 0 else 1).toByte())
-                                                        .put(image, from, size).array())
-                                                }
-                                            }
-                                        }
-                                    }
-                                    "mark" -> row.optJSONObject("point")?.let { point ->
-                                        val plan = floor ?: return@let
-                                        val scale = plan.optDouble("meters_per_pixel")
-                                        val x = point.optDouble("x_px")
-                                        val y = point.optDouble("y_px")
-                                        val height = plan.optDouble("height_px")
-                                        val ids = mutableListOf<Long>()
-
-                                        check(scale.isFinite() && scale > 0) {
-                                            timber.log.Timber.w(
-                                                "CU CQT export blocked: missing floor scale task=%s",
-                                                task.optString("task_id"),
-                                            )
-                                            "CQT 楼层图未设置米/像素比例尺，无法导出室内相对坐标。请先设置比例尺再导出 CU。"
-                                        }
-                                        if (scale.isFinite() && scale > 0 && x in 0.0..plan.optDouble("width_px") && y in 0.0..height) {
-                                            val absoluteX = x * scale
-                                            val absoluteY = (height - y) * scale
-                                            val origin = indoorOriginMeters ?: (absoluteX to absoluteY)
-                                            ids += put(
-                                                point.optLong("wall_time_ms", time),
-                                                1,
-                                                le(22)
-                                                    .putFloat((absoluteX - origin.first).toFloat())
-                                                    .putFloat((absoluteY - origin.second).toFloat())
-                                                    .putFloat(0f).putFloat(0f).putFloat(0f)
-                                                    .putShort(satelliteCount(point).toShort()).array(),
-                                                true,
-                                            )
-                                        }
-                                        marks += ids
-                                    }
-                                    "undo" -> {
-                                        if (marks.isNotEmpty()) marks.removeAt(marks.lastIndex).forEach {
-                                            db.delete("cu", "id=?", arrayOf(it.toString()))
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        indoor && path.endsWith(".cqt.jsonl") && (!hasTaskCqt || path.startsWith("task-data/")) ->
+                            cqtJournalFrames(file, path, start, indoorOriginMeters, task.optString("task_id"),
+                                loadPlan = { imagePath -> source.files[imagePath]?.inputStream()?.use { readAtMost(it, 4 * 1024 * 1024) } },
+                                ensureActive = { job.ensureActive() },
+                                put = { time, kind, payload, mark -> put(time, kind, payload, mark) },
+                                delete = { id -> db.delete("cu", "id=?", arrayOf(id.toString())) })
                     }
                 }
                 db.setTransactionSuccessful()
@@ -596,46 +527,114 @@ internal object CuTaskExport {
         .putFloat(point.getDouble("latitude").toFloat()).putFloat(point.optDouble("altitude", 0.0).toFloat())
         .putFloat(0f).putFloat((point.optDouble("speed_mps", 0.0) * 3.6).toFloat()).putShort(satelliteCount(point).toShort()).array()
 
-    private fun cqtOriginMeters(files: Map<String, File>, taskId: String, hasTaskCqt: Boolean): Pair<Double, Double>? {
+    /**
+     * Write the floor-plan (16), plan image (20) and mark (1) frames of one CQT journal, and
+     * delete a mark's frames again when the journal undoes it. A corrupt committed line fails
+     * the export; a missing scale fails it at the first mark written on that floor.
+     */
+    internal fun cqtJournalFrames(
+        file: File, path: String, start: Long, origin: Pair<Double, Double>?, taskId: String,
+        loadPlan: (String) -> ByteArray?, ensureActive: () -> Unit,
+        put: (time: Long, kind: Int, payload: ByteArray, mark: Boolean) -> Long, delete: (Long) -> Unit,
+    ) {
+        var floor: CqtFloorRef? = null
+        val marks = CqtUndoStack<List<Long>>()
+        CqtReader.forEachEvent(file, strict = true, beforeLine = ensureActive) { event ->
+            val time = event.row.wallTimeMs ?: start
+            when (event) {
+                is CqtEvent.FloorStart -> {
+                    floor = event.floor
+                    marks.startFloor()
+                    event.floor?.let { plan ->
+                        val scale = plan.metersPerPixel.takeIf { plan.hasScale } ?: 0.0
+                        val image = CqtReader.planImagePath(path, plan)?.let(loadPlan)
+                        val imageType = when {
+                            image?.take(2) == listOf(0x42.toByte(), 0x4d.toByte()) -> 0
+                            image?.take(4) == listOf(0x89.toByte(), 0x50.toByte(), 0x4e.toByte(), 0x47.toByte()) -> 2
+                            else -> 1
+                        }
+                        val planFrame = le(145).putFloat(scale.toFloat()).put(imageType.toByte())
+                        fixed(planFrame, plan.optString("source_name").takeUnless { it == "null" }.orEmpty(), 128)
+                        planFrame.putInt(plan.optInt("width_px")).putInt(plan.optInt("height_px")).putInt(image?.size ?: 0)
+                        put(time, 16, planFrame.array(), false)
+                        if (image != null) {
+                            val count = (image.size + 59_999) / 60_000
+                            check(count <= 255)
+                            for (i in 0 until count) {
+                                val from = i * 60_000
+                                val size = minOf(60_000, image.size - from)
+                                ensureActive()
+                                put(time, 20, le(2 + size).put((i + 1).toByte())
+                                    .put((if (i + 1 == count) 0 else 1).toByte())
+                                    .put(image, from, size).array(), false)
+                            }
+                        }
+                    }
+                }
+                is CqtEvent.Mark -> event.point?.let { point ->
+                    val plan = floor ?: return@let
+                    val ids = mutableListOf<Long>()
+                    check(plan.hasScale) {
+                        timber.log.Timber.w("CU CQT export blocked: missing floor scale task=%s", taskId)
+                        MISSING_SCALE
+                    }
+                    if (plan.contains(point)) {
+                        val scale = plan.metersPerPixel
+                        val absoluteX = point.xPx * scale
+                        val absoluteY = (plan.heightPx - point.yPx) * scale
+                        val relative = origin ?: (absoluteX to absoluteY)
+                        ids += put(
+                            point.wallTimeMs ?: time,
+                            1,
+                            le(22)
+                                .putFloat((absoluteX - relative.first).toFloat())
+                                .putFloat((absoluteY - relative.second).toFloat())
+                                .putFloat(0f).putFloat(0f).putFloat(0f)
+                                .putShort(satelliteCount(point).toShort()).array(),
+                            true,
+                        )
+                    }
+                    marks.push(ids)
+                }
+                is CqtEvent.Undo -> marks.undo()?.forEach(delete)
+            }
+        }
+    }
+
+    /** CU coordinates are relative to the earliest surviving in-floor mark of the whole task. */
+    internal fun cqtOriginMeters(files: Map<String, File>, taskId: String, hasTaskCqt: Boolean): Pair<Double, Double>? {
         data class Candidate(val time: Long, val xMeters: Double, val yMeters: Double)
         val candidates = mutableListOf<Candidate>()
         val journals = files.entries.filter { (path, file) ->
             file.extension == "jsonl" && path.endsWith(".cqt.jsonl") && (!hasTaskCqt || path.startsWith("task-data/"))
         }
-        for ((path, file) in journals) {
-            var floor: JSONObject? = null
-            var floorStart = candidates.size
-            scanDatasetLines(file) { _, _, text ->
-                val row = runCatching { JSONObject(text) }.getOrNull() ?: return@scanDatasetLines
-                if (row.optString("task_id").let { it.isNotBlank() && it != taskId }) return@scanDatasetLines
-                when (row.optString("type")) {
-                    "session", "floor_plan" -> {
-                        floor = row.optJSONObject("floor_plan")
-                        floorStart = candidates.size
-                    }
-                    "mark" -> {
-                        val point = row.optJSONObject("point") ?: return@scanDatasetLines
-                        val plan = floor ?: return@scanDatasetLines
-                        val x = point.optDouble("x_px", Double.NaN)
-                        val y = point.optDouble("y_px", Double.NaN)
-                        val width = plan.optDouble("width_px", Double.NaN)
-                        val height = plan.optDouble("height_px", Double.NaN)
-                        val scale = plan.optDouble("meters_per_pixel", Double.NaN)
-                        if (x !in 0.0..width || y !in 0.0..height || !x.isFinite() || !y.isFinite()) return@scanDatasetLines
-                        check(scale.isFinite() && scale > 0) {
-                            timber.log.Timber.w("CU CQT export blocked: missing floor scale task=%s", taskId)
-                            "CQT 楼层图未设置米/像素比例尺，无法导出室内相对坐标。请先设置比例尺再导出 CU。"
-                        }
-                        candidates += Candidate(point.optLong("wall_time_ms", row.optLong("wall_time_ms")),
-                            x * scale, (height - y) * scale)
-                    }
-                    "undo" -> if (candidates.size > floorStart) candidates.removeAt(candidates.lastIndex)
+        for ((_, file) in journals) {
+            val read = CqtReader.read(file, taskId) { plan, point ->
+                if (plan == null || !point.isFinite || !plan.contains(point)) return@read false
+                check(plan.hasScale) {
+                    timber.log.Timber.w("CU CQT export blocked: missing floor scale task=%s", taskId)
+                    MISSING_SCALE
                 }
+                true
+            }
+            for (floor in read.floors) {
+                val plan = floor.floor ?: continue
+                for (point in floor.marks) candidates += Candidate(point.wallTimeMs ?: point.rowWallTimeMs ?: 0L,
+                    point.xPx * plan.metersPerPixel, (plan.heightPx - point.yPx) * plan.metersPerPixel)
             }
         }
         val first = candidates.minByOrNull { it.time } ?: return null
         timber.log.Timber.i("CU CQT relative origin selected task=%s time_ms=%d", taskId, first.time)
         return first.xMeters to first.yMeters
+    }
+
+    private const val MISSING_SCALE = "CQT 楼层图未设置米/像素比例尺，无法导出室内相对坐标。请先设置比例尺再导出 CU。"
+
+    private fun satelliteCount(point: CqtJsonView): Int {
+        val count = point.optInt("satellite_count", -1).takeIf { it >= 0 }
+            ?: point.optObject("gnss")?.optInt("satellite_count", -1)?.takeIf { it >= 0 }
+            ?: 0
+        return count.coerceIn(0, 65535)
     }
 
     private fun satelliteCount(point: JSONObject): Int {
