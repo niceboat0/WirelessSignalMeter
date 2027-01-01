@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Build
@@ -100,6 +101,8 @@ fun HomeScreen(
     // #138: registered before the tab content so sheets, dialogs and sub-pages keep back priority.
     HomeExitBackHandler(mainNavController, rootDiag)
     val pagerState = rememberPagerState { HomeTab.entries.size }
+    // Signal tab's inner pager: signal page, then the signaling workbench to its right.
+    val signalPagerState = rememberPagerState { SignalSwipePages.COUNT }
     val pagerScope = rememberCoroutineScope()
     /* Reading the raw pager state here would re-execute this whole body (and
      * re-measure the three kept-alive pages) on every drag frame; the derived
@@ -169,13 +172,16 @@ fun HomeScreen(
                     overscrollEffect = null,
                 ) { page ->
                     when (HomeTab.entries[page]) {
-                        HomeTab.Signal -> SignalTab(
-                            rootDiag,
-                            bottomPadding,
-                            active = pagerState.settledPage == HomeTab.Signal.ordinal,
-                            visible = pagerState.settledPage == HomeTab.Signal.ordinal ||
+                        HomeTab.Signal -> SignalSwipeHost(
+                            state = signalPagerState,
+                            rootDiag = rootDiag,
+                            bottomPadding = bottomPadding,
+                            homeTabSettled = pagerState.settledPage == HomeTab.Signal.ordinal,
+                            homeTabVisible = pagerState.settledPage == HomeTab.Signal.ordinal ||
                                 currentPage == HomeTab.Signal.ordinal || targetPage == HomeTab.Signal.ordinal,
-                        )
+                        ) { active, visible ->
+                            SignalTab(rootDiag, bottomPadding, active = active, visible = visible)
+                        }
                         HomeTab.Tools -> HomeTabPage(R.string.professional_tools_title) {
                             ToolsScreen(
                                 bottomPadding = bottomPadding,
@@ -217,7 +223,7 @@ fun HomeScreen(
                     items = HomeTab.entries.map { AppNavigationItem(it.title, it.icon) },
                     selectedIndex = currentPage,
                     onSelected = { index ->
-                        pagerScope.launch { pagerState.animateScrollToPage(index, animationSpec = PagerSpringSpec) }
+                        pagerScope.launch { selectHomeTab(pagerState, signalPagerState, index) }
                     },
                 )
             }
@@ -233,10 +239,20 @@ fun HomeScreen(
                 .padding(bottom = 8.dp),
             selectedIndex = targetPage,
             onSelected = { index ->
-                pagerScope.launch { pagerState.animateScrollToPage(index, animationSpec = PagerSpringSpec) }
+                pagerScope.launch { selectHomeTab(pagerState, signalPagerState, index) }
             },
             backdrop = backdrop,
         )
+    }
+}
+
+private suspend fun selectHomeTab(pagerState: PagerState, signalPagerState: PagerState, index: Int) {
+    if (index == HomeTab.Signal.ordinal && SignalSwipePages.resetOnTabReselect(
+            pagerState.currentPage == HomeTab.Signal.ordinal, signalPagerState.currentPage)
+    ) {
+        signalPagerState.animateScrollToPage(SignalSwipePages.SIGNAL, animationSpec = PagerSpringSpec)
+    } else {
+        pagerState.animateScrollToPage(index, animationSpec = PagerSpringSpec)
     }
 }
 
