@@ -53,7 +53,8 @@ class MeasEventNameTest {
             1, 0, JSONObject().put("type", "event").put("event", "mr_trigger")
                 .put("meas_id", 7).put("display_msg", "MR 7"),
         )
-        assertEquals("MR 7 · 事件未知", unknown.title())
+        // Screens pass the localized diag_event_unknown; the default stays neutral for background code.
+        assertEquals("MR 7 · 事件未知", unknown.title("事件未知"))
 
         val known = unknown.copy(data = JSONObject(unknown.data.toString()).put("report", "A3"))
         assertEquals("A3 Event", known.title())

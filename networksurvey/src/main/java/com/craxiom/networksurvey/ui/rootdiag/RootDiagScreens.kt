@@ -1689,6 +1689,7 @@ private fun MessageDetailsScreen(record: DiagRecord, onClose: () -> Unit,
             }
         } == true
     val masked = stringResource(R.string.diag_identity_masked)
+    val unknownEventLabel = stringResource(R.string.diag_event_unknown)
     val unknownPaging = stringResource(R.string.diag_paging_unsupported)
     val noFields = stringResource(R.string.diag_no_decoded_fields)
     val extension = stringResource(R.string.diag_paging_extension)
@@ -1734,7 +1735,7 @@ private fun MessageDetailsScreen(record: DiagRecord, onClose: () -> Unit,
     val rawStream = remember(record) { record.rawStream() }
     var confirmRawCopy by remember { mutableStateOf(false) }
     val copyRaw = {
-        rawStream?.let { copyTextToClipboard(context, record.title(), it, copied, sensitive = true) }
+        rawStream?.let { copyTextToClipboard(context, record.title(unknownEventLabel), it, copied, sensitive = true) }
         Unit
     }
     AppDialog(
@@ -1771,7 +1772,7 @@ private fun MessageDetailsScreen(record: DiagRecord, onClose: () -> Unit,
                 SignalListAction(stringResource(R.string.diag_copy), Modifier.weight(1f)) {
                     val text = listOf(heading, info, estimate.takeIf { record.isEstimated() }.orEmpty(), warning,
                         header, body).filter(String::isNotBlank).joinToString("\n\n")
-                    copyTextToClipboard(context, record.title(), text, copied)
+                    copyTextToClipboard(context, record.title(unknownEventLabel), text, copied)
                 }
             }
             key(record.id) {
