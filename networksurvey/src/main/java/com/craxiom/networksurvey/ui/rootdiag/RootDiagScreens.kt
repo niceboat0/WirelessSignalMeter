@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.craxiom.networksurvey.ui.common.collectAsStateWhenVisible
 import android.widget.Toast
 import com.craxiom.networksurvey.R
 import com.craxiom.networksurvey.services.TaskReplayCursor
@@ -814,10 +815,20 @@ internal fun DiagRecord.signalingInfo(protocol: String): String {
 }
 
 @Composable
-internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
+internal fun SignalingScreen(
+    viewModel: RootDiagViewModel,
+    onBack: () -> Unit,
+    /** False while the page is swiped off screen: list updates, pacing and auto-scroll pause. */
+    active: Boolean = true,
+    /** True when hosted as the signal tab's second page instead of its own route. */
+    embedded: Boolean = false,
+    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
+) {
     val context = LocalContext.current
-    val liveStatus by viewModel.signal.collectAsStateWithLifecycle()
-    val liveRecords by viewModel.signaling.collectAsStateWithLifecycle()
+    // Reads the ViewModel's existing StateFlows; pausing here only stops this screen's
+    // recomposition, never the collection behind them.
+    val liveStatus by viewModel.signal.collectAsStateWhenVisible(active)
+    val liveRecords by viewModel.signaling.collectAsStateWhenVisible(active)
     val replay by com.craxiom.networksurvey.services.TaskReplayController.state.collectAsStateWithLifecycle()
     val status = if (replay.active) replay.signal else liveStatus
     val selectedSim by SimSelection.target.collectAsStateWithLifecycle()
@@ -826,9 +837,11 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
         SimSelection.diagnosticSim(status.simTagged)
     }
     val qmdl by viewModel.qmdl.collectAsStateWithLifecycle()
-    DisposableEffect(Unit) {
-        com.craxiom.networksurvey.util.FramePerformanceDiagnostics.tag("signaling")
-        onDispose { com.craxiom.networksurvey.util.FramePerformanceDiagnostics.tag("") }
+    DisposableEffect(active) {
+        if (active) com.craxiom.networksurvey.util.FramePerformanceDiagnostics.tag("signaling")
+        onDispose {
+            if (active) com.craxiom.networksurvey.util.FramePerformanceDiagnostics.tag(if (embedded) "home:signal" else "")
+        }
     }
     var workbench by rememberSaveable { mutableStateOf(Workbench.Signaling) }
     var replayBrowse by remember { mutableStateOf<Map<Workbench, ReplayBrowseState>>(emptyMap()) }
@@ -960,8 +973,8 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     val liveSince = remember(paceLive, followLatest, workbench, openedIndex >= 0) {
         android.os.SystemClock.elapsedRealtime()
     }
-    // A fresh screen, filter change or SIM switch always opens on the full history.
-    val cursor = remember(paceLive, selectedSim, diagnosticSim, workbench, signalingFilter, eventCategory) {
+    // A fresh screen, filter change, SIM switch or swiping back onto the page always opens on the full history.
+    val cursor = remember(paceLive, selectedSim, diagnosticSim, workbench, signalingFilter, eventCategory, active) {
         mutableStateOf(filtered.firstOrNull()?.id)
     }
     var shownId by cursor
@@ -970,8 +983,8 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     val visible = if (waiting == 0) filtered else filtered.subList(waiting, filtered.size)
     val next = filtered.getOrNull(waiting - 1)
     val latestRows by androidx.compose.runtime.rememberUpdatedState(filtered)
-    LaunchedEffect(cursor, next?.id, filtered.isEmpty()) {
-        if (!paceLive) return@LaunchedEffect
+    LaunchedEffect(cursor, next?.id, filtered.isEmpty(), active) {
+        if (!paceLive || !active) return@LaunchedEffect
         if (next == null) {
             shownId = filtered.firstOrNull()?.id
             return@LaunchedEffect
@@ -992,8 +1005,8 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
     val reversed = visible.isNotEmpty() && !replay.active
     val eventGroups = if (workbench == Workbench.Events) groupBySecond(visible, DiagRecord::displayTime) else emptyList()
     val lastRowIndex = visible.size + eventGroups.size - 1
-    LaunchedEffect(followLatest, visible.firstOrNull()?.id, visible.lastOrNull()?.id, replay.active, openedIndex >= 0) {
-        if (followLatest && openedIndex < 0 && visible.isNotEmpty()) {
+    LaunchedEffect(followLatest, visible.firstOrNull()?.id, visible.lastOrNull()?.id, replay.active, openedIndex >= 0, active) {
+        if (active && followLatest && openedIndex < 0 && visible.isNotEmpty()) {
             // Reverse layout draws item 0 at the bottom; replay scrolls to its last (newest) item.
             listState.requestScrollToItem(if (replay.active) lastRowIndex.coerceAtLeast(0) else 0)
         }
@@ -1072,7 +1085,8 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
                 })
         },
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        // Embedded in Home, the pager already handles the side insets and Home owns the bottom.
+        contentWindowInsets = if (embedded) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             Box(Modifier.align(Alignment.End).padding(end = 12.dp)) {
@@ -1183,7 +1197,7 @@ internal fun SignalingScreen(viewModel: RootDiagViewModel, onBack: () -> Unit) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 12.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 12.dp + bottomPadding),
                 reverseLayout = reversed,
                 verticalArrangement = Arrangement.Top,
             ) {
