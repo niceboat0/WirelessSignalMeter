@@ -18,13 +18,38 @@ import kotlin.io.path.createTempDirectory
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], application = android.app.Application::class)
 class CqtFloorPlanTest {
-    @Test fun zoomAndPanKeepTapsInOriginalFloorCoordinates() {
-        val zoomed = CqtViewport().transform(75f, 50f, 0f, 0f, 2f, 100f, 100f)
-        val moved = zoomed.transform(50f, 50f, -10f, 12f, 1f, 100f, 100f)
-        val point = mapTapToCanvas(65f, 62f, 100f, 100f, 1000, 1000, moved)!!
-        assertEquals(750.0, point.first, 0.001)
-        assertEquals(500.0, point.second, 0.001)
-        assertEquals(1f, moved.transform(0f, 0f, 0f, 0f, 0.1f, 100f, 100f).zoom)
+    @Test fun marksArePlacedOnTheUnboundedWorldAndKeepCompatibilityPixels() {
+        val blank = CqtFloorPlan.blank()
+        // From metres: pixels follow the fixed frame, even outside the sheet.
+        val far = CqtCanvasPoint(0.0, 0.0, 1, 1, 1, 1, "", "t", null, xM = -12.5, yM = 300.0).placedOn(blank)!!
+        assertEquals(-250.0, far.xPx, 1e-9)
+        assertEquals(6000.0, far.yPx, 1e-9)
+        assertEquals(CQT_BLANK_WIDTH_PX, far.canvasWidthPx)
+        // From pixels only (an older caller): metres are derived the same way a v1 point is read.
+        val old = CqtCanvasPoint(100.0, 40.0, 1000, 1000, 1, 1, "", "t", null).placedOn(blank.copy(metersPerPixel = 0.1))!!
+        assertEquals(10.0, old.xM, 1e-9)
+        assertEquals(4.0, old.yM, 1e-9)
+        assertNull(CqtCanvasPoint(Double.NaN, 0.0, 1, 1, 1, 1, "", "t", null).placedOn(blank))
+        assertNull(CqtCanvasPoint(0.0, 0.0, 1, 1, 1, 1, "", "t", null, xM = 2e6, yM = 0.0).placedOn(blank))
+        // An image without a scale is drawn at the assumed scale and says so.
+        val image = CqtFloorPlan(CqtFloorKind.IMAGE, 640, 480, "a.png")
+        assertTrue(image.scaleAssumed)
+        assertFalse(blank.scaleAssumed)
+        assertFalse(image.copy(metersPerPixel = 0.02).scaleAssumed)
+    }
+
+    @Test fun floorJsonWritesV2AndReadsALibraryCopyFromBeforeIt() {
+        val image = CqtFloorPlan(CqtFloorKind.IMAGE, 640, 480, "a.png",
+            layer = com.craxiom.networksurvey.indoor.IndoorPlanLayer(originXM = 3.0, opacity = 0.4f, locked = true))
+        val json = image.toJson()
+        assertEquals(2, json.getInt("cqt_schema"))
+        val back = cqtFloorFromJson(json)
+        assertEquals(3.0, back.planLayer.originXM, 0.0)
+        assertEquals(0.4f, back.planLayer.opacity, 1e-6f)
+        assertTrue(back.planLayer.locked)
+        // A blank sheet saved before v2 had no scale; it is read as metres now.
+        val oldBlank = org.json.JSONObject("{\"kind\":\"blank\",\"width_px\":1000,\"height_px\":1000,\"meters_per_pixel\":null}")
+        assertEquals(com.craxiom.networksurvey.indoor.INDOOR_ASSUMED_M_PER_PX, cqtFloorFromJson(oldBlank).metersPerPixel!!, 0.0)
     }
 
     @Test fun indoorStatsRespectFloorUndoAndAvoidSnapshotDuplicates() {
@@ -49,16 +74,6 @@ class CqtFloorPlanTest {
         assertEquals(14, points.last().sinr)
         assertEquals(-999, points.first().sinr)
         assertEquals(-92, com.craxiom.networksurvey.services.readCqtSamples(listOf(snapshot), "t").single().rsrp)
-    }
-
-    @Test fun tapMappingUsesTheFittedSheetAndIgnoresTheLetterbox() {
-        val inside = mapTapToCanvas(100f, 50f, 200f, 100f, 100, 100)
-        assertEquals(50.0, inside!!.first, 0.001)
-        assertEquals(50.0, inside.second, 0.001)
-        assertEquals(0.0, mapTapToCanvas(50f, 0f, 200f, 100f, 100, 100)!!.first, 0.001)
-        assertEquals(100.0, mapTapToCanvas(150f, 100f, 200f, 100f, 100, 100)!!.first, 0.001)
-        assertNull(mapTapToCanvas(10f, 50f, 200f, 100f, 100, 100))
-        assertNull(mapTapToCanvas(1f, 1f, 0f, 10f, 100, 100))
     }
 
     @Test fun blankSheetIsTheDefaultAndAnImportedImageRoundTrips() {
@@ -119,7 +134,8 @@ class CqtFloorPlanTest {
     @Test fun liveMarksPublishTheExactPersistedSignalAndUndoImmediately() {
         val floor = CqtFloorPlan.blank().copy(floorId = "second-floor", revision = 3)
         var written: CqtCanvasPoint? = null
-        CqtFloorMarks.bind(floor, onMark = {
+        var layerWrites = 0
+        CqtFloorMarks.bind(floor, onLayer = { layerWrites++; true }, onMark = {
             it.copy(clockId = "recording-clock", floorId = floor.floorId,
                 floorRevision = floor.revision, rsrpDbm = -97.0).also { stored -> written = stored }
         }, onUndo = { true }, onReplaceFloor = { _, _ -> true })
@@ -131,6 +147,11 @@ class CqtFloorPlanTest {
             assertTrue(CqtFloorMarks.undo())
             assertTrue(CqtFloorMarks.points.value.isEmpty())
             assertTrue(CqtFloorMarks.mark(point))
+            // Moving the plan image is not a new floor: the marks stay.
+            assertTrue(CqtFloorMarks.updateLayer(com.craxiom.networksurvey.indoor.IndoorPlanLayer(originXM = 4.0)))
+            assertEquals(1, layerWrites)
+            assertEquals(1, CqtFloorMarks.points.value.size)
+            assertEquals(4.0, CqtFloorMarks.floor.value.planLayer.originXM, 0.0)
             assertTrue(CqtFloorMarks.replaceFloor(CqtFloorPlan.blank(), null))
             assertTrue(CqtFloorMarks.points.value.isEmpty())
         } finally { CqtFloorMarks.clear() }

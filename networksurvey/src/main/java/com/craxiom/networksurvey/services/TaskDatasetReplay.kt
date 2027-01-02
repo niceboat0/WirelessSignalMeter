@@ -288,6 +288,8 @@ internal class TaskDatasetReplay(val source: TaskDatasetSource) : Closeable {
             arrayOf(time.toString(), origin.time.toString(), origin.time.toString(), origin.id.toString())).use { c ->
             while (c.moveToNext()) rows += readRow(c).data
         }
+        // v2: the newest plan placement at the cursor rides on the floor object replay draws.
+        rows.lastOrNull { it.optString("type") == "layer" }?.optJSONObject("layer")?.let { floor.put("layer", it) }
         return floor to cqtReplayMarks(bounds, rows)
     }
 

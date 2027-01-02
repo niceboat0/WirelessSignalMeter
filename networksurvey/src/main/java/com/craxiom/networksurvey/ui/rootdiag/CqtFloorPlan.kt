@@ -1,5 +1,9 @@
 package com.craxiom.networksurvey.ui.rootdiag
 
+import com.craxiom.networksurvey.indoor.INDOOR_ASSUMED_M_PER_PX
+import com.craxiom.networksurvey.indoor.IndoorPlanLayer
+import com.craxiom.networksurvey.indoor.CqtReader
+import com.craxiom.networksurvey.indoor.cqtLayerJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -7,7 +11,11 @@ import java.io.IOException
 import java.io.InputStream
 import org.json.JSONObject
 
-/** Logical pixel size of the blank sheet used when no floor-plan image is imported. */
+/**
+ * Pixel frame of a blank floor. The canvas itself is unbounded world metres; these pixels only
+ * exist so older app versions (which read `x_px/y_px` inside this sheet) can still count and
+ * draw marks near the origin. One blank pixel is [INDOOR_ASSUMED_M_PER_PX] metres (50 m sheet).
+ */
 internal const val CQT_BLANK_WIDTH_PX = 1_000
 internal const val CQT_BLANK_HEIGHT_PX = 1_000
 /** Compressed bytes kept for a plan. The import path never stores a larger original. */
@@ -20,9 +28,14 @@ internal const val ACTIVE_CQT_PLAN = "active.cqt-plan"
 
 internal enum class CqtFloorKind { BLANK, IMAGE }
 
+/** Journal schema written by this version: unbounded world metres, marks double-written in pixels. */
+internal const val CQT_SCHEMA = 2
+
 /**
- * Base map for one CQT task.
- * [widthPx] and [heightPx] are the coordinate space of every tap, including a blank sheet.
+ * Base map for one CQT floor.
+ * [widthPx] and [heightPx] are the image (or blank sheet) size. Marks live in world metres;
+ * their compatibility pixels use the fixed frame `px = m / frameMetersPerPixel`.
+ * [layer] is where the image sits in the world (null = at the origin, at the frame scale).
  */
 internal data class CqtFloorPlan(
     val kind: CqtFloorKind,
@@ -34,17 +47,31 @@ internal data class CqtFloorPlan(
     val building: String = "",
     val metersPerPixel: Double? = null,
     val revision: Int = 1,
+    val layer: IndoorPlanLayer? = null,
 ) {
+    /** Fixed metres-per-pixel of this floor's compatibility pixel frame. */
+    val frameMetersPerPixel: Double get() = metersPerPixel?.takeIf { it.isFinite() && it > 0 } ?: INDOOR_ASSUMED_M_PER_PX
+
+    /** The image placement in use. */
+    val planLayer: IndoorPlanLayer get() = layer
+        ?: IndoorPlanLayer(metersPerPixel = frameMetersPerPixel, calibrated = metersPerPixel != null)
+
+    /** True when distances on this floor rest on an assumed scale (an image never calibrated). */
+    val scaleAssumed: Boolean get() = kind == CqtFloorKind.IMAGE && !planLayer.calibrated
+
     companion object {
-        fun blank() = CqtFloorPlan(CqtFloorKind.BLANK, CQT_BLANK_WIDTH_PX, CQT_BLANK_HEIGHT_PX, null)
+        /** A blank floor is drawn in metres from the start, so it carries the blank sheet's real scale. */
+        fun blank() = CqtFloorPlan(CqtFloorKind.BLANK, CQT_BLANK_WIDTH_PX, CQT_BLANK_HEIGHT_PX, null,
+            metersPerPixel = INDOOR_ASSUMED_M_PER_PX)
     }
 }
 
 internal data class StoredCqtFloor(val plan: CqtFloorPlan, val image: ByteArray?)
 
 /**
- * One manual tap on the floor plan.
- * [xPx] and [yPx] are the mark. [gnss] is optional quality metadata and does not replace the tap.
+ * One manual mark on the floor.
+ * [xM] and [yM] are the mark in world metres (NaN from a caller that only knows pixels; the
+ * store then derives them). [xPx]/[yPx] are the compatibility pixels in the floor's frame. [gnss] is optional quality metadata and does not replace the tap.
  * [elapsedRealtimeMs] plus [clockId] line the tap up with diagnostic rows from the same recording.
  */
 internal data class CqtCanvasPoint(
@@ -64,12 +91,22 @@ internal data class CqtCanvasPoint(
     val rsrqDb: Int? = null,
     val sinrDb: Int? = null,
     val signalSource: String? = null,
+    val xM: Double = Double.NaN,
+    val yM: Double = Double.NaN,
 ) {
-    fun fits(plan: CqtFloorPlan): Boolean =
-        canvasWidthPx == plan.widthPx && canvasHeightPx == plan.heightPx &&
-            plan.widthPx > 0 && plan.heightPx > 0 &&
-            xPx.isFinite() && yPx.isFinite() &&
-            xPx in 0.0..plan.widthPx.toDouble() && yPx in 0.0..plan.heightPx.toDouble()
+    /**
+     * This mark placed on [plan]'s unbounded world: metres from the caller when it gave them,
+     * else from its pixels; pixels re-derived in the floor's fixed frame. Null when the
+     * position is not finite or absurdly far (over 1000 km) from the origin.
+     */
+    fun placedOn(plan: CqtFloorPlan): CqtCanvasPoint? {
+        val scale = plan.frameMetersPerPixel
+        val worldX = if (xM.isFinite()) xM else xPx * scale
+        val worldY = if (yM.isFinite()) yM else yPx * scale
+        if (!worldX.isFinite() || !worldY.isFinite() || kotlin.math.abs(worldX) > 1e6 || kotlin.math.abs(worldY) > 1e6) return null
+        return copy(xM = worldX, yM = worldY, xPx = worldX / scale, yPx = worldY / scale,
+            canvasWidthPx = plan.widthPx, canvasHeightPx = plan.heightPx)
+    }
 
     fun matchesDiagnostic(receivedElapsedMs: Long, receivedClockId: String): Boolean =
         clockId == receivedClockId &&
@@ -86,52 +123,6 @@ internal data class CqtSignalSample(
 
 internal fun shouldUseAndroidCqtFallback(signalSource: String?): Boolean = signalSource != "diag"
 
-internal data class CanvasFit(val left: Float, val top: Float, val width: Float, val height: Float)
-
-internal data class CqtViewport(val zoom: Float = 1f, val dx: Float = 0f, val dy: Float = 0f) {
-    fun transform(cx: Float, cy: Float, panX: Float, panY: Float, factor: Float, w: Float, h: Float): CqtViewport {
-        val next = (zoom * factor).coerceIn(1f, 10f)
-        fun shift(offset: Float, focus: Float, pan: Float, span: Float): Float {
-            val bound = (next - 1f) * span / 2f
-            return (focus + (offset - focus) * next / zoom + pan).coerceIn(-bound, bound)
-        }
-        return CqtViewport(next, shift(dx, cx - w / 2f, panX, w), shift(dy, cy - h / 2f, panY, h))
-    }
-
-    fun fit(w: Float, h: Float, width: Float, height: Float): CanvasFit? {
-        val base = fitContent(w, h, width, height) ?: return null
-        val x = ((base.width * zoom - w) / 2).coerceAtLeast(0f)
-        val y = ((base.height * zoom - h) / 2).coerceAtLeast(0f)
-        return CanvasFit((w - base.width * zoom) / 2 + dx.coerceIn(-x, x),
-            (h - base.height * zoom) / 2 + dy.coerceIn(-y, y), base.width * zoom, base.height * zoom)
-    }
-}
-
-/** Letterboxed rectangle used to draw [contentWidth] x [contentHeight] inside the view. */
-internal fun fitContent(viewWidth: Float, viewHeight: Float, contentWidth: Float, contentHeight: Float): CanvasFit? {
-    if (viewWidth <= 0f || viewHeight <= 0f || contentWidth <= 0f || contentHeight <= 0f) return null
-    val scale = minOf(viewWidth / contentWidth, viewHeight / contentHeight)
-    val width = contentWidth * scale
-    val height = contentHeight * scale
-    return CanvasFit((viewWidth - width) / 2f, (viewHeight - height) / 2f, width, height)
-}
-
-/** Map a view tap into floor-plan pixels. A tap in the letterbox is not a point. */
-internal fun mapTapToCanvas(
-    tapX: Float,
-    tapY: Float,
-    viewWidth: Float,
-    viewHeight: Float,
-    canvasWidthPx: Int,
-    canvasHeightPx: Int,
-    viewport: CqtViewport = CqtViewport(),
-): Pair<Double, Double>? {
-    val fit = viewport.fit(viewWidth, viewHeight, canvasWidthPx.toFloat(), canvasHeightPx.toFloat()) ?: return null
-    if (tapX < fit.left || tapY < fit.top || tapX > fit.left + fit.width || tapY > fit.top + fit.height) return null
-    val x = (tapX - fit.left) / fit.width * canvasWidthPx
-    val y = (tapY - fit.top) / fit.height * canvasHeightPx
-    return x.toDouble() to y.toDouble()
-}
 
 private fun unescapeFloorName(value: String): String = buildString {
     var index = 0
@@ -266,16 +257,19 @@ internal object CqtFloorMarks {
     private var onMark: ((CqtCanvasPoint) -> CqtCanvasPoint?)? = null
     private var onUndo: (() -> Boolean)? = null
     private var onReplaceFloor: ((CqtFloorPlan, ByteArray?) -> Boolean)? = null
+    private var onLayer: ((IndoorPlanLayer) -> Boolean)? = null
 
     @Synchronized fun bind(
         plan: CqtFloorPlan,
         onMark: (CqtCanvasPoint) -> CqtCanvasPoint?,
         onUndo: () -> Boolean,
         onReplaceFloor: (CqtFloorPlan, ByteArray?) -> Boolean,
+        onLayer: (IndoorPlanLayer) -> Boolean = { false },
     ) {
         this.onMark = onMark
         this.onUndo = onUndo
         this.onReplaceFloor = onReplaceFloor
+        this.onLayer = onLayer
         floor.value = plan
         points.value = emptyList()
         sessionActive.value = true
@@ -285,10 +279,9 @@ internal object CqtFloorMarks {
         onMark = null
         onUndo = null
         onReplaceFloor = null
+        onLayer = null
         sessionActive.value = false
     }
-
-    fun canReplaceFloor(): Boolean = true
 
     /** Drop on-screen dots after the base map changes and the segment is no longer open. */
     fun noteFloorEdited() {
@@ -307,6 +300,18 @@ internal object CqtFloorMarks {
         return ok
     }
 
+    /**
+     * Move, scale, fade, show/hide or lock the plan image of the open floor. The marks stay
+     * where they are (they are world metres), so nothing is cleared. Without an open
+     * recording this returns true and the caller only saves the library copy.
+     */
+    @Synchronized fun updateLayer(layer: IndoorPlanLayer): Boolean {
+        val callback = onLayer ?: return !sessionActive.value
+        val ok = callback(layer)
+        if (ok) floor.value = floor.value.copy(layer = layer)
+        return ok
+    }
+
     @Synchronized fun replaceFloor(plan: CqtFloorPlan, image: ByteArray?): Boolean {
         val callback = onReplaceFloor ?: return !sessionActive.value
         val ok = callback(plan, image)
@@ -319,6 +324,8 @@ internal fun CqtFloorPlan.toJson(): JSONObject = JSONObject().put("kind", if (ki
     .put("width_px", widthPx).put("height_px", heightPx).put("source_name", sourceName ?: JSONObject.NULL)
     .put("floor_id", floorId).put("floor_name", floorName).put("building", building)
     .put("meters_per_pixel", metersPerPixel ?: JSONObject.NULL).put("revision", revision)
+    .put("cqt_schema", CQT_SCHEMA).put("unit", "m")
+    .also { if (kind == CqtFloorKind.IMAGE) it.put("layer", cqtLayerJson(planLayer)) }
 
 internal fun cqtFloorFromJson(value: JSONObject): CqtFloorPlan {
     val width = value.getInt("width_px"); val height = value.getInt("height_px")
@@ -327,6 +334,13 @@ internal fun cqtFloorFromJson(value: JSONObject): CqtFloorPlan {
         width, height, value.optString("source_name").takeIf { it.isNotBlank() && it != "null" },
         value.optString("floor_id", "floor-1"), value.optString("floor_name"), value.optString("building"),
         value.optDouble("meters_per_pixel").takeIf { it.isFinite() && it > 0 }, value.optInt("revision", 1))
+        .let { plan ->
+            // A library copy written before v2 has no layer: it is placed at the frame scale.
+            val layer = value.optJSONObject("layer")?.let { com.craxiom.networksurvey.indoor.CqtReader.layer(it, CqtReader.floor(value)) }
+            // An old blank sheet had no scale; blanks are metres now.
+            if (plan.kind == CqtFloorKind.BLANK && plan.metersPerPixel == null) plan.copy(metersPerPixel = INDOOR_ASSUMED_M_PER_PX, layer = layer)
+            else plan.copy(layer = layer)
+        }
 }
 
 /** Keep a location sidecar only when the air-interface segment itself is kept. */

@@ -16,7 +16,14 @@ import java.io.File
  *   {"type":"floor_plan", floor_plan:{...}}
  *   {"type":"mark", point:{x_px, y_px, wall_time_ms, task_id, rsrp_dbm, ...}}
  *   {"type":"undo"}
- * Any other type is ignored.
+ *   {"type":"layer", layer:{...}}                      (v2: plan image moved/scaled/faded; not a new floor)
+ * Any other type is ignored (older app versions ignore `layer` the same way).
+ *
+ * Schema v2 (`floor_plan.cqt_schema == 2`): the canvas is unbounded world metres. A mark keeps
+ * writing `x_px/y_px/canvas_*` so older versions still read it, and adds `x_m/y_m`. The pixel
+ * frame of a floor is fixed: `x_m = x_px * s` with `s = meters_per_pixel`, or
+ * [INDOOR_ASSUMED_M_PER_PX] when the floor has none, which is also how a v1 point is mapped.
+ * v2 marks may lie outside the plan image, so a v2 floor accepts any finite mark.
  *
  * Undo rule (the same in every consumer): `session` and `floor_plan` start a new floor; a
  * mark the consumer accepts is pushed; `undo` removes the newest accepted mark of the current
@@ -58,9 +65,51 @@ class CqtFloorRef internal constructor(json: JSONObject) : CqtJsonView(json) {
 
     val hasScale: Boolean get() = metersPerPixel.isFinite() && metersPerPixel > 0
 
-    /** Inclusive bounds check used by every consumer that rejects off-floor marks; NaN never fits. */
-    fun contains(point: CqtMarkPoint): Boolean = point.xPx in 0.0..widthPx && point.yPx in 0.0..heightPx
+    /** 1 for journals written before the unbounded canvas, 2 after. */
+    val schema: Int = optInt("cqt_schema", 1).coerceAtLeast(1)
+
+    /** Metres per pixel of this floor's fixed pixel frame (the assumed value when it has no scale). */
+    val frameMetersPerPixel: Double get() = if (hasScale) metersPerPixel else INDOOR_ASSUMED_M_PER_PX
+
+    /** True when world metres on this floor rest on [INDOOR_ASSUMED_M_PER_PX] rather than a real scale. */
+    val scaleAssumed: Boolean get() = !hasScale
+
+    /** The plan-image placement written with the floor (v2), or the v1 placement: at the origin, at the frame scale. */
+    val layer: IndoorPlanLayer get() = optObject("layer")?.let { cqtLayer(it, this) }
+        ?: IndoorPlanLayer(metersPerPixel = frameMetersPerPixel, calibrated = hasScale)
+
+    /**
+     * Whether a mark is drawn and exported on this floor. v1 keeps its inclusive bounds check
+     * (NaN never fits); a v2 floor is unbounded and takes any finite mark.
+     */
+    fun contains(point: CqtMarkPoint): Boolean =
+        if (schema >= 2) point.isFinite
+        else point.xPx in 0.0..widthPx && point.yPx in 0.0..heightPx
+
+    /** World metres of [point] on this floor: its own `x_m/y_m` when written, else from its pixels. */
+    fun worldX(point: CqtMarkPoint): Double = point.xM.takeIf { it.isFinite() } ?: (point.xPx * frameMetersPerPixel)
+    fun worldY(point: CqtMarkPoint): Double = point.yM.takeIf { it.isFinite() } ?: (point.yPx * frameMetersPerPixel)
 }
+
+/** Read a `layer` object; missing fields fall back to [floor]'s own placement. */
+internal fun cqtLayer(json: CqtJsonView, floor: CqtFloorRef?): IndoorPlanLayer {
+    val fallbackScale = floor?.frameMetersPerPixel ?: INDOOR_ASSUMED_M_PER_PX
+    val scale = json.optDouble("m_per_px").takeIf { it.isFinite() && it > 0 } ?: fallbackScale
+    fun finite(name: String) = json.optDouble(name).takeIf { it.isFinite() } ?: 0.0
+    return IndoorPlanLayer(
+        originXM = finite("origin_x_m"), originYM = finite("origin_y_m"), metersPerPixel = scale,
+        calibrated = if (json.has("calibrated")) json.optString("calibrated") == "true" else floor?.hasScale == true,
+        opacity = json.optDouble("opacity", 0.7).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.7f,
+        visible = json.optString("visible", "true") != "false",
+        locked = json.optString("locked", "false") == "true",
+    )
+}
+
+/** The JSON written for [layer] in a v2 `floor_plan` or `layer` row. */
+fun cqtLayerJson(layer: IndoorPlanLayer): JSONObject = JSONObject()
+    .put("origin_x_m", layer.originXM).put("origin_y_m", layer.originYM).put("m_per_px", layer.metersPerPixel)
+    .put("calibrated", layer.calibrated).put("opacity", layer.opacity.toDouble())
+    .put("visible", layer.visible).put("locked", layer.locked)
 
 /**
  * The `point` object of a mark row or a snapshot entry. [rowWallTimeMs] is the enclosing
@@ -71,6 +120,9 @@ class CqtMarkPoint internal constructor(json: JSONObject, val rowWallTimeMs: Lon
     val xPx: Double = optDouble("x_px")
     val yPx: Double = optDouble("y_px")
     val taskId: String = optString("task_id")
+    /** v2 world metres (NaN for a v1 point; use [CqtFloorRef.worldX] to map either). */
+    val xM: Double = optDouble("x_m")
+    val yM: Double = optDouble("y_m")
 
     val isFinite: Boolean get() = xPx.isFinite() && yPx.isFinite()
 }
@@ -88,6 +140,8 @@ sealed class CqtEvent(val row: CqtJsonView) {
     /** [point] is null for a mark row without a point object. */
     class Mark(row: CqtJsonView, val point: CqtMarkPoint?) : CqtEvent(row)
     class Undo(row: CqtJsonView) : CqtEvent(row)
+    /** v2 plan-image placement change. [layer] is the raw object; read it against the current floor with [cqtLayer]. */
+    class Layer(row: CqtJsonView, val layer: CqtJsonView?) : CqtEvent(row)
 }
 
 /** A compatibility snapshot (`*.cqt.json`). [points] skips array entries that are not objects. */
@@ -148,6 +202,7 @@ object CqtReader {
             "floor_plan" -> CqtEvent.FloorPlan(view, row.optJSONObject("floor_plan")?.let(::CqtFloorRef))
             "mark" -> CqtEvent.Mark(view, row.optJSONObject("point")?.let { CqtMarkPoint(it, view.wallTimeMs) })
             "undo" -> CqtEvent.Undo(view)
+            "layer" -> CqtEvent.Layer(view, row.optJSONObject("layer")?.let(::CqtJsonView))
             else -> null
         }
     }
@@ -163,6 +218,12 @@ object CqtReader {
 
     /** A read-only view of a `floor_plan` object the caller holds (copied, so later edits to [json] do not leak in). */
     fun floor(json: JSONObject): CqtFloorRef = CqtFloorRef(JSONObject(json.toString()))
+
+    /** A read-only view of a mark `point` object the caller holds (copied). */
+    fun point(json: JSONObject): CqtMarkPoint = CqtMarkPoint(JSONObject(json.toString()))
+
+    /** Read a `layer` object the caller holds against [floor] (missing fields take the floor's placement). */
+    fun layer(json: JSONObject, floor: CqtFloorRef?): IndoorPlanLayer = cqtLayer(CqtJsonView(JSONObject(json.toString())), floor)
 
     /** True when a row or point belongs to [taskId]: no task id, or the same one. */
     fun owned(taskId: String, owner: String): Boolean = owner.isBlank() || owner == taskId
@@ -223,6 +284,7 @@ object CqtReader {
                 if (accept(start?.floor, point)) { stack.push(point); accepted++ }
             }
             is CqtEvent.Undo -> stack.undo()
+            is CqtEvent.Layer -> Unit
         }
         close()
         return CqtJournal(floors, session, accepted)
