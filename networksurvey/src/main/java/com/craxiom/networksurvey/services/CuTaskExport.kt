@@ -597,6 +597,8 @@ internal object CuTaskExport {
                     marks.push(ids)
                 }
                 is CqtEvent.Undo -> marks.undo()?.forEach(delete)
+                // Moving or fading the plan image changes no coordinate the CU file carries.
+                is CqtEvent.Layer -> Unit
             }
         }
     }

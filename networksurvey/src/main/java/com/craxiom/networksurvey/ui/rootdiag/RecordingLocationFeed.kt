@@ -210,6 +210,7 @@ internal class RecordingLocationCoordinator(
             },
             onUndo = { sidecar.undo() },
             onReplaceFloor = { next, image -> sidecar.replaceFloor(next, image) },
+            onLayer = { layer -> sidecar.updateLayer(layer) },
         )
     }
 

@@ -244,8 +244,9 @@ internal class RecordingLocationSidecar(
     fun mark(point: CqtCanvasPoint): Boolean = synchronized(lock) {
         val id = taskId ?: return false
         if (!accepting || mode != SurveyLocationMode.CQT || point.taskId != id) return false
-        if (!point.fits(floor)) return false
-        val stored = point.copy(gnss = point.gnss?.takeIf { it.taskId == id && it.latitude.isFinite() && it.longitude.isFinite() },
+        // The canvas is unbounded: any finite world position on the open floor is a mark.
+        val placed = point.placedOn(floor) ?: return false
+        val stored = placed.copy(gnss = point.gnss?.takeIf { it.taskId == id && it.latitude.isFinite() && it.longitude.isFinite() },
             floorId = floor.floorId, floorRevision = floor.revision)
         appendCqtEvent(JSONObject().put("type", "mark").put("point", JSONObject(cqtPoint(stored))))
         cqtMarks.add(stored)
@@ -256,6 +257,18 @@ internal class RecordingLocationSidecar(
         if (!accepting || mode != SurveyLocationMode.CQT || cqtMarks.isEmpty()) return false
         appendCqtEvent(JSONObject().put("type", "undo").put("elapsed_realtime_ms", SystemClock.elapsedRealtime()))
         cqtMarks.removeAt(cqtMarks.lastIndex)
+        true
+    }
+
+    /**
+     * Record a new placement of the plan image (moved, scaled, calibrated, faded, hidden or
+     * locked). This is not a new floor: marks stay, and older readers skip the row.
+     */
+    fun updateLayer(layer: com.craxiom.networksurvey.indoor.IndoorPlanLayer): Boolean = synchronized(lock) {
+        if (!accepting || mode != SurveyLocationMode.CQT || floor.kind != CqtFloorKind.IMAGE) return false
+        appendCqtEvent(JSONObject().put("type", "layer").put("floor_id", floor.floorId)
+            .put("layer", com.craxiom.networksurvey.indoor.cqtLayerJson(layer)))
+        floor = floor.copy(layer = layer)
         true
     }
 
@@ -734,6 +747,10 @@ private fun cqtPoint(point: CqtCanvasPoint): String = buildString {
     append(",\"sinr_db\":").append(point.sinrDb ?: "null")
     append(",\"signal_source\":").append(point.signalSource?.let(::jsonString) ?: "null")
     append(",\"gnss\":").append(gnssJson(point.gnss))
+    if (point.xM.isFinite() && point.yM.isFinite()) {
+        append(",\"x_m\":").append(jsonNumber(point.xM))
+        append(",\"y_m\":").append(jsonNumber(point.yM))
+    }
     append("}")
 }
 
